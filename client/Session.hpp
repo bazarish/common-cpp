@@ -146,6 +146,12 @@ enum class RelayKind {
 };
 
 // A post, or an edit, delete or reaction; `ref` names the post the last three are about.
+// Messages.md, Albums: the text a picture or a file carries and the album it joins.
+struct MediaExtras {
+    std::string text;
+    std::string album;
+};
+
 struct RelayedPost {
     RelayKind kind = RelayKind::ePost;
     std::string ref;
@@ -156,6 +162,7 @@ struct RelayedPost {
     std::string text;
     std::string replyTo;
     std::string after;
+    std::string album;
     Bytes media;
     std::string mediaName;
     std::string mime;
@@ -207,6 +214,7 @@ struct IncomingMessage {
     std::string replyTo;
     // Messages.md: the message the sender's chat held last when this one was written.
     std::string after;
+    std::string album;
 
     std::string callId;
     bool callIncoming = false;
@@ -530,7 +538,8 @@ public:
     // A file of at most kMaxMediaBytes carried inside its message, with no transfer.
     void sendFileBytes(const std::string& peerFingerprint, const std::string& name,
         const Bytes& bytes, const std::string& e2eId = {}, const DeliveryWatch& watch = {},
-        const std::string& replyTo = {}, bool forwarded = false, const std::string& after = {});
+        const std::string& replyTo = {}, bool forwarded = false, const std::string& after = {},
+        const MediaExtras& extras = {});
 
     void closeAccountOnServer();
 
@@ -690,12 +699,13 @@ public:
     void sendFile(const std::string& peerFingerprint, const std::string& location,
         const std::string& e2eId = {},
         const DeliveryWatch& watch = {}, const std::string& replyTo = {},
-        bool forwarded = false, const std::string& after = {});
+        bool forwarded = false, const std::string& after = {}, const MediaExtras& extras = {});
 
     void sendPicture(const std::string& peerFingerprint, const Bytes& bytes,
         const std::string& name, const std::string& mime, const std::string& e2eId = {},
         const DeliveryWatch& watch = {},
-        const std::string& replyTo = {}, bool forwarded = false, const std::string& after = {});
+        const std::string& replyTo = {}, bool forwarded = false, const std::string& after = {},
+        const MediaExtras& extras = {});
 
     void sendInteractive(const std::string& peerFingerprint, const std::string& text,
         const InlineKeyboard& keyboard, const std::string& e2eId = {},
@@ -1188,7 +1198,8 @@ private:
     void putFile(const std::string& e2eId, const Bytes& bytes);
     void announceTransfer(const std::string& type, const std::string& peerFingerprint,
         const std::string& location, const std::string& e2eId, const DeliveryWatch& watch,
-        const std::string& replyTo, bool forwarded, const std::string& after);
+        const std::string& replyTo, bool forwarded, const std::string& after,
+        const MediaExtras& extras);
 
     void serveRequestedFile(const std::string& peerFingerprint, const std::string& fileId,
         const std::string& forAsk);

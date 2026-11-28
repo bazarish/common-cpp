@@ -547,6 +547,29 @@ std::vector<nlohmann::json> decodedBody(const Bytes& bytes)
     return messages;
 }
 
+void putMediaExtras(nlohmann::json& inner, const MediaExtras& extras)
+{
+    if (!extras.text.empty()) {
+        inner["text"] = extras.text;
+    }
+    if (!extras.album.empty()) {
+        inner["album"] = extras.album;
+    }
+}
+
+void addMediaExtras(nlohmann::json& inner, const std::size_t carriedBytes, const MediaExtras& extras)
+{
+    if (extras.text.size() > textRoomBeside(carriedBytes)) {
+        throw std::invalid_argument("the text beside this attachment is at most "
+            + std::to_string(textRoomBeside(carriedBytes)) + " bytes");
+    }
+    if (extras.album.size() > kMaxMessageIdBytes || extras.album == inner.value("id", std::string())) {
+        throw std::invalid_argument("an album is named by the id of another message, at most "
+            + std::to_string(kMaxMessageIdBytes) + " bytes");
+    }
+    putMediaExtras(inner, extras);
+}
+
 void addReferences(nlohmann::json& inner, const std::string& replyTo, const bool forwarded,
     const std::string& after)
 {
@@ -713,12 +736,14 @@ nlohmann::json relayedEnvelopeFrom(const std::string& from, const RelayedPost& p
     if (post.type == kTypeImage) {
         inner = envelopeFrom(from, kTypeImage, post.id,
             {{"image", imageBody(post.mediaName, post.mime, post.media)}});
+        putMediaExtras(inner, MediaExtras{post.text, post.album});
     } else if (post.type == kTypeAudio) {
         inner = envelopeFrom(
             from, kTypeAudio, post.id, {{"audio", audioBody(post.durationMs, post.media)}});
     } else if (post.type == kTypeFile) {
         inner = envelopeFrom(
             from, kTypeFile, post.id, {{"file", fileBody(post.mediaName, post.mime, post.media)}});
+        putMediaExtras(inner, MediaExtras{post.text, post.album});
     } else if (post.type == "text") {
         inner = envelopeFrom(from, "text", post.id, {{"text", post.text}});
     } else {
@@ -3277,7 +3302,8 @@ bool Session::rewriteUndelivered(const std::string& peerFingerprint, const std::
     std::vector<nlohmann::json> items = decodedBody(outbox_.at(*carrying).plain);
     const JsonWipe itemsWiped(items);
     nlohmann::json& inner = items.front();
-    if (inner.value("type", std::string()) != kTypeText
+    const std::string rewrittenType = inner.value("type", std::string());
+    if ((rewrittenType != kTypeText && rewrittenType != kTypeImage && rewrittenType != kTypeFile)
         || inner.value("id", std::string()) != messageId) {
         return false;
     }
@@ -3293,6 +3319,14 @@ bool Session::rewriteUndelivered(const std::string& peerFingerprint, const std::
     heldWatches_.erase(seq);
     eraseOutboxEntry(seq);
     const auto rewrite = [&text, &keyboard](nlohmann::json& message) {
+        if (message.value("type", std::string()) != kTypeText) {
+            if (text.empty()) {
+                message.erase("text");
+            } else {
+                message["text"] = text;
+            }
+            return;
+        }
         message["text"] = text;
         if (!keyboard.empty() || message.contains("keyboard")) {
             message["keyboard"] = keyboardToJson(keyboard);
@@ -3896,7 +3930,7 @@ void Session::sendMessage(const std::string& peerFingerprint, const std::string&
 
 void Session::sendFile(const std::string& peerFingerprint, const std::string& location,
     const std::string& e2eId, const DeliveryWatch& watch, const std::string& replyTo,
-    const bool forwarded, const std::string& after)
+    const bool forwarded, const std::string& after, const MediaExtras& extras)
 {
     const std::string name = files_->name(location);
     if (name.size() <= kMaxMediaNameBytes) {
@@ -3908,7 +3942,7 @@ void Session::sendFile(const std::string& peerFingerprint, const std::string& lo
             whole.insert(whole.end(), buffer.begin(), buffer.begin() + static_cast<std::ptrdiff_t>(got));
         }
         if (whole.size() <= kMaxMediaBytes) {
-            sendFileBytes(peerFingerprint, name, whole, e2eId, watch, replyTo, forwarded, after);
+            sendFileBytes(peerFingerprint, name, whole, e2eId, watch, replyTo, forwarded, after, extras);
             return;
         }
     }
@@ -3922,12 +3956,13 @@ void Session::sendFile(const std::string& peerFingerprint, const std::string& lo
             " on another device");
     }
     announceTransfer(
-        kTypeFile, peerFingerprint, location, e2eId, watch, replyTo, forwarded, after);
+        kTypeFile, peerFingerprint, location, e2eId, watch, replyTo, forwarded, after, extras);
 }
 
 void Session::sendPicture(const std::string& peerFingerprint, const Bytes& bytes,
     const std::string& name, const std::string& mime, const std::string& e2eId,
-    const DeliveryWatch& watch, const std::string& replyTo, const bool forwarded, const std::string& after)
+    const DeliveryWatch& watch, const std::string& replyTo, const bool forwarded, const std::string& after,
+    const MediaExtras& extras)
 {
     if (bytes.empty()) {
         throw std::runtime_error("the picture is empty");
@@ -3942,10 +3977,10 @@ void Session::sendPicture(const std::string& peerFingerprint, const Bytes& bytes
     }
 
     const std::string id = e2eId.empty() ? newMessageId() : e2eId;
-    putPicture(id, bytes);
-
     nlohmann::json inner = envelope(kTypeImage, id, {{"image", imageBody(name, mime, bytes)}});
+    addMediaExtras(inner, bytes.size(), extras);
     addReferences(inner, replyTo, forwarded, after);
+    putPicture(id, bytes);
     sendContent(peerFingerprint, std::move(inner), watch, /*establishOnFirstReply=*/true, userAct());
 }
 
@@ -4013,7 +4048,8 @@ void Session::askGroupMembers(const std::string& hostFingerprint)
 
 void Session::sendFileBytes(const std::string& peerFingerprint, const std::string& name,
     const Bytes& bytes, const std::string& e2eId, const DeliveryWatch& watch,
-    const std::string& replyTo, const bool forwarded, const std::string& after)
+    const std::string& replyTo, const bool forwarded, const std::string& after,
+    const MediaExtras& extras)
 {
     if (bytes.size() > kMaxMediaBytes || name.size() > kMaxMediaNameBytes) {
         throw std::invalid_argument("a file inside a message is at most "
@@ -4021,16 +4057,18 @@ void Session::sendFileBytes(const std::string& peerFingerprint, const std::strin
             + std::to_string(kMaxMediaNameBytes));
     }
     const std::string id = e2eId.empty() ? newMessageId() : e2eId;
-    putFile(id, bytes);
     nlohmann::json inner
         = envelope(kTypeFile, id, {{"file", fileBody(name, guessMime(pathFromUtf8(name)), bytes)}});
+    addMediaExtras(inner, bytes.size(), extras);
     addReferences(inner, replyTo, forwarded, after);
+    putFile(id, bytes);
     sendContent(peerFingerprint, std::move(inner), watch, /*establishOnFirstReply=*/true, userAct());
 }
 
 void Session::announceTransfer(const std::string& type, const std::string& peerFingerprint,
     const std::string& location, const std::string& e2eId,
-    const DeliveryWatch& watch, const std::string& replyTo, const bool forwarded, const std::string& after)
+    const DeliveryWatch& watch, const std::string& replyTo, const bool forwarded, const std::string& after,
+    const MediaExtras& extras)
 {
     const std::string id = e2eId.empty() ? newMessageId() : e2eId;
     const std::unique_ptr<FileInput> input = files_->open(location);
@@ -4043,9 +4081,6 @@ void Session::announceTransfer(const std::string& type, const std::string& peerF
     }
     const std::string digest = toHex(hash.digest());
     const std::string name = files_->name(location);
-    sentFiles_[id] = SentFile{location, digest, size, peerFingerprint};
-    persistSentFiles();
-
     nlohmann::json inner = envelope(type, id, {
         {"file",
             {
@@ -4055,7 +4090,10 @@ void Session::announceTransfer(const std::string& type, const std::string& peerF
                 {"mime", guessMime(pathFromUtf8(name))},
             }},
     });
+    addMediaExtras(inner, 0, extras);
     addReferences(inner, replyTo, forwarded, after);
+    sentFiles_[id] = SentFile{location, digest, size, peerFingerprint};
+    persistSentFiles();
     sendContent(peerFingerprint, std::move(inner), watch, /*establishOnFirstReply=*/true, userAct());
 }
 
@@ -5271,6 +5309,7 @@ std::vector<IncomingMessage> Session::takeIn(
                         message.attachmentName = offeredName(picture.value("name", std::string()));
                         message.attachmentMime = picture.value("mime", std::string());
                         message.attachmentSize = picture.value("size", std::uint64_t{0});
+                        message.text = body.value("text", std::string());
                         const nlohmann::json::binary_t& data = picture.at("data").get_binary();
                         putPicture(message.e2eId, Bytes(data.begin(), data.end()));
                     } else if (type == kTypeAudio) {
@@ -5288,6 +5327,7 @@ std::vector<IncomingMessage> Session::takeIn(
                         message.attachmentName = offeredName(file.value("name", std::string()));
                         message.attachmentMime = file.value("mime", std::string());
                         message.attachmentSize = file.value("size", std::uint64_t{0});
+                        message.text = body.value("text", std::string());
                         if (file.contains("data")) {
                             const nlohmann::json::binary_t& data = file.at("data").get_binary();
                             const Bytes carried(data.begin(), data.end());
@@ -5679,6 +5719,16 @@ std::vector<IncomingMessage> Session::takeIn(
                         message.replyTo = body.value("replyTo", std::string());
                     }
                     message.after = body.value("after", std::string());
+                    message.album = body.value("album", std::string());
+                    if (message.album.size() > kMaxMessageIdBytes) {
+                        throw std::runtime_error("an album id is longer than a message id may be");
+                    }
+                    if (!message.album.empty() && message.contentType == kTypeAudio) {
+                        bazarish::log::error(
+                            "a voice message names album {}: a voice message joins no album",
+                            message.album);
+                        message.album.clear();
+                    }
                     noteWire(false,
                         (message.contentType.empty() ? std::string("content")
                                                      : message.contentType)

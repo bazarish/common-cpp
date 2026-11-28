@@ -15,8 +15,8 @@ constexpr std::size_t kMaxMediaNameBytes = 255;
 constexpr std::size_t kMaxMediaMimeBytes = 255;
 // docs-main Messages.md, auth: `knows` names the newest ones.
 constexpr std::size_t kMaxKnownDevices = 32;
-// All but the media of the heaviest picture or voice message, as TestDeliveryPass weighs it.
-constexpr std::size_t kMediaMessageReserveBytes = 18274;
+// All but the media and text of the heaviest picture or file message, as TestDeliveryPass weighs it.
+constexpr std::size_t kMediaMessageReserveBytes = 18356;
 constexpr std::size_t kMaxMediaBytes = kMaxSealedBodyBytes - kMediaMessageReserveBytes;
 constexpr std::size_t kMaxPendingContactRequests = 30;
 
@@ -27,6 +27,13 @@ constexpr std::size_t kAvatarMaxBytes = 500 * 1024;
 constexpr std::size_t kStatusMaxChars = 250;
 constexpr std::size_t kStatusMaxBytes = 500;
 constexpr std::size_t kMaxPictureBytes = kMaxMediaBytes;
+// Messages.md, Albums.
+constexpr std::size_t kMaxAlbumItems = 10;
+
+constexpr std::size_t textRoomBeside(const std::size_t mediaBytes)
+{
+    return mediaBytes >= kMaxMediaBytes ? 0 : kMaxMediaBytes - mediaBytes;
+}
 constexpr std::size_t kMaxVoiceBytes = kMaxMediaBytes;
 
 inline constexpr const char* kContentDeliveryClass = "content";

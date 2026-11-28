@@ -1262,6 +1262,35 @@ try {
         }
 
         {
+            const fs::path albumFile = scratch / "bz-pass-album.txt";
+            std::ofstream(albumFile) << "in the album";
+            alice->sendPicture(bob->fingerprint(), Bytes{'P', 'N', 'G'}, "head.png", "image/png",
+                "album-head", {}, {}, false, {}, MediaExtras{"the post", {}});
+            alice->sendPicture(bob->fingerprint(), Bytes{'J', 'P', 'G'}, "second.jpg", "image/jpeg",
+                "album-second", {}, {}, false, {}, MediaExtras{{}, "album-head"});
+            alice->sendFile(bob->fingerprint(), albumFile.string(), "album-file", {}, {}, false, {},
+                MediaExtras{{}, "album-head"});
+            std::map<std::string, IncomingMessage> parts;
+            CHECK(testutil::waitFor([&]() {
+                for (IncomingMessage& item : bob->sync()) {
+                    if (item.e2eId.rfind("album-", 0) == 0) {
+                        parts[item.e2eId] = std::move(item);
+                    }
+                }
+                return parts.size() >= 3;
+            }));
+            CHECK(parts["album-head"].text == "the post");
+            CHECK(parts["album-head"].album.empty());
+            CHECK(parts["album-second"].text.empty());
+            CHECK(parts["album-second"].album == "album-head");
+            CHECK(parts["album-file"].contentType == "file");
+            CHECK(parts["album-file"].album == "album-head");
+            CHECK_THROWS(alice->sendPicture(bob->fingerprint(), Bytes{1}, "self.png", "image/png",
+                "album-self", {}, {}, false, {}, MediaExtras{{}, "album-self"}));
+            fs::remove(albumFile);
+        }
+
+        {
             constexpr std::int64_t kPastTheAnswerWindowMs = 6 * 60 * 1000;
             std::mutex seenMutex;
             std::vector<TransferEvent> seen;
@@ -2255,9 +2284,11 @@ try {
                 return m.mailbox[alice->fingerprint()].size();
             };
             const std::size_t before = heldForAlice();
-            fiona->sendPicture(alice->fingerprint(), Bytes(kMaxPictureBytes, 0x7b),
+            constexpr std::size_t kCaptionBytes = 1000;
+            fiona->sendPicture(alice->fingerprint(), Bytes(kMaxPictureBytes - kCaptionBytes, 0x7b),
                 std::string(kMaxMediaNameBytes, 'n'), std::string(kMaxMediaMimeBytes, 'm'), {}, {},
-                std::string(kMaxMessageIdBytes, 'r'), true);
+                std::string(kMaxMessageIdBytes, 'r'), true, {},
+                MediaExtras{std::string(kCaptionBytes, 't'), std::string(kMaxMessageIdBytes, 'a')});
             CHECK(testutil::waitFor([&]() { return heldForAlice() > before; }));
             const std::size_t heaviest = [&]() {
                 const std::lock_guard<std::mutex> lock(m.mu);
@@ -2266,7 +2297,8 @@ try {
             std::printf("TestDeliveryPass: the heaviest picture message is %zu bytes\n", heaviest);
             constexpr std::size_t kKnownIdBytes = 1 + kDeviceIdLength;
             constexpr std::size_t kHeaviestSlackBytes = 64 + (kMaxKnownDevices - 1) * kKnownIdBytes;
-            CHECK(heaviest <= kMaxMessagePayloadBytes);
+            constexpr std::size_t kLeftOutIdBytes = (kMaxKnownDevices - 1) * kKnownIdBytes;
+            CHECK(heaviest + kLeftOutIdBytes <= kMaxMessagePayloadBytes);
             CHECK(kMaxMessagePayloadBytes - heaviest < kHeaviestSlackBytes);
             const std::size_t beforeFile = heldForAlice();
             fiona->sendFileBytes(alice->fingerprint(), std::string(kMaxMediaNameBytes, 'f'),
@@ -2284,6 +2316,10 @@ try {
                 "over.png", "image/png"));
             CHECK_THROWS(fiona->sendPicture(alice->fingerprint(), Bytes{1},
                 std::string(kMaxMediaNameBytes + 1, 'n'), "image/png"));
+            CHECK_THROWS(fiona->sendPicture(alice->fingerprint(), Bytes(kMaxPictureBytes, 1),
+                "full.png", "image/png", {}, {}, {}, false, {}, MediaExtras{"t", {}}));
+            CHECK_THROWS(fiona->sendPicture(alice->fingerprint(), Bytes{1}, "a.png", "image/png",
+                {}, {}, {}, false, {}, MediaExtras{{}, std::string(kMaxMessageIdBytes + 1, 'a')}));
             CHECK_THROWS(fiona->sendMessage(alice->fingerprint(), "long reply", {}, {},
                 std::string(kMaxMessageIdBytes + 1, 'r')));
         }

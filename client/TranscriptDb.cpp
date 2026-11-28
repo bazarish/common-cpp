@@ -184,7 +184,9 @@ const std::string kMessageColumns = "id, peer, outgoing, type, e2eId, text, attN
                                     " WHERE g.peer = messages.peer AND g.e2eId = messages.e2eId),"
                                     " (SELECT contactable FROM group_posts g"
                                     " WHERE g.peer = messages.peer AND g.e2eId = messages.e2eId),"
-                                    " EXISTS (SELECT 1 FROM group_mentions n WHERE n.id = messages.id)";
+                                    " EXISTS (SELECT 1 FROM group_mentions n WHERE n.id = messages.id),"
+                                    " (SELECT album FROM album_members a"
+                                    " WHERE a.peer = messages.peer AND a.e2eId = messages.e2eId)";
 
 void sortByOrder(std::vector<StoredMessage>& rows)
 {
@@ -226,6 +228,7 @@ StoredMessage readMessageRow(const Query& query)
     m.contactable = query.flag(24);
     m.fromHost = !query.isNull(23) && m.author.empty();
     m.mentionsMe = query.flag(25);
+    m.album = query.text(26);
     return m;
 }
 
@@ -389,6 +392,8 @@ bool TranscriptStore::open(const fs::path& file, const std::string& passphrase)
              "CREATE TABLE IF NOT EXISTS group_posts ("
              "peer TEXT, e2eId TEXT, author TEXT, contactable INTEGER,"
              " PRIMARY KEY (peer, e2eId))",
+             "CREATE TABLE IF NOT EXISTS album_members ("
+             "peer TEXT, e2eId TEXT, album TEXT NOT NULL, PRIMARY KEY (peer, e2eId))",
              "CREATE TABLE IF NOT EXISTS group_reaction_counts ("
              "peer TEXT, target TEXT, emoji TEXT, count INTEGER,"
              " PRIMARY KEY (peer, target, emoji))",
@@ -497,6 +502,17 @@ std::int64_t TranscriptStore::append(const StoredMessage& message)
             return 0;
         }
     }
+    if (!message.album.empty()) {
+        Query member(db_);
+        member.prepare("INSERT OR REPLACE INTO album_members (peer, e2eId, album) VALUES (?, ?, ?)");
+        member.bind(message.peer);
+        member.bind(message.e2eId);
+        member.bind(message.album);
+        if (!member.exec()) {
+            failed();
+            return 0;
+        }
+    }
     if (message.mentionsMe) {
         Query mention(db_);
         mention.prepare("INSERT INTO group_mentions (id, peer) VALUES (?, ?)");
@@ -551,6 +567,24 @@ std::optional<bool> TranscriptStore::advanceStatus(const std::int64_t id, const 
         return std::nullopt;
     }
     return query.changes() > 0;
+}
+
+std::vector<StoredMessage> TranscriptReader::albumMessages(
+    const std::string& peer, const std::string& album) const
+{
+    if (album.empty()) {
+        return {};
+    }
+    Query query(db_);
+    query.prepare("SELECT " + kMessageColumns
+        + " FROM messages WHERE peer = ? AND (e2eId = ? OR e2eId IN"
+          " (SELECT e2eId FROM album_members WHERE peer = ? AND album = ?))"
+          " ORDER BY orderKey, id");
+    query.bind(peer);
+    query.bind(album);
+    query.bind(peer);
+    query.bind(album);
+    return readMessageRows(query);
 }
 
 std::vector<StoredMessage> TranscriptReader::latestMessages(
@@ -880,7 +914,8 @@ std::optional<std::string> TranscriptStore::removeRow(const std::int64_t id)
     if (!named.empty()) {
         for (const char* const statement : {"DELETE FROM reactions WHERE target = ?",
                  "DELETE FROM group_reaction_counts WHERE target = ?",
-                 "DELETE FROM group_posts WHERE e2eId = ?"}) {
+                 "DELETE FROM group_posts WHERE e2eId = ?",
+                 "DELETE FROM album_members WHERE e2eId = ?"}) {
             Query side(db_);
             side.prepare(statement);
             side.bind(named);
@@ -909,6 +944,7 @@ bool TranscriptStore::clearPeerRows(const std::string& peer)
     for (const char* const statement : {"DELETE FROM messages WHERE peer = ?",
              "DELETE FROM expiries WHERE peer = ?", "DELETE FROM reactions WHERE peer = ?",
              "DELETE FROM read_state WHERE peer = ?", "DELETE FROM group_posts WHERE peer = ?",
+             "DELETE FROM album_members WHERE peer = ?",
              "DELETE FROM group_reaction_counts WHERE peer = ?",
              "DELETE FROM group_mentions WHERE peer = ?"}) {
         Query query(db_);
@@ -1742,6 +1778,16 @@ std::int64_t TranscriptStore::pruneRowsOf(const std::string& peer, const int kee
     reactions.bind(peer);
     if (!reactions.exec()) {
         throw std::runtime_error("the reactions of trimmed messages could not be removed");
+    }
+    Query albums(db_);
+    if (!albums.prepare("DELETE FROM album_members WHERE peer = ? AND e2eId NOT IN ("
+                        "SELECT e2eId FROM messages WHERE peer = ? AND e2eId != '')")) {
+        throw std::runtime_error("the albums of trimmed messages could not be removed");
+    }
+    albums.bind(peer);
+    albums.bind(peer);
+    if (!albums.exec()) {
+        throw std::runtime_error("the albums of trimmed messages could not be removed");
     }
     Query mentions(db_);
     if (!mentions.prepare("DELETE FROM group_mentions WHERE peer = ? AND id NOT IN ("
