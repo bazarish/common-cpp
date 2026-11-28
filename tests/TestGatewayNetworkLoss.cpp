@@ -8,6 +8,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstddef>
+#include <cstdint>
 #include <cstdio>
 #include <memory>
 #include <stdexcept>
@@ -172,6 +173,18 @@ try {
     CHECK(opensAnother(fake, opened));
     fake.acceptHellos();
     CHECK(reachesState(i2p::TransportState::eUp));
+
+    fake.closeOnHello();
+    fake.dropSockets();
+    CHECK(reachesState(i2p::TransportState::eGatewayUnreachable));
+    fake.acceptHellos();
+    i2p::networkChanged();
+    const std::uint64_t movedCarry = i2p::carryReturns();
+    const auto carriedBack = Clock::now() + kReadyWithin;
+    while (i2p::carryReturns() == movedCarry && Clock::now() < carriedBack) {
+        std::this_thread::sleep_for(kStatePoll);
+    }
+    CHECK(i2p::carryReturns() > movedCarry);
 
     router.stop();
     server.stop();

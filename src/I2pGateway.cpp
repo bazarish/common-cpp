@@ -1546,11 +1546,6 @@ void GatewayRouter::coverLoop()
             networkSeen = moved;
             bazarish::log::info("i2p: the device moved network: the gateway's sockets open anew");
             dropSockets();
-            if (openFailing_.exchange(false)) {
-                link_->unreachable.store(false);
-                stateSignal->changed();
-                noteGatewayReach(true);
-            }
             openAt = now;
             backoff = kFirstRetry;
         }
