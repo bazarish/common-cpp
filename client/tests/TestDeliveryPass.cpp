@@ -1280,11 +1280,11 @@ try {
                 return parts.size() >= 3;
             }));
             CHECK(parts["album-head"].text == "the post");
-            CHECK(parts["album-head"].album.empty());
+            CHECK(parts["album-head"].partOf.empty());
             CHECK(parts["album-second"].text.empty());
-            CHECK(parts["album-second"].album == "album-head");
+            CHECK(parts["album-second"].partOf == "album-head");
             CHECK(parts["album-file"].contentType == "file");
-            CHECK(parts["album-file"].album == "album-head");
+            CHECK(parts["album-file"].partOf == "album-head");
             CHECK_THROWS(alice->sendPicture(bob->fingerprint(), Bytes{1}, "self.png", "image/png",
                 "album-self", {}, {}, false, {}, MediaExtras{{}, "album-self"}));
             fs::remove(albumFile);

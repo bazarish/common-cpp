@@ -371,13 +371,13 @@ bool TranscriptIngest::takeIn(const IncomingMessage& message)
     m.attDurationMs = message.attachmentDurationMs;
     m.attRef = message.attachmentRef;
     m.keyboard = message.keyboardJson;
-    m.album = message.album;
-    if (!m.album.empty()) {
-        const std::int64_t head = store_.idForKey(peer, m.album, message.sentByUs);
+    m.partOf = message.partOf;
+    if (!m.partOf.empty()) {
+        const std::int64_t head = store_.idForKey(peer, m.partOf, message.sentByUs);
         if (head != 0 && store_.messageById(head).type == kTypeAudio) {
-            log::error("{} names voice message {} as its album: a voice message heads no album",
-                incomingId, m.album);
-            m.album.clear();
+            log::error("{} is part of voice message {}: a voice message heads no album",
+                incomingId, m.partOf);
+            m.partOf.clear();
         }
     }
     if (type == kTypeAudio && !incomingId.empty()) {

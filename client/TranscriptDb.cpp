@@ -185,7 +185,7 @@ const std::string kMessageColumns = "id, peer, outgoing, type, e2eId, text, attN
                                     " (SELECT contactable FROM group_posts g"
                                     " WHERE g.peer = messages.peer AND g.e2eId = messages.e2eId),"
                                     " EXISTS (SELECT 1 FROM group_mentions n WHERE n.id = messages.id),"
-                                    " (SELECT album FROM album_members a"
+                                    " (SELECT partOf FROM album_members a"
                                     " WHERE a.peer = messages.peer AND a.e2eId = messages.e2eId)";
 
 void sortByOrder(std::vector<StoredMessage>& rows)
@@ -228,7 +228,7 @@ StoredMessage readMessageRow(const Query& query)
     m.contactable = query.flag(24);
     m.fromHost = !query.isNull(23) && m.author.empty();
     m.mentionsMe = query.flag(25);
-    m.album = query.text(26);
+    m.partOf = query.text(26);
     return m;
 }
 
@@ -393,7 +393,7 @@ bool TranscriptStore::open(const fs::path& file, const std::string& passphrase)
              "peer TEXT, e2eId TEXT, author TEXT, contactable INTEGER,"
              " PRIMARY KEY (peer, e2eId))",
              "CREATE TABLE IF NOT EXISTS album_members ("
-             "peer TEXT, e2eId TEXT, album TEXT NOT NULL, PRIMARY KEY (peer, e2eId))",
+             "peer TEXT, e2eId TEXT, partOf TEXT NOT NULL, PRIMARY KEY (peer, e2eId))",
              "CREATE TABLE IF NOT EXISTS group_reaction_counts ("
              "peer TEXT, target TEXT, emoji TEXT, count INTEGER,"
              " PRIMARY KEY (peer, target, emoji))",
@@ -502,12 +502,12 @@ std::int64_t TranscriptStore::append(const StoredMessage& message)
             return 0;
         }
     }
-    if (!message.album.empty()) {
+    if (!message.partOf.empty()) {
         Query member(db_);
-        member.prepare("INSERT OR REPLACE INTO album_members (peer, e2eId, album) VALUES (?, ?, ?)");
+        member.prepare("INSERT OR REPLACE INTO album_members (peer, e2eId, partOf) VALUES (?, ?, ?)");
         member.bind(message.peer);
         member.bind(message.e2eId);
-        member.bind(message.album);
+        member.bind(message.partOf);
         if (!member.exec()) {
             failed();
             return 0;
@@ -578,7 +578,7 @@ std::vector<StoredMessage> TranscriptReader::albumMessages(
     Query query(db_);
     query.prepare("SELECT " + kMessageColumns
         + " FROM messages WHERE peer = ? AND (e2eId = ? OR e2eId IN"
-          " (SELECT e2eId FROM album_members WHERE peer = ? AND album = ?))"
+          " (SELECT e2eId FROM album_members WHERE peer = ? AND partOf = ?))"
           " ORDER BY orderKey, id");
     query.bind(peer);
     query.bind(album);

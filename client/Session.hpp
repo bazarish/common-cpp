@@ -146,10 +146,10 @@ enum class RelayKind {
 };
 
 // A post, or an edit, delete or reaction; `ref` names the post the last three are about.
-// Messages.md, Albums: the text a picture or a file carries and the album it joins.
+// Messages.md, Albums: the text a picture or a file carries and the message it is part of.
 struct MediaExtras {
     std::string text;
-    std::string album;
+    std::string partOf;
 };
 
 struct RelayedPost {
@@ -162,7 +162,7 @@ struct RelayedPost {
     std::string text;
     std::string replyTo;
     std::string after;
-    std::string album;
+    std::string partOf;
     Bytes media;
     std::string mediaName;
     std::string mime;
@@ -214,7 +214,7 @@ struct IncomingMessage {
     std::string replyTo;
     // Messages.md: the message the sender's chat held last when this one was written.
     std::string after;
-    std::string album;
+    std::string partOf;
 
     std::string callId;
     bool callIncoming = false;

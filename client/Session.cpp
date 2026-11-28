@@ -552,8 +552,8 @@ void putMediaExtras(nlohmann::json& inner, const MediaExtras& extras)
     if (!extras.text.empty()) {
         inner["text"] = extras.text;
     }
-    if (!extras.album.empty()) {
-        inner["album"] = extras.album;
+    if (!extras.partOf.empty()) {
+        inner["partOf"] = extras.partOf;
     }
 }
 
@@ -563,8 +563,8 @@ void addMediaExtras(nlohmann::json& inner, const std::size_t carriedBytes, const
         throw std::invalid_argument("the text beside this attachment is at most "
             + std::to_string(textRoomBeside(carriedBytes)) + " bytes");
     }
-    if (extras.album.size() > kMaxMessageIdBytes || extras.album == inner.value("id", std::string())) {
-        throw std::invalid_argument("an album is named by the id of another message, at most "
+    if (extras.partOf.size() > kMaxMessageIdBytes || extras.partOf == inner.value("id", std::string())) {
+        throw std::invalid_argument("partOf names another message by its id, at most "
             + std::to_string(kMaxMessageIdBytes) + " bytes");
     }
     putMediaExtras(inner, extras);
@@ -736,14 +736,14 @@ nlohmann::json relayedEnvelopeFrom(const std::string& from, const RelayedPost& p
     if (post.type == kTypeImage) {
         inner = envelopeFrom(from, kTypeImage, post.id,
             {{"image", imageBody(post.mediaName, post.mime, post.media)}});
-        putMediaExtras(inner, MediaExtras{post.text, post.album});
+        putMediaExtras(inner, MediaExtras{post.text, post.partOf});
     } else if (post.type == kTypeAudio) {
         inner = envelopeFrom(
             from, kTypeAudio, post.id, {{"audio", audioBody(post.durationMs, post.media)}});
     } else if (post.type == kTypeFile) {
         inner = envelopeFrom(
             from, kTypeFile, post.id, {{"file", fileBody(post.mediaName, post.mime, post.media)}});
-        putMediaExtras(inner, MediaExtras{post.text, post.album});
+        putMediaExtras(inner, MediaExtras{post.text, post.partOf});
     } else if (post.type == "text") {
         inner = envelopeFrom(from, "text", post.id, {{"text", post.text}});
     } else {
@@ -5719,15 +5719,15 @@ std::vector<IncomingMessage> Session::takeIn(
                         message.replyTo = body.value("replyTo", std::string());
                     }
                     message.after = body.value("after", std::string());
-                    message.album = body.value("album", std::string());
-                    if (message.album.size() > kMaxMessageIdBytes) {
-                        throw std::runtime_error("an album id is longer than a message id may be");
+                    message.partOf = body.value("partOf", std::string());
+                    if (message.partOf.size() > kMaxMessageIdBytes) {
+                        throw std::runtime_error("partOf is longer than a message id may be");
                     }
-                    if (!message.album.empty() && message.contentType == kTypeAudio) {
+                    if (!message.partOf.empty() && message.contentType == kTypeAudio) {
                         bazarish::log::error(
-                            "a voice message names album {}: a voice message joins no album",
-                            message.album);
-                        message.album.clear();
+                            "a voice message is part of {}: a voice message joins no album",
+                            message.partOf);
+                        message.partOf.clear();
                     }
                     noteWire(false,
                         (message.contentType.empty() ? std::string("content")

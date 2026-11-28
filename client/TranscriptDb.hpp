@@ -54,7 +54,7 @@ struct StoredMessage {
     bool contactable = false;
     bool fromHost = false;
     bool mentionsMe = false;
-    std::string album;
+    std::string partOf;
 };
 
 struct SearchableRow {
@@ -130,7 +130,7 @@ public:
     StoredMessage messageByE2e(const std::string& e2eId, const std::string& peer) const;
     StoredMessage messageById(std::int64_t id) const;
     std::vector<StoredMessage> latestMessages(const std::string& peer, int limit) const;
-    // Messages.md, Albums: the message named `album` and every message that names it.
+    // Messages.md, Albums: the message `album` and every message part of it.
     std::vector<StoredMessage> albumMessages(const std::string& peer, const std::string& album) const;
     std::vector<StoredMessage> olderMessages(
         const std::string& peer, std::int64_t beforeId, int limit) const;
