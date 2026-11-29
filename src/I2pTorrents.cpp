@@ -158,6 +158,9 @@ public:
             torrent->SetCipher(wanted.cipher);
         }
         torrent->SetDataPath(wanted.dataPath);
+        if (wanted.dataLength > 0) {
+            torrent->SetDataLength(wanted.dataLength);
+        }
         const auto [added, id] = tunnel_->AddTorrent(torrent);
         if (added == nullptr || id == 0) {
             throw std::runtime_error("the torrent engine refused the torrent");

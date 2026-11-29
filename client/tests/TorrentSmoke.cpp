@@ -77,7 +77,7 @@ void report(const i2p::TorrentHost& host, const steady_clock::time_point start)
 }  // namespace
 
 // torrent_smoke seed <routerDir> <stateDir> <file>
-// torrent_smoke fetch <routerDir> <stateDir> <torrent|-> <infohash> <keyhex> <peer.b32.i2p> <out>
+// torrent_smoke fetch <routerDir> <stateDir> <torrent|-> <infohash> <keyhex> <peer.b32.i2p> <out> <size>
 int main(int argc, char** argv)
 {
     const std::string mode = argc > 1 ? argv[1] : "";
@@ -100,6 +100,7 @@ int main(int argc, char** argv)
         add.torrentFile = built.content;
         add.infoHash = built.infoHash;
         add.dataPath = file;
+        add.dataLength = std::filesystem::file_size(file);
         add.cipher = [&cipher](const std::uint64_t offset, std::uint8_t* const data,
                          const std::size_t size) { cipher.apply(offset, data, size); };
         host->add(add);
@@ -110,7 +111,7 @@ int main(int argc, char** argv)
             std::this_thread::sleep_for(kReportEvery);
         }
     }
-    if (mode == "fetch" && argc == 9) {
+    if (mode == "fetch" && argc == 10) {
         const auto router = startRouter(argv[2]);
         const SecretBytes key(fromHex(argv[6]));
         const client::TorrentCipher cipher(key);
@@ -125,6 +126,7 @@ int main(int argc, char** argv)
         }
         add.infoHash = i2p::torrentHashFromText(argv[5]);
         add.dataPath = argv[8];
+        add.dataLength = std::stoull(argv[9]);
         add.cipher = [&cipher](const std::uint64_t offset, std::uint8_t* const data,
                          const std::size_t size) { cipher.apply(offset, data, size); };
         add.peers = {argv[7]};

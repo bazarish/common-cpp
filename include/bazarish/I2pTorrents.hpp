@@ -36,6 +36,8 @@ struct TorrentAdd {
     Bytes torrentFile;
     TorrentHash infoHash{};
     std::filesystem::path dataPath;
+    // Bytes kept at dataPath when the torrent is padded past them; 0 keeps the whole torrent.
+    std::uint64_t dataLength = 0;
     TorrentCipherFn cipher;
     std::vector<std::string> peers;
 };

@@ -64,9 +64,10 @@ void appendBencodedNumber(std::string& out, const std::uint64_t value)
 }
 
 BuiltTorrent build(const std::filesystem::path& file, const std::string& name,
-    const Transform& transform)
+    const Transform& transform, const bool padded)
 {
-    const std::uint64_t length = std::filesystem::file_size(file);
+    const std::uint64_t stored = std::filesystem::file_size(file);
+    const std::uint64_t length = padded ? paddedTorrentLength(stored) : stored;
     const std::size_t pieceBytes = torrentPieceBytes(length);
     std::ifstream in(file, std::ios::binary);
     if (!in) {
@@ -76,10 +77,14 @@ BuiltTorrent build(const std::filesystem::path& file, const std::string& name,
     std::vector<std::uint8_t> piece(pieceBytes);
     for (std::uint64_t offset = 0; offset < length; offset += pieceBytes) {
         const auto size = static_cast<std::size_t>(std::min<std::uint64_t>(pieceBytes, length - offset));
-        in.read(reinterpret_cast<char*>(piece.data()), static_cast<std::streamsize>(size));
-        if (!in) {
+        const auto real = static_cast<std::size_t>(
+            offset < stored ? std::min<std::uint64_t>(size, stored - offset) : 0);
+        in.read(reinterpret_cast<char*>(piece.data()), static_cast<std::streamsize>(real));
+        if (static_cast<std::size_t>(in.gcount()) != real) {
             throw std::runtime_error("the file to share changed while it was read");
         }
+        std::fill(piece.begin() + static_cast<std::ptrdiff_t>(real),
+            piece.begin() + static_cast<std::ptrdiff_t>(size), std::uint8_t{0});
         if (transform) {
             transform(offset, piece.data(), size);
         }
@@ -181,14 +186,28 @@ std::size_t torrentPieceBytes(const std::uint64_t fileBytes)
 
 BuiltTorrent buildTorrent(const std::filesystem::path& file, const std::string& name)
 {
-    return build(file, name, {});
+    return build(file, name, {}, false);
 }
 
 BuiltTorrent buildTorrent(const std::filesystem::path& file, const std::string& name,
     const TorrentCipher& cipher)
 {
-    return build(file, name, [&cipher](const std::uint64_t offset, std::uint8_t* const data,
-                                 const std::size_t size) { cipher.apply(offset, data, size); });
+    return build(file, name,
+        [&cipher](const std::uint64_t offset, std::uint8_t* const data, const std::size_t size) {
+            cipher.apply(offset, data, size);
+        },
+        true);
+}
+
+std::uint64_t paddedTorrentLength(const std::uint64_t length)
+{
+    if (length < 2) {
+        return length;
+    }
+    const auto exponent = static_cast<std::uint64_t>(std::bit_width(length) - 1);
+    const auto kept = static_cast<std::uint64_t>(std::bit_width(exponent));
+    const std::uint64_t mask = (std::uint64_t{1} << (exponent - kept)) - 1;
+    return (length + mask) & ~mask;
 }
 
 }  // namespace bazarish::client

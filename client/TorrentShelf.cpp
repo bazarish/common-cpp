@@ -251,6 +251,7 @@ void TorrentShelf::open(Entry& entry)
     add.torrentFile = entry.torrentFile;
     add.infoHash = bazarish::i2p::torrentHashFromText(entry.ticket.infoHash);
     add.dataPath = entry.path;
+    add.dataLength = entry.size;
     add.cipher = cipherFn(entry.cipher);
     if (entry.kind == kKindFetch) {
         add.peers = entry.ticket.peers;

@@ -89,5 +89,7 @@ file here.
   `TorrentFile::Cipher`, a transform applied at the file offset on every write and
   read, so a torrent keeps plaintext on disk while peers get ciphertext;
   `Torrent::SetDataPath`, data kept apart from the tunnel's directory, so a file is
-  seeded from where it is; and `TorrentsTunnel::AddTorrent(std::shared_ptr<Torrent>)`,
-  so both are set before the files open. Offer upstream.
+  seeded from where it is; `Torrent::SetDataLength`, a single file shorter on disk than
+  the torrent, which reads as zeros past its end, so a torrent can be padded; and
+  `TorrentsTunnel::AddTorrent(std::shared_ptr<Torrent>)`, so all of them are set before
+  the files open. Offer upstream.

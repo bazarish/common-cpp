@@ -40,9 +40,12 @@ struct BuiltTorrent {
 };
 
 BuiltTorrent buildTorrent(const std::filesystem::path& file, const std::string& name);
-// Pieces are hashed over the cipher's output: peers check ciphertext.
+// Padded to paddedTorrentLength; pieces are hashed over the cipher's output: peers check ciphertext.
 BuiltTorrent buildTorrent(const std::filesystem::path& file, const std::string& name,
     const TorrentCipher& cipher);
+
+// Padme (Nikitin et al., PURBs, 2019): only the top ~log2(log2 L) bits of the length stay.
+std::uint64_t paddedTorrentLength(std::uint64_t length);
 
 std::size_t torrentPieceBytes(std::uint64_t fileBytes);
 

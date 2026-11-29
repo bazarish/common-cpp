@@ -32,6 +32,15 @@ constexpr std::uint64_t kHugeFile = 1ULL << 40;
 constexpr std::size_t kMinPiece = 256 * 1024;
 constexpr std::size_t kMaxPiece = 16 * 1024 * 1024;
 constexpr std::size_t kSha1Bytes = 20;
+constexpr std::uint64_t kPadmeSmall = 614400;
+constexpr std::uint64_t kPadmeSmallPadded = 622592;
+constexpr std::uint64_t kPadmeMid = 10000000;
+constexpr std::uint64_t kPadmeMidPadded = 10223616;
+constexpr std::uint64_t kPadmeLarge = 1181116006;
+constexpr std::uint64_t kPadmeLargePadded = 1207959552;
+constexpr std::uint64_t kMaxMediaBytesHere = 504733;
+// Over 2^19 bytes Padme keeps five bits: the padding stays under a sixteenth.
+constexpr std::uint64_t kPadmeMaxOverheadDivisor = 16;
 
 Bytes readAll(const std::filesystem::path& path)
 {
@@ -95,6 +104,18 @@ try {
         CHECK(encryptedTorrentName(key, longName).size() < 255);
     }
 
+    CHECK(paddedTorrentLength(0) == 0);
+    CHECK(paddedTorrentLength(1) == 1);
+    CHECK(paddedTorrentLength(kPadmeSmall) == kPadmeSmallPadded);
+    CHECK(paddedTorrentLength(kPadmeMid) == kPadmeMidPadded);
+    CHECK(paddedTorrentLength(kPadmeLarge) == kPadmeLargePadded);
+    CHECK(paddedTorrentLength(kHugeFile) == kHugeFile);
+    for (std::uint64_t length = kMaxMediaBytesHere; length < kHugeFile; length = length * 3 / 2 + 7) {
+        const std::uint64_t padded = paddedTorrentLength(length);
+        CHECK(padded >= length);
+        CHECK(padded - length <= length / kPadmeMaxOverheadDivisor);
+        CHECK(paddedTorrentLength(padded) == padded);
+    }
     CHECK(torrentPieceBytes(1) == kMinPiece);
     CHECK(torrentPieceBytes(kHugeFile) == kMaxPiece);
 
@@ -104,6 +125,8 @@ try {
     writeAll(source, plain);
 
     {
+        const std::uint64_t padded = paddedTorrentLength(kFileBytes);
+        CHECK(padded > kFileBytes);
         const std::string name = encryptedTorrentName(key, "source.bin");
         const BuiltTorrent built = buildTorrent(source, name, cipher);
         const std::string content(built.content.begin(), built.content.end());
@@ -111,43 +134,49 @@ try {
         CHECK(torrent->IsValid());
         CHECK(std::equal(built.infoHash.begin(), built.infoHash.end(), torrent->GetInfoHash().begin()));
         CHECK(torrent->GetName() == name);
-        CHECK(torrent->GetLength() == kFileBytes);
+        CHECK(torrent->GetLength() == padded);
         const std::size_t pieceBytes = torrent->GetPieceLength();
-        CHECK(pieceBytes == torrentPieceBytes(kFileBytes));
+        CHECK(pieceBytes == torrentPieceBytes(padded));
+
+        Bytes wire = plain;
+        wire.resize(padded, 0);
+        cipher.apply(0, wire.data(), wire.size());
 
         torrent->SetCipher([&cipher](const std::size_t offset, std::uint8_t* const data,
                                const std::size_t size) { cipher.apply(offset, data, size); });
+        torrent->SetDataLength(kFileBytes);
         CHECK(torrent->GetFiles().size() == 1);
         const auto& seeded = torrent->GetFiles().front();
         seeded->SetFullPath(source);
         seeded->SetIsPart(false);
         const std::string hashes = piecesOf(built.content);
-        const std::size_t pieces = (kFileBytes + pieceBytes - 1) / pieceBytes;
+        const std::size_t pieces = (padded + pieceBytes - 1) / pieceBytes;
         CHECK(hashes.size() == pieces * kSha1Bytes);
         for (std::size_t i = 0; i < pieces; ++i) {
-            const std::size_t size = std::min(pieceBytes, kFileBytes - i * pieceBytes);
-            std::vector<std::uint8_t> wire(size);
-            CHECK(seeded->Load(i * pieceBytes, wire.data(), size));
-            CHECK(!std::equal(wire.begin(), wire.end(), plain.begin() + static_cast<long>(i * pieceBytes)));
+            const std::size_t size = std::min<std::size_t>(pieceBytes, padded - i * pieceBytes);
+            std::vector<std::uint8_t> loaded(size);
+            CHECK(seeded->Load(i * pieceBytes, loaded.data(), size));
+            CHECK(std::equal(loaded.begin(), loaded.end(), wire.begin() + static_cast<long>(i * pieceBytes)));
             std::array<unsigned char, SHA_DIGEST_LENGTH> digest{};
-            SHA1(wire.data(), size, digest.data());
+            SHA1(loaded.data(), size, digest.data());
             CHECK(std::equal(digest.begin(), digest.end(),
                 reinterpret_cast<const unsigned char*>(hashes.data() + i * kSha1Bytes)));
         }
+        CHECK(std::filesystem::file_size(source) == kFileBytes);
 
-        Bytes wire = plain;
-        cipher.apply(0, wire.data(), wire.size());
         const std::filesystem::path received = dir.path() / "received.bin";
-        writeAll(std::filesystem::path(received).concat(".part"), Bytes(kFileBytes));
-        i2p::torrents::TorrentFile sink(received, kFileBytes);
+        const std::filesystem::path part = std::filesystem::path(received).concat(".part");
+        writeAll(part, Bytes(kFileBytes));
+        i2p::torrents::TorrentFile sink(received, padded);
         sink.SetCipher([&cipher](const std::size_t offset, std::uint8_t* const data,
                            const std::size_t size) { cipher.apply(offset, data, size); });
+        sink.SetDataLength(kFileBytes);
         for (std::size_t i = pieces; i-- > 0;) {
-            const std::size_t size = std::min(pieceBytes, kFileBytes - i * pieceBytes);
+            const std::size_t size = std::min<std::size_t>(pieceBytes, padded - i * pieceBytes);
             CHECK(sink.Save(i * pieceBytes, wire.data() + i * pieceBytes, size));
         }
         sink.Complete();
-        CHECK(readAll(std::filesystem::path(received).concat(".part")) == plain);
+        CHECK(readAll(part) == plain);
     }
 
     {
