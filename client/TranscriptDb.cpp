@@ -682,7 +682,7 @@ std::vector<SearchableRow> TranscriptReader::searchableRows(const std::string& p
     std::vector<SearchableRow> rows;
     Query query(db_);
     query.prepare("SELECT id, ts, text, outgoing, attName, type FROM messages"
-                  " WHERE peer = ? AND (text <> '' OR attName <> '') ORDER BY id DESC");
+                  " WHERE peer = ? ORDER BY id DESC");
     query.bind(peer);
     if (!query.exec()) {
         return rows;
