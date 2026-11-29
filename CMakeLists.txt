@@ -259,6 +259,7 @@ if(BAZARISH_WITH_CLIENT)
         client/Session.cpp
         client/SocksProxy.cpp
         client/TranscriptDb.cpp
+        client/TorrentBuild.cpp
         client/TranscriptIngest.cpp
         client/WarmDestPool.cpp
         client/WireLog.cpp
@@ -269,7 +270,7 @@ if(BAZARISH_WITH_CLIENT)
     target_include_directories(bazarish_client PRIVATE
         ${SQLCIPHER_INCLUDE_DIR} ${OPUS_INCLUDE_DIR})
     # A static SQLCipher needs libcrypto after it on the link line.
-    target_link_libraries(bazarish_client PUBLIC bazarish_common Threads::Threads
+    target_link_libraries(bazarish_client PUBLIC bazarish_common Bazarish::I2pdTorrents Threads::Threads
         ${SQLCIPHER_LIBRARY} OpenSSL::Crypto)
     target_link_libraries(bazarish_client PRIVATE ${OPUS_LIBRARY})
     target_compile_options(bazarish_client PRIVATE -Wall -Wextra -Werror)
@@ -308,6 +309,7 @@ endif()
     bazarish_client_add_test(TestOverviewWatch)
     bazarish_client_add_test(TestPresence)
     bazarish_client_add_test(TestPresenceSeed)
+    bazarish_client_add_test(TestTorrentBuild)
     bazarish_client_add_test(TestPresenceGateway)
     bazarish_client_add_test(TestPresenceDests)
     bazarish_client_add_test(TestTranscriptCore)

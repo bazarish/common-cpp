@@ -77,6 +77,13 @@ target_compile_options(i2pd_bazarish PRIVATE -w -include utility)
 
 target_link_libraries(i2pd_bazarish PUBLIC
     OpenSSL::SSL OpenSSL::Crypto ZLIB::ZLIB ${I2PD_BOOST_PO} Threads::Threads)
+
+file(GLOB I2PD_TORRENTS_SRC CONFIGURE_DEPENDS ${I2PD_DIR}/libi2pd_client/*.cpp)
+add_library(i2pd_torrents_bazarish STATIC ${I2PD_TORRENTS_SRC})
+add_library(Bazarish::I2pdTorrents ALIAS i2pd_torrents_bazarish)
+target_compile_options(i2pd_torrents_bazarish PRIVATE -w -include utility)
+find_package(Boost REQUIRED CONFIG COMPONENTS json url)
+target_link_libraries(i2pd_torrents_bazarish PUBLIC i2pd_bazarish Boost::json Boost::url)
 if(WIN32)
     # On MinGW the engine takes its paths through Boost.Filesystem by its own choice.
     find_package(Boost REQUIRED CONFIG COMPONENTS filesystem)

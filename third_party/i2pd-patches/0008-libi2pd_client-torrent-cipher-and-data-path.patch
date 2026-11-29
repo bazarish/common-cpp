@@ -1,0 +1,179 @@
+diff --git a/libi2pd_client/Torrents.cpp b/libi2pd_client/Torrents.cpp
+index 1726f227..55f9b856 100644
+--- a/libi2pd_client/Torrents.cpp
++++ b/libi2pd_client/Torrents.cpp
+@@ -230,7 +230,14 @@ namespace torrents
+ 			return false;
+ 		}
+ 		m_File.seekp (offset, std::ios::beg);
+-		m_File.write ((const char *)buf, len);
++		if (m_Cipher)
++		{
++			std::vector<uint8_t> plain (buf, buf + len);
++			m_Cipher (offset, plain.data (), len);
++			m_File.write ((const char *)plain.data (), len);
++		}
++		else
++			m_File.write ((const char *)buf, len);
+ 		if (!m_File)
+ 		{
+ 			LogPrint (eLogError, "Torrents: Can't write ", len, " bytes at ", offset, " to ",
+@@ -269,6 +276,7 @@ namespace torrents
+ 			m_File.clear ();
+ 			return false;
+ 		}
++		if (m_Cipher) m_Cipher (offset, buf, len);
+ 		return true;
+ 	}
+ 
+@@ -755,7 +763,10 @@ namespace torrents
+ 			m_Error = eTorrentErrorNonSupportedVersion;
+ 		}
+ 		if (m_IsSingleFile && !m_Name.empty ()) // single file
++		{
+ 			m_Files.emplace_back (std::make_shared<TorrentFile> (m_Name, m_Length));
++			m_Files.back ()->SetCipher (m_Cipher);
++		}
+ 		if (m_HasPaddings) SetPaddingBlocks ();
+ 		// save info
+ 		m_Info.resize (len);
+@@ -864,6 +875,7 @@ namespace torrents
+ 					if (m_Files.size () < MAX_NUM_TORRENT_FILES)
+ 					{
+ 						m_Files.emplace_back (std::make_shared<TorrentFile> (filePath, fileLength, isPadding));
++						m_Files.back ()->SetCipher (m_Cipher);
+ 						if (isPadding) m_HasPaddings = true;
+ 					}
+ 					else
+@@ -1175,6 +1187,13 @@ namespace torrents
+ 			it->Complete ();
+ 	}
+ 
++	void Torrent::SetCipher (const TorrentFile::Cipher& cipher)
++	{
++		m_Cipher = cipher;
++		for (auto& it: m_Files)
++			it->SetCipher (cipher);
++	}
++
+ 	void Torrent::SaveTorrentResumeFile ()
+ 	{
+ 		auto [bitfield, have] = CreateBitfield ();
+diff --git a/libi2pd_client/Torrents.h b/libi2pd_client/Torrents.h
+index 22ebafb0..b4ba8980 100644
+--- a/libi2pd_client/Torrents.h
++++ b/libi2pd_client/Torrents.h
+@@ -28,6 +28,7 @@
+ #include <optional>
+ #include <filesystem>
+ #include <fstream>
++#include <functional>
+ #include "util.h"
+ #include "Streaming.h"
+ #include "I2PService.h"
+@@ -135,6 +136,9 @@ namespace torrents
+ 	{
+ 		public:
+ 
++			// transforms len bytes at the file offset in place, in both directions (a stream cipher)
++			using Cipher = std::function<void (size_t offset, uint8_t * buf, size_t len)>;
++
+ 			TorrentFile (const std::filesystem::path& fullFilePath, size_t fileLength, bool isPadding = false):
+ 				m_FullFilePath (fullFilePath), m_FileLength (fileLength), m_IsPart (!isPadding), m_IsPadding (isPadding),
+ 				m_LastAccessTime (0), m_LastFlushTime (0) {};
+@@ -153,10 +157,12 @@ namespace torrents
+ 			bool IsPart () const { return m_IsPart; }
+ 			bool IsPadding () const { return m_IsPadding; }
+ 			void UpdateFullPath (const std::filesystem::path& rootDir);
++			void SetCipher (const Cipher& cipher) { m_Cipher = cipher; }
+ 
+ 		private:
+ 
+ 			std::filesystem::path m_FullFilePath;
++			Cipher m_Cipher;
+ 			size_t m_FileLength;
+ 			bool m_IsPart, m_IsPadding;
+ 			std::fstream m_File;
+@@ -321,6 +327,11 @@ namespace torrents
+ 			void SetError (TorrentError error) { m_Error = error; }
+ 			const std::filesystem::path& GetFullPath () const { return m_FullPath; }
+ 			void SetFullPath (const std::filesystem::path& fullPath) { m_FullPath = fullPath; }
++			// where the data lives if not next to the torrent's own files
++			const std::filesystem::path& GetDataPath () const { return m_DataPath; }
++			void SetDataPath (const std::filesystem::path& dataPath) { m_DataPath = dataPath; }
++			// set before the torrent is added: the files keep plaintext, peers get the cipher's output
++			void SetCipher (const TorrentFile::Cipher& cipher);
+ 			const std::list<std::shared_ptr<TorrentFile> >& GetFiles () const { return m_Files; }
+ 			std::list<std::shared_ptr<TorrentFile> >& GetFiles () { return m_Files; }
+ 			size_t GetLength () const { return m_Length; }
+@@ -404,7 +415,8 @@ namespace torrents
+ 
+ 			std::string m_Name, m_Announce;
+ 			int m_AnnounceTrackerID; // -1 not set
+-			std::filesystem::path m_FullPath;
++			std::filesystem::path m_FullPath, m_DataPath;
++			TorrentFile::Cipher m_Cipher;
+ 			size_t m_Length, m_PieceLength;
+ 			std::vector<uint8_t> m_Info; // for BEP9
+ 			std::unique_ptr<Blocks> m_InfoDownloadBlocks;
+diff --git a/libi2pd_client/TorrentsTunnel.cpp b/libi2pd_client/TorrentsTunnel.cpp
+index 3036858c..961536a3 100644
+--- a/libi2pd_client/TorrentsTunnel.cpp
++++ b/libi2pd_client/TorrentsTunnel.cpp
+@@ -180,12 +180,13 @@ namespace torrents
+ 		if (!torrent || torrent->GetError () == eTorrentErrorMalformedMetaInfo) return;
+ 
+ 		bool completed = true;
++		const auto& dataPath = torrent->GetDataPath ().empty () ? torrent->GetFullPath () : torrent->GetDataPath ();
+ 		for (auto it: torrent->GetFiles ())
+ 		{
+ 			if (torrent->IsSingleFile ())
+-				it->SetFullPath (torrent->GetFullPath ());
++				it->SetFullPath (dataPath);
+ 			else
+-				it->UpdateFullPath (torrent->GetFullPath ());
++				it->UpdateFullPath (dataPath);
+ 			if (!it->IsPadding () && !std::filesystem::exists (it->GetFullFilePath ()))
+ 			{
+ 				auto partFilePath = it->GetFullFilePath (); partFilePath += ".part";
+@@ -401,7 +402,26 @@ namespace torrents
+ 
+ 	std::pair<std::shared_ptr<Torrent>, int> TorrentsTunnel::AddTorrent (std::string_view torrentFileContent)
+ 	{
+-		auto torrent = std::make_shared<Torrent> (torrentFileContent);
++		return AddTorrent (std::make_shared<Torrent> (torrentFileContent));
++	}
++
++	std::pair<std::shared_ptr<Torrent>, int> TorrentsTunnel::AddTorrent (std::shared_ptr<Torrent> torrent)
++	{
++		if (!torrent) return { nullptr, 0 };
++		if (!torrent->IsValid ())
++		{
++			auto it = m_Torrents.find (torrent->GetInfoHash ());
++			if (it != m_Torrents.end ()) return { it->second, FindTorrentID (it->second) };
++			if (torrent->GetName ().empty ()) torrent->SetName (torrent->GetInfoHash ().ToHexString ());
++			auto [id, inserted] = InsertTorrent (torrent);
++			if (inserted)
++				boost::asio::post (GetService (), [this, torrent]
++				{
++					RequestTorrentTrackers (torrent, eTrackerAnnounceEventNone);
++					if (m_DHT) m_DHT->GetPeersAndAnnounce (torrent);
++				});
++			return { torrent, id };
++		}
+ 		auto it = m_Torrents.find (torrent->GetInfoHash ());
+ 		if (it == m_Torrents.end ())
+ 		{
+diff --git a/libi2pd_client/TorrentsTunnel.h b/libi2pd_client/TorrentsTunnel.h
+index 5204f9a3..64f8f2ee 100644
+--- a/libi2pd_client/TorrentsTunnel.h
++++ b/libi2pd_client/TorrentsTunnel.h
+@@ -111,6 +111,8 @@ namespace torrents
+ 			std::vector<int> GetTorrentIDs () const;
+ 			std::list<std::shared_ptr<Torrent> > GetTorrents () const;
+ 			std::pair<std::shared_ptr<Torrent>, int> AddTorrent (std::string_view torrentFileContent); // retrun (torrent, id)
++			// a torrent built by the caller, with or without its info (then it is fetched as for a magnet)
++			std::pair<std::shared_ptr<Torrent>, int> AddTorrent (std::shared_ptr<Torrent> torrent);
+ 			std::pair<std::shared_ptr<Torrent>, int> AddMagnet (std::string_view magnet); // return (torrent, id)
+ 			std::pair<std::shared_ptr<Torrent>, int> AddInfoHash (const Torrent::InfoHash& infoHash);
+ 			void UpdateTorrentInfo (std::shared_ptr<Torrent> torrent); // magnet

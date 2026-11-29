@@ -15,7 +15,9 @@ cmake --build build --target i2pd_bazarish
 ```
 
 This compiles only the router core (`libi2pd`) + `i18n` into `libi2pd_bazarish.a`
-(target `Bazarish::I2pd`). The client-bridge library (SAM, BOB, SOCKS, HTTP/SOCKS
+(target `Bazarish::I2pd`), and the torrents (`libi2pd_client/Torrents*` with
+`I2PService`) into `libi2pd_torrents_bazarish.a` (target `Bazarish::I2pdTorrents`).
+The rest of the client-bridge library (SAM, BOB, SOCKS, HTTP/SOCKS
 proxy, I2CP server, addressbook, client tunnels) and the daemon (webconsole,
 I2PControl, UPnP) are never compiled. Floodfill-server and transit stay
 config-gated in the upstream sources (never enable floodfill; pass notransit for
@@ -83,3 +85,9 @@ file here.
   A destination is ready when it has both, and nothing told an embedder when that
   happened, so a wait for readiness could only ask again and again. Drop this patch
   if/when such hooks are merged upstream.
+- `0008-libi2pd_client-torrent-cipher-and-data-path.patch` - adds
+  `TorrentFile::Cipher`, a transform applied at the file offset on every write and
+  read, so a torrent keeps plaintext on disk while peers get ciphertext;
+  `Torrent::SetDataPath`, data kept apart from the tunnel's directory, so a file is
+  seeded from where it is; and `TorrentsTunnel::AddTorrent(std::shared_ptr<Torrent>)`,
+  so both are set before the files open. Offer upstream.
