@@ -8,7 +8,9 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <optional>
+#include <stop_token>
 #include <string>
 #include <string_view>
 
@@ -37,12 +39,19 @@ std::optional<std::string> decryptedTorrentName(
 struct BuiltTorrent {
     Bytes content;
     InfoHash infoHash{};
+    // Of the file's own bytes, read in the same pass.
+    std::string sha256;
 };
 
-BuiltTorrent buildTorrent(const std::filesystem::path& file, const std::string& name);
+using BuildProgressFn = std::function<void(std::uint64_t read, std::uint64_t total)>;
+
+// A stop request ends the reading with LocalFailure::eStopped.
+BuiltTorrent buildTorrent(const std::filesystem::path& file, const std::string& name,
+    const std::stop_token& stop = {}, const BuildProgressFn& progress = {});
 // Padded to paddedTorrentLength; pieces are hashed over the cipher's output: peers check ciphertext.
 BuiltTorrent buildTorrent(const std::filesystem::path& file, const std::string& name,
-    const TorrentCipher& cipher);
+    const TorrentCipher& cipher, const std::stop_token& stop = {},
+    const BuildProgressFn& progress = {});
 
 // Padme (Nikitin et al., PURBs, 2019): only the top ~log2(log2 L) bits of the length stay.
 std::uint64_t paddedTorrentLength(std::uint64_t length);

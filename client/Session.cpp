@@ -4076,20 +4076,40 @@ void Session::announceTransfer(const std::string& type, const std::string& peerF
     }
     const std::string id = e2eId.empty() ? newMessageId() : e2eId;
     const std::string name = files_->name(location);
-    const SharedFile shared = torrentShelf().share(id, peerFingerprint, file, name, nowMillis() + kSharedFileTtlMs);
-    nlohmann::json inner = envelope(type, id, {
-        {"file",
-            {
-                {"name", name},
-                {"size", shared.size},
-                {"sha256", shared.sha256},
-                {"mime", guessMime(file)},
-                {"torrent", torrentTicketToJson(shared.ticket)},
-            }},
-    });
-    addMediaExtras(inner, 0, extras);
-    addReferences(inner, replyTo, forwarded, after);
-    sendContent(peerFingerprint, std::move(inner), watch, /*establishOnFirstReply=*/true, userAct());
+    TorrentShelf& shelf = torrentShelf();
+    pendingShares_[id] = PendingShare{peerFingerprint, type, name, guessMime(file), watch, replyTo,
+        forwarded, after, extras};
+    shelf.share(id, peerFingerprint, file, name, nowMillis() + kSharedFileTtlMs);
+}
+
+void Session::sendSharedFiles()
+{
+    std::vector<std::pair<std::string, SharedFile>> shared;
+    {
+        const std::lock_guard<std::mutex> lock(transfers_->mutex);
+        shared.swap(transfers_->shared);
+    }
+    for (const auto& [id, file] : shared) {
+        const auto found = pendingShares_.find(id);
+        if (found == pendingShares_.end()) {
+            continue;
+        }
+        const PendingShare pending = std::move(found->second);
+        pendingShares_.erase(found);
+        nlohmann::json inner = envelope(pending.type, id, {
+            {"file",
+                {
+                    {"name", pending.name},
+                    {"size", file.size},
+                    {"sha256", file.sha256},
+                    {"mime", pending.mime},
+                    {"torrent", torrentTicketToJson(file.ticket)},
+                }},
+        });
+        addMediaExtras(inner, 0, pending.extras);
+        addReferences(inner, pending.replyTo, pending.forwarded, pending.after);
+        sendContent(pending.peer, std::move(inner), pending.watch, /*establishOnFirstReply=*/true, userAct());
+    }
 }
 
 TorrentShelf& Session::torrentShelf()
@@ -4107,7 +4127,17 @@ TorrentShelf& Session::torrentShelf()
                     emitTransferTo(*held, event);
                 }
             },
-            [db = db_.get()](const std::string& text) { db->putText(kTorrentsRow, text); });
+            [db = db_.get()](const std::string& text) { db->putText(kTorrentsRow, text); },
+            [registry = std::weak_ptr<TransferRegistry>(transfers_), news = courierNews_](
+                const std::string& fileId, const SharedFile& shared) {
+                if (const std::shared_ptr<TransferRegistry> held = registry.lock()) {
+                    {
+                        const std::lock_guard<std::mutex> lock(held->mutex);
+                        held->shared.emplace_back(fileId, shared);
+                    }
+                    (*news)();
+                }
+            });
     }
     return *torrents_;
 }
@@ -4482,6 +4512,7 @@ void Session::requestFile(const std::string& peerFingerprint, const std::string&
 
 void Session::cancelTransfer(const std::string& e2eId)
 {
+    pendingShares_.erase(e2eId);
     if (torrents_ != nullptr && torrents_->drop(e2eId)) {
         emitTransferTo(*transfers_, transferFailed(e2eId, {}, localCause(LocalFailure::eStopped),
             "you stopped this transfer"));
@@ -4501,6 +4532,7 @@ void Session::forgetSentFilesFor(const std::string& peerFingerprint)
 
 void Session::unsend(const std::string& e2eId)
 {
+    pendingShares_.erase(e2eId);
     if (torrents_ != nullptr) {
         torrents_->drop(e2eId);
     }
@@ -5667,6 +5699,7 @@ void Session::onOwnDevicesChanged(std::function<void()> tell)
 void Session::flushPendingEchoes()
 {
     takeDeviceListIfMoved();
+    sendSharedFiles();
     if (!switchedOff_ && !outbox_.empty()) {
         resumeDeliveries();
     }
@@ -5705,6 +5738,12 @@ std::optional<std::chrono::milliseconds> Session::untilNextDue() const
     {
         const std::lock_guard<std::mutex> lock(newerLeaseSets_->mutex);
         if (!newerLeaseSets_->dests.empty()) {
+            dueNow();
+        }
+    }
+    {
+        const std::lock_guard<std::mutex> lock(transfers_->mutex);
+        if (!transfers_->shared.empty()) {
             dueNow();
         }
     }

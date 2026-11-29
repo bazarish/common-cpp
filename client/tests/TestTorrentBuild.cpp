@@ -2,6 +2,7 @@
 #include "TorrentBuild.hpp"
 
 #include <bazarish/Bytes.hpp>
+#include <bazarish/Crypto.hpp>
 #include <bazarish/SecretBytes.hpp>
 
 #include "TestUtil.hpp"
@@ -16,6 +17,7 @@
 #include <cstdio>
 #include <fstream>
 #include <iterator>
+#include <stop_token>
 #include <string>
 #include <vector>
 
@@ -128,7 +130,19 @@ try {
         const std::uint64_t padded = paddedTorrentLength(kFileBytes);
         CHECK(padded > kFileBytes);
         const std::string name = encryptedTorrentName(key, "source.bin");
-        const BuiltTorrent built = buildTorrent(source, name, cipher);
+        std::uint64_t lastRead = 0;
+        const BuiltTorrent built = buildTorrent(source, name, cipher, {},
+            [&lastRead](const std::uint64_t read, const std::uint64_t total) {
+                CHECK(read > lastRead && read <= total && total == kFileBytes);
+                lastRead = read;
+            });
+        CHECK(lastRead == kFileBytes);
+        CHECK(built.sha256 == toHex(sha256(plain)));
+        {
+            std::stop_source stopping;
+            stopping.request_stop();
+            CHECK_THROWS(buildTorrent(source, name, cipher, stopping.get_token()));
+        }
         const std::string content(built.content.begin(), built.content.end());
         auto torrent = std::make_shared<i2p::torrents::Torrent>(std::string_view(content));
         CHECK(torrent->IsValid());

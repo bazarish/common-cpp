@@ -12,6 +12,8 @@
 #include <bazarish/SecretBytes.hpp>
 
 #include <algorithm>
+#include <atomic>
+#include <fstream>
 #include <condition_variable>
 #include <stdexcept>
 #include <system_error>
@@ -22,6 +24,8 @@ namespace bazarish::client {
 namespace {
 
 constexpr std::chrono::seconds kPollEvery{2};
+constexpr std::chrono::milliseconds kProgressEvery{500};
+constexpr std::size_t kCheckChunkBytes = 1024 * 1024;
 // A fetched file is seeded this long after it is whole, and on while someone still takes it.
 constexpr std::int64_t kAfterFetchSeedMs = 5 * 60 * 1000;
 constexpr std::size_t kInfoHashHexChars = 2 * bazarish::i2p::kInfoHashBytes;
@@ -35,6 +39,28 @@ bool isHex(const std::string& text, const std::size_t chars)
     return text.size() == chars && std::all_of(text.begin(), text.end(), [](const char c) {
         return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
     });
+}
+
+// The fetched file's own bytes against the digest its message names; false on a stop request too.
+bool fileMatches(const std::filesystem::path& path, const std::string& sha256, const std::stop_token& stop)
+{
+    std::ifstream in(path, std::ios::binary);
+    if (!in) {
+        throw LocalError(LocalFailure::eFileUnreadable, "the fetched file cannot be read back");
+    }
+    Sha256 digest;
+    std::vector<unsigned char> chunk(kCheckChunkBytes);
+    while (in) {
+        if (stop.stop_requested()) {
+            return false;
+        }
+        in.read(reinterpret_cast<char*>(chunk.data()), static_cast<std::streamsize>(chunk.size()));
+        digest.update(ByteView(chunk.data(), static_cast<std::size_t>(in.gcount())));
+    }
+    if (in.bad()) {
+        throw LocalError(LocalFailure::eFileUnreadable, "the fetched file cannot be read back");
+    }
+    return toHex(digest.digest()) == sha256;
 }
 
 bazarish::i2p::TorrentCipherFn cipherFn(const std::shared_ptr<const TorrentCipher>& cipher)
@@ -75,6 +101,15 @@ TorrentTicket torrentTicketFromJson(const nlohmann::json& json)
     return ticket;
 }
 
+// What a share's preparation or a fetch's check leaves for the poll; its thread owns nothing else.
+struct TorrentShelf::Work {
+    std::atomic<bool> done{false};
+    std::optional<BuiltTorrent> built;
+    bool matched = false;
+    std::string error;
+    FailureCause cause;
+};
+
 struct TorrentShelf::Entry {
     std::string kind;
     std::string fileId;
@@ -88,15 +123,19 @@ struct TorrentShelf::Entry {
     std::int64_t seedUntilMs = 0;
     std::shared_ptr<const TorrentCipher> cipher;
     std::shared_ptr<bazarish::i2p::TorrentHost> host;
+    std::shared_ptr<Work> work;
+    // Declared last: destroyed first, it stops and joins before the rest goes.
+    std::jthread worker;
 };
 
 TorrentShelf::TorrentShelf(bazarish::i2p::Router& router, std::filesystem::path stateRoot,
-    std::string accountLabel, TransferEventFn onEvent, PersistFn persist)
+    std::string accountLabel, TransferEventFn onEvent, PersistFn persist, SharedFn onShared)
     : router_(router)
     , stateRoot_(std::move(stateRoot))
     , accountLabel_(std::move(accountLabel))
     , onEvent_(std::move(onEvent))
     , persist_(std::move(persist))
+    , onShared_(std::move(onShared))
     , poller_([this](const std::stop_token& stop) { run(stop); })
 {
 }
@@ -107,6 +146,7 @@ TorrentShelf::~TorrentShelf()
     poller_.join();
     const std::lock_guard<std::mutex> lock(mutex_);
     for (auto& [id, entry] : entries_) {
+        entry->worker = {};
         if (entry->host != nullptr) {
             entry->host->stop();
         }
@@ -135,7 +175,7 @@ void TorrentShelf::restore(const std::string& saved)
     }
 }
 
-SharedFile TorrentShelf::share(const std::string& fileId, const std::string& peer,
+void TorrentShelf::share(const std::string& fileId, const std::string& peer,
     const std::filesystem::path& file, const std::string& name, const std::int64_t untilMs)
 {
     const std::lock_guard<std::mutex> busy(busy_);
@@ -145,26 +185,36 @@ SharedFile TorrentShelf::share(const std::string& fileId, const std::string& pee
     entry->fileId = fileId;
     entry->peer = peer;
     entry->path = file;
-    entry->cipher = std::make_shared<const TorrentCipher>(key);
-    entry->sha256 = toHex(sha256File(file));
     entry->size = std::filesystem::file_size(file);
-    const BuiltTorrent built = buildTorrent(file, encryptedTorrentName(key, name), *entry->cipher);
-    entry->torrentFile = built.content;
-    entry->ticket.infoHash = bazarish::i2p::torrentHashText(built.infoHash);
+    entry->cipher = std::make_shared<const TorrentCipher>(key);
     entry->ticket.key = toHex(key.bytes());
     entry->ticket.untilMs = untilMs;
     entry->seedUntilMs = untilMs;
-    open(*entry);
-    entry->ticket.peers = {entry->host->host()};
-    SharedFile shared{entry->ticket, entry->sha256, entry->size};
+    entry->work = std::make_shared<Work>();
+    const std::string sealedName = encryptedTorrentName(key, name);
+    entry->worker = std::jthread(
+        [work = entry->work, file, sealedName, cipher = entry->cipher, onEvent = onEvent_, fileId,
+            peer](const std::stop_token& stop) {
+            auto shown = std::chrono::steady_clock::now();
+            runWork(work,
+                [&](const std::stop_token& asked) {
+                    work->built = buildTorrent(file, sealedName, *cipher, asked,
+                        [&](const std::uint64_t read, const std::uint64_t total) {
+                            const auto now = std::chrono::steady_clock::now();
+                            if (now - shown >= kProgressEvery) {
+                                shown = now;
+                                onEvent(TransferEvent{fileId, peer, TransferState::eRequested, read,
+                                    total, {}, TransferStage::eEncrypting});
+                            }
+                        });
+                },
+                stop);
+        });
     {
         const std::lock_guard<std::mutex> lock(mutex_);
         entries_[fileId] = std::move(entry);
     }
-    save();
-    onEvent_(TransferEvent{fileId, peer, TransferState::eRequested, 0, shared.size, {},
-        TransferStage::eWaiting});
-    return shared;
+    onEvent_(TransferEvent{fileId, peer, TransferState::eRequested, 0, 0, {}, TransferStage::eEncrypting});
 }
 
 void TorrentShelf::fetch(const std::string& fileId, const std::string& peer,
@@ -209,6 +259,7 @@ bool TorrentShelf::dropHeld(const std::string& fileId)
         entry = found->second;
         entries_.erase(found);
     }
+    entry->worker = {};
     if (entry->host != nullptr) {
         entry->host->stop();
     }
@@ -291,74 +342,115 @@ void TorrentShelf::poll(const std::int64_t nowMs)
     }
     bool changed = false;
     for (const std::shared_ptr<Entry>& entry : entries) {
-        if (nowMs > entry->seedUntilMs && (entry->kind == kKindShare || entry->done)) {
-            dropHeld(entry->fileId);
-            continue;
-        }
-        if (entry->host == nullptr) {
-            if (!router_.ready()) {
-                continue;
+        changed = settle(entry, nowMs) || changed;
+    }
+    if (changed) {
+        save();
+    }
+}
+
+bool TorrentShelf::settle(const std::shared_ptr<Entry>& entry, const std::int64_t nowMs)
+{
+    const bool working = entry->work != nullptr;
+    if (working && !entry->work->done.load(std::memory_order_acquire)) {
+        return false;
+    }
+    if (working) {
+        const std::shared_ptr<Work> work = std::move(entry->work);
+        entry->worker = {};
+        if (!work->error.empty()) {
+            if (work->cause.local != LocalFailure::eStopped) {
+                onEvent_(TransferEvent{entry->fileId, entry->peer, TransferState::eFailed, 0,
+                    entry->size, work->error, TransferStage::eNone, work->cause});
             }
-            open(*entry);
-        }
-        const std::vector<bazarish::i2p::TorrentState> states = entry->host->states();
-        if (states.empty()) {
-            continue;
-        }
-        const bazarish::i2p::TorrentState& state = states.front();
-        if (state.phase == bazarish::i2p::TorrentPhase::eFailed) {
-            onEvent_(TransferEvent{entry->fileId, entry->peer, TransferState::eFailed, 0, entry->size,
-                state.error, TransferStage::eNone, localCause(LocalFailure::eFileUnwritable)});
             dropHeld(entry->fileId);
-            continue;
+            return false;
         }
         if (entry->kind == kKindShare) {
-            if (!entry->done && state.uploadRate > 0) {
-                onEvent_(TransferEvent{entry->fileId, entry->peer, TransferState::eRunning,
-                    std::min<std::uint64_t>(state.uploaded, entry->size), entry->size, {},
-                    TransferStage::eSending});
-            }
-            if (!entry->done && state.uploaded >= entry->size) {
-                entry->done = true;
-                changed = true;
-                onEvent_(TransferEvent{entry->fileId, entry->peer, TransferState::eDone,
-                    entry->size, entry->size, {}, TransferStage::eNone});
-            }
-            continue;
+            entry->sha256 = work->built->sha256;
+            entry->torrentFile = work->built->content;
+            entry->ticket.infoHash = bazarish::i2p::torrentHashText(work->built->infoHash);
+            open(*entry);
+            entry->ticket.peers = {entry->host->host()};
+            onShared_(entry->fileId, SharedFile{entry->ticket, entry->sha256, entry->size});
+            onEvent_(TransferEvent{entry->fileId, entry->peer, TransferState::eRequested, 0,
+                entry->size, {}, TransferStage::eWaiting});
+            return true;
         }
-        if (entry->done) {
-            if (state.uploadRate > 0) {
-                entry->seedUntilMs = std::max(entry->seedUntilMs, nowMs + kAfterFetchSeedMs);
-            }
-            continue;
-        }
-        if (state.phase != bazarish::i2p::TorrentPhase::eSeeding || state.left > 0) {
-            const bool flowing = state.phase == bazarish::i2p::TorrentPhase::eDownloading
-                && state.connections > 0;
-            onEvent_(TransferEvent{entry->fileId, entry->peer,
-                flowing ? TransferState::eRunning : TransferState::eRequested,
-                state.length - state.left, entry->size, {},
-                flowing ? TransferStage::eReceiving : TransferStage::eConnecting});
-            continue;
-        }
-        if (toHex(sha256File(entry->path)) != entry->sha256) {
+        if (!work->matched) {
             std::error_code ignored;
             std::filesystem::remove(entry->path, ignored);
             onEvent_(TransferEvent{entry->fileId, entry->peer, TransferState::eFailed, 0,
                 entry->size, "the file does not match its digest", TransferStage::eNone,
                 linkCause(LinkFailure::eServerMalformed)});
             dropHeld(entry->fileId);
-            continue;
+            return false;
         }
         entry->done = true;
         entry->seedUntilMs = nowMs + kAfterFetchSeedMs;
-        changed = true;
         onEvent_(TransferEvent{entry->fileId, entry->peer, TransferState::eDone, entry->size,
             entry->size, {}, TransferStage::eNone});
+        return true;
     }
-    if (changed) {
-        save();
+    if (nowMs > entry->seedUntilMs && (entry->kind == kKindShare || entry->done)) {
+        dropHeld(entry->fileId);
+        return false;
     }
+    if (entry->host == nullptr) {
+        if (!router_.running()) {
+            return false;
+        }
+        open(*entry);
+    }
+    const std::vector<bazarish::i2p::TorrentState> states = entry->host->states();
+    if (states.empty()) {
+        return false;
+    }
+    const bazarish::i2p::TorrentState& state = states.front();
+    if (state.phase == bazarish::i2p::TorrentPhase::eFailed) {
+        onEvent_(TransferEvent{entry->fileId, entry->peer, TransferState::eFailed, 0, entry->size,
+            state.error, TransferStage::eNone, localCause(LocalFailure::eFileUnwritable)});
+        dropHeld(entry->fileId);
+        return false;
+    }
+    if (entry->kind == kKindShare) {
+        if (!entry->done && state.uploadRate > 0) {
+            onEvent_(TransferEvent{entry->fileId, entry->peer, TransferState::eRunning,
+                std::min<std::uint64_t>(state.uploaded, entry->size), entry->size, {},
+                TransferStage::eSending});
+        }
+        if (!entry->done && state.uploaded >= entry->size) {
+            entry->done = true;
+            onEvent_(TransferEvent{entry->fileId, entry->peer, TransferState::eDone, entry->size,
+                entry->size, {}, TransferStage::eNone});
+            return true;
+        }
+        return false;
+    }
+    if (entry->done) {
+        if (state.uploadRate > 0) {
+            entry->seedUntilMs = std::max(entry->seedUntilMs, nowMs + kAfterFetchSeedMs);
+        }
+        return false;
+    }
+    if (state.phase != bazarish::i2p::TorrentPhase::eSeeding || state.left > 0) {
+        const bool flowing = state.phase == bazarish::i2p::TorrentPhase::eDownloading
+            && state.connections > 0;
+        const std::uint64_t got = std::min<std::uint64_t>(state.length - state.left, entry->size);
+        onEvent_(TransferEvent{entry->fileId, entry->peer,
+            flowing ? TransferState::eRunning : TransferState::eRequested, got, entry->size, {},
+            flowing ? TransferStage::eReceiving : TransferStage::eConnecting});
+        return false;
+    }
+    entry->work = std::make_shared<Work>();
+    entry->worker = std::jthread([work = entry->work, path = entry->path, sha256 = entry->sha256](
+                                     const std::stop_token& stop) {
+        runWork(work, [&](const std::stop_token& asked) { work->matched = fileMatches(path, sha256, asked); },
+            stop);
+    });
+    onEvent_(TransferEvent{entry->fileId, entry->peer, TransferState::eRunning, entry->size,
+        entry->size, {}, TransferStage::eReceiving});
+    return false;
 }
 
 void TorrentShelf::save()
@@ -367,6 +459,9 @@ void TorrentShelf::save()
     {
         const std::lock_guard<std::mutex> lock(mutex_);
         for (const auto& [id, entry] : entries_) {
+            if (entry->kind == kKindShare && entry->torrentFile.empty()) {
+                continue;
+            }
             stored.push_back({
                 {"kind", entry->kind},
                 {"fileId", entry->fileId},
@@ -382,6 +477,24 @@ void TorrentShelf::save()
         }
     }
     persist_(stored.dump());
+}
+
+void TorrentShelf::runWork(const std::shared_ptr<Work>& work,
+    const std::function<void(const std::stop_token&)>& job, const std::stop_token& stop)
+{
+    try {
+        job(stop);
+        if (stop.stop_requested()) {
+            throw LocalError(LocalFailure::eStopped, "stopped");
+        }
+    } catch (const std::exception& error) {
+        work->error = error.what();
+        work->cause = causeOf(error);
+        if (work->error.empty()) {
+            work->error = "failed";
+        }
+    }
+    work->done.store(true, std::memory_order_release);
 }
 
 }  // namespace bazarish::client

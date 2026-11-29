@@ -41,16 +41,18 @@ struct SharedFile {
 class TorrentShelf {
 public:
     using PersistFn = std::function<void(const std::string&)>;
+    using SharedFn = std::function<void(const std::string& fileId, const SharedFile& shared)>;
 
+    // onShared is told on the shelf's thread once a shared file is read and seeded.
     TorrentShelf(bazarish::i2p::Router& router, std::filesystem::path stateRoot,
-        std::string accountLabel, TransferEventFn onEvent, PersistFn persist);
+        std::string accountLabel, TransferEventFn onEvent, PersistFn persist, SharedFn onShared);
     ~TorrentShelf();
     TorrentShelf(const TorrentShelf&) = delete;
     TorrentShelf& operator=(const TorrentShelf&) = delete;
 
     void restore(const std::string& saved);
 
-    SharedFile share(const std::string& fileId, const std::string& peer,
+    void share(const std::string& fileId, const std::string& peer,
         const std::filesystem::path& file, const std::string& name, std::int64_t untilMs);
     void fetch(const std::string& fileId, const std::string& peer, const TorrentTicket& ticket,
         const std::string& sha256, std::uint64_t size, const std::filesystem::path& dest);
@@ -60,11 +62,17 @@ public:
 
 private:
     struct Entry;
+    struct Work;
+
+    static void runWork(const std::shared_ptr<Work>& work,
+        const std::function<void(const std::stop_token&)>& job, const std::stop_token& stop);
 
     void run(const std::stop_token& stop);
     bool dropHeld(const std::string& fileId);
     void open(Entry& entry);
     void poll(std::int64_t nowMs);
+    // True when the saved state changed.
+    bool settle(const std::shared_ptr<Entry>& entry, std::int64_t nowMs);
     void save();
 
     bazarish::i2p::Router& router_;
@@ -72,6 +80,7 @@ private:
     const std::string accountLabel_;
     const TransferEventFn onEvent_;
     const PersistFn persist_;
+    const SharedFn onShared_;
     // Held through every change and every poll, so a torrent never stops under a poll.
     std::mutex busy_;
     std::mutex mutex_;

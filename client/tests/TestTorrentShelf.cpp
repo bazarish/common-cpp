@@ -10,8 +10,11 @@
 
 #include <cstdio>
 #include <fstream>
+#include <map>
 #include <mutex>
+#include <optional>
 #include <string>
+#include <thread>
 #include <vector>
 
 using namespace bazarish;
@@ -21,6 +24,8 @@ namespace {
 
 constexpr std::size_t kFileBytes = 600 * 1024;
 constexpr std::int64_t kHourMs = 60 * 60 * 1000;
+// Longer than one poll of the shelf.
+constexpr std::chrono::seconds kPollWindow{3};
 
 class Recorder {
 public:
@@ -46,6 +51,28 @@ public:
 private:
     std::mutex mutex_;
     std::vector<TransferEvent> events_;
+};
+
+class SharedSeen {
+public:
+    TorrentShelf::SharedFn sink()
+    {
+        return [this](const std::string& fileId, const SharedFile& shared) {
+            const std::lock_guard<std::mutex> lock(mutex_);
+            files_[fileId] = shared;
+        };
+    }
+
+    std::optional<SharedFile> find(const std::string& fileId)
+    {
+        const std::lock_guard<std::mutex> lock(mutex_);
+        const auto found = files_.find(fileId);
+        return found == files_.end() ? std::nullopt : std::optional<SharedFile>(found->second);
+    }
+
+private:
+    std::mutex mutex_;
+    std::map<std::string, SharedFile> files_;
 };
 
 class Saved {
@@ -90,17 +117,21 @@ try {
     SharedFile shared;
     std::string sharerText;
     {
-        TorrentShelf sharer(router, dir.path() / "a", "a", sharerEvents.sink(), sharerSaved.sink());
-        shared = sharer.share("f1", "bob", file, "report.bin", nowMillis() + kHourMs);
+        SharedSeen seen;
+        TorrentShelf sharer(router, dir.path() / "a", "a", sharerEvents.sink(), sharerSaved.sink(), seen.sink());
+        sharer.share("f1", "bob", file, "report.bin", nowMillis() + kHourMs);
+        CHECK(sharerEvents.saw("f1", TransferStage::eEncrypting));
+        CHECK(testutil::waitFor([&]() { return seen.find("f1").has_value(); }));
+        shared = *seen.find("f1");
         CHECK(shared.size == kFileBytes);
         CHECK(shared.sha256 == toHex(sha256(plain)));
         CHECK(shared.ticket.peers.size() == 1);
-        CHECK(sharerEvents.saw("f1", TransferStage::eWaiting));
+        CHECK(testutil::waitFor([&]() { return sharerEvents.saw("f1", TransferStage::eWaiting); }));
         const TorrentTicket again = torrentTicketFromJson(torrentTicketToJson(shared.ticket));
         CHECK(again.infoHash == shared.ticket.infoHash && again.key == shared.ticket.key
             && again.peers == shared.ticket.peers && again.untilMs == shared.ticket.untilMs);
+        CHECK(testutil::waitFor([&]() { return sharerSaved.text().find("\"f1\"") != std::string::npos; }));
         sharerText = sharerSaved.text();
-        CHECK(sharerText.find("\"f1\"") != std::string::npos);
     }
     CHECK(std::filesystem::exists(file));
 
@@ -121,7 +152,8 @@ try {
     {
         Recorder events;
         Saved saved;
-        TorrentShelf fetcher(router, dir.path() / "b", "b", events.sink(), saved.sink());
+        SharedSeen none;
+        TorrentShelf fetcher(router, dir.path() / "b", "b", events.sink(), saved.sink(), none.sink());
         const std::filesystem::path dest = dir.path() / "copy.bin";
         const std::filesystem::path part = std::filesystem::path(dest).concat(".part");
         fetcher.fetch("f1", "alice", shared.ticket, shared.sha256, shared.size, dest);
@@ -137,19 +169,63 @@ try {
     {
         Recorder events;
         Saved saved;
-        TorrentShelf restored(router, dir.path() / "a", "a", events.sink(), saved.sink());
+        SharedSeen none;
+        TorrentShelf restored(router, dir.path() / "a", "a", events.sink(), saved.sink(), none.sink());
         restored.restore(sharerText);
         restored.dropAllFor("bob");
         CHECK(saved.text() == "[]");
         CHECK(std::filesystem::exists(file));
     }
 
+    for (const bool intact : {true, false}) {
+        const std::filesystem::path copy = dir.path() / (intact ? "whole.bin" : "spoilt.bin");
+        Bytes bytes = plain;
+        if (!intact) {
+            bytes.front() ^= 1;
+        }
+        std::ofstream(copy, std::ios::binary)
+            .write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+        nlohmann::json fetched = nlohmann::json::parse(sharerText);
+        fetched[0]["kind"] = "fetch";
+        fetched[0]["fileId"] = "f9";
+        fetched[0]["path"] = copy.string();
+        fetched[0]["done"] = false;
+        Recorder events;
+        Saved saved;
+        SharedSeen none;
+        TorrentShelf checking(router, dir.path() / "e", "e", events.sink(), saved.sink(), none.sink());
+        checking.restore(fetched.dump());
+        const auto ended = [&]() {
+            return events.saw("f9", TransferStage::eNone);
+        };
+        CHECK(testutil::waitFor(ended));
+        CHECK(std::filesystem::exists(copy) == intact);
+        if (intact) {
+            CHECK(testutil::waitFor([&]() { return saved.text().find("\"done\":true") != std::string::npos; }));
+        } else {
+            CHECK(testutil::waitFor([&]() { return saved.text() == "[]"; }));
+        }
+    }
+
     {
         Recorder events;
         Saved saved;
-        TorrentShelf lapsing(router, dir.path() / "c", "c", events.sink(), saved.sink());
+        SharedSeen seen;
+        TorrentShelf stopping(router, dir.path() / "d", "d", events.sink(), saved.sink(), seen.sink());
+        stopping.share("f3", "bob", file, "report.bin", nowMillis() + kHourMs);
+        CHECK(stopping.drop("f3"));
+        std::this_thread::sleep_for(kPollWindow);
+        CHECK(!seen.find("f3").has_value());
+        CHECK(std::filesystem::exists(file));
+    }
+
+    {
+        Recorder events;
+        Saved saved;
+        SharedSeen seen;
+        TorrentShelf lapsing(router, dir.path() / "c", "c", events.sink(), saved.sink(), seen.sink());
         lapsing.share("f2", "bob", file, "report.bin", nowMillis() - 1);
-        CHECK(saved.text().find("\"f2\"") != std::string::npos);
+        CHECK(testutil::waitFor([&]() { return seen.find("f2").has_value(); }));
         CHECK(testutil::waitFor([&]() { return saved.text() == "[]"; }));
         CHECK(std::filesystem::exists(file));
     }

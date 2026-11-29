@@ -1,6 +1,8 @@
 // Bazarish project (c) 2026
 #include "TorrentBuild.hpp"
 
+#include "FailureCause.hpp"
+
 #include <bazarish/Crypto.hpp>
 #include <bazarish/KeyedSeal.hpp>
 
@@ -64,7 +66,8 @@ void appendBencodedNumber(std::string& out, const std::uint64_t value)
 }
 
 BuiltTorrent build(const std::filesystem::path& file, const std::string& name,
-    const Transform& transform, const bool padded)
+    const Transform& transform, const bool padded, const std::stop_token& stop,
+    const BuildProgressFn& progress)
 {
     const std::uint64_t stored = std::filesystem::file_size(file);
     const std::uint64_t length = padded ? paddedTorrentLength(stored) : stored;
@@ -74,8 +77,12 @@ BuiltTorrent build(const std::filesystem::path& file, const std::string& name,
         throw std::runtime_error("cannot read the file to share");
     }
     std::string hashes;
+    Sha256 plainDigest;
     std::vector<std::uint8_t> piece(pieceBytes);
     for (std::uint64_t offset = 0; offset < length; offset += pieceBytes) {
+        if (stop.stop_requested()) {
+            throw LocalError(LocalFailure::eStopped, "sharing the file was stopped");
+        }
         const auto size = static_cast<std::size_t>(std::min<std::uint64_t>(pieceBytes, length - offset));
         const auto real = static_cast<std::size_t>(
             offset < stored ? std::min<std::uint64_t>(size, stored - offset) : 0);
@@ -83,6 +90,7 @@ BuiltTorrent build(const std::filesystem::path& file, const std::string& name,
         if (static_cast<std::size_t>(in.gcount()) != real) {
             throw std::runtime_error("the file to share changed while it was read");
         }
+        plainDigest.update(ByteView(piece.data(), real));
         std::fill(piece.begin() + static_cast<std::ptrdiff_t>(real),
             piece.begin() + static_cast<std::ptrdiff_t>(size), std::uint8_t{0});
         if (transform) {
@@ -91,6 +99,9 @@ BuiltTorrent build(const std::filesystem::path& file, const std::string& name,
         std::array<unsigned char, SHA_DIGEST_LENGTH> digest{};
         SHA1(piece.data(), size, digest.data());
         hashes.append(reinterpret_cast<const char*>(digest.data()), digest.size());
+        if (progress) {
+            progress(std::min(offset + size, stored), stored);
+        }
     }
     // BEP 3: an info dictionary's keys in sorted order.
     std::string info = "d";
@@ -105,6 +116,7 @@ BuiltTorrent build(const std::filesystem::path& file, const std::string& name,
     info += 'e';
 
     BuiltTorrent built;
+    built.sha256 = toHex(plainDigest.digest());
     SHA1(reinterpret_cast<const unsigned char*>(info.data()), info.size(), built.infoHash.data());
     std::string content = "d";
     appendBencodedText(content, "info");
@@ -184,19 +196,20 @@ std::size_t torrentPieceBytes(const std::uint64_t fileBytes)
         std::clamp<std::uint64_t>(std::bit_ceil(wanted), kMinPieceBytes, kMaxPieceBytes));
 }
 
-BuiltTorrent buildTorrent(const std::filesystem::path& file, const std::string& name)
+BuiltTorrent buildTorrent(const std::filesystem::path& file, const std::string& name,
+    const std::stop_token& stop, const BuildProgressFn& progress)
 {
-    return build(file, name, {}, false);
+    return build(file, name, {}, false, stop, progress);
 }
 
 BuiltTorrent buildTorrent(const std::filesystem::path& file, const std::string& name,
-    const TorrentCipher& cipher)
+    const TorrentCipher& cipher, const std::stop_token& stop, const BuildProgressFn& progress)
 {
     return build(file, name,
         [&cipher](const std::uint64_t offset, std::uint8_t* const data, const std::size_t size) {
             cipher.apply(offset, data, size);
         },
-        true);
+        true, stop, progress);
 }
 
 std::uint64_t paddedTorrentLength(const std::uint64_t length)

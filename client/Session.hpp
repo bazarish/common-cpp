@@ -1234,7 +1234,23 @@ private:
         // Held while the handler runs, so replacing it waits out a call already under way.
         std::mutex calling;
         TransferEventFn onEvent;
+        // Files read and seeded, their messages not yet sent.
+        std::vector<std::pair<std::string, SharedFile>> shared;
     };
+    // A file message waiting for its torrent to be made.
+    struct PendingShare {
+        std::string peer;
+        std::string type;
+        std::string name;
+        std::string mime;
+        DeliveryWatch watch;
+        std::string replyTo;
+        bool forwarded = false;
+        std::string after;
+        MediaExtras extras;
+    };
+    std::map<std::string, PendingShare> pendingShares_;
+    void sendSharedFiles();
     static void emitTransferTo(TransferRegistry& registry, const TransferEvent& event);
     std::shared_ptr<TransferRegistry> transfers_ = std::make_shared<TransferRegistry>();
     // After transfers_: its thread reports there until it stops.
