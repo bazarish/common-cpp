@@ -1,0 +1,148 @@
+// Bazarish project (c) 2026
+#include "TorrentBuild.hpp"
+
+#include <bazarish/Bytes.hpp>
+#include <bazarish/I2p.hpp>
+#include <bazarish/I2pTorrents.hpp>
+#include <bazarish/SecretBytes.hpp>
+
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <fstream>
+#include <iterator>
+#include <memory>
+#include <string>
+#include <thread>
+
+using namespace std::chrono;
+using namespace bazarish;
+
+namespace {
+
+constexpr seconds kRouterWait{600};
+constexpr seconds kReportEvery{10};
+
+const char* phaseName(const i2p::TorrentPhase phase)
+{
+    switch (phase) {
+    case i2p::TorrentPhase::eFetchingInfo:
+        return "info";
+    case i2p::TorrentPhase::eChecking:
+        return "checking";
+    case i2p::TorrentPhase::eDownloading:
+        return "downloading";
+    case i2p::TorrentPhase::eSeeding:
+        return "seeding";
+    case i2p::TorrentPhase::eStopped:
+        return "stopped";
+    case i2p::TorrentPhase::eFailed:
+        return "failed";
+    }
+    return "?";
+}
+
+std::unique_ptr<i2p::Router> startRouter(const std::string& dir)
+{
+    i2p::RouterConfig config;
+    config.dataDir = dir;
+    auto router = std::make_unique<i2p::Router>(config);
+    if (!router->running()) {
+        router->start();
+    }
+    std::printf("[torrent] waiting for the router\n");
+    if (!router->waitReady(kRouterWait)) {
+        std::printf("[torrent] router not ready\n");
+        std::exit(EXIT_FAILURE);
+    }
+    return router;
+}
+
+void report(const i2p::TorrentHost& host, const steady_clock::time_point start)
+{
+    for (const i2p::TorrentState& state : host.states()) {
+        std::printf("[torrent] t=%llds %s left=%llu/%llu down=%llu up=%llu rate=%llu/%llu conns=%d %s\n",
+            static_cast<long long>(duration_cast<seconds>(steady_clock::now() - start).count()),
+            phaseName(state.phase), static_cast<unsigned long long>(state.left),
+            static_cast<unsigned long long>(state.length),
+            static_cast<unsigned long long>(state.downloaded),
+            static_cast<unsigned long long>(state.uploaded),
+            static_cast<unsigned long long>(state.downloadRate),
+            static_cast<unsigned long long>(state.uploadRate), state.connections,
+            state.error.c_str());
+    }
+    std::fflush(stdout);
+}
+
+}  // namespace
+
+// torrent_smoke seed <routerDir> <stateDir> <file>
+// torrent_smoke fetch <routerDir> <stateDir> <torrent|-> <infohash> <keyhex> <peer.b32.i2p> <out>
+int main(int argc, char** argv)
+{
+    const std::string mode = argc > 1 ? argv[1] : "";
+    const auto start = steady_clock::now();
+    if (mode == "seed" && argc == 5) {
+        const auto router = startRouter(argv[2]);
+        const std::filesystem::path file = argv[4];
+        const SecretBytes key(randomBytes(client::kTorrentKeyBytes));
+        const client::TorrentCipher cipher(key);
+        const client::BuiltTorrent built = client::buildTorrent(
+            file, client::encryptedTorrentName(key, file.filename().string()), cipher);
+        std::ofstream(file.string() + ".torrent", std::ios::binary)
+            .write(reinterpret_cast<const char*>(built.content.data()),
+                static_cast<std::streamsize>(built.content.size()));
+        i2p::TorrentHostConfig config;
+        config.label = "torrent smoke seed";
+        config.stateDir = argv[3];
+        const auto host = router->openTorrents(config);
+        i2p::TorrentAdd add;
+        add.torrentFile = built.content;
+        add.infoHash = built.infoHash;
+        add.dataPath = file;
+        add.cipher = [&cipher](const std::uint64_t offset, std::uint8_t* const data,
+                         const std::size_t size) { cipher.apply(offset, data, size); };
+        host->add(add);
+        std::printf("[torrent] host=%s infohash=%s key=%s\n", host->host().c_str(),
+            i2p::torrentHashText(built.infoHash).c_str(), toHex(key.bytes()).c_str());
+        for (;;) {
+            report(*host, start);
+            std::this_thread::sleep_for(kReportEvery);
+        }
+    }
+    if (mode == "fetch" && argc == 9) {
+        const auto router = startRouter(argv[2]);
+        const SecretBytes key(fromHex(argv[6]));
+        const client::TorrentCipher cipher(key);
+        i2p::TorrentHostConfig config;
+        config.label = "torrent smoke fetch";
+        config.stateDir = argv[3];
+        const auto host = router->openTorrents(config);
+        i2p::TorrentAdd add;
+        if (std::string(argv[4]) != "-") {
+            std::ifstream in(argv[4], std::ios::binary);
+            add.torrentFile = Bytes(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+        }
+        add.infoHash = i2p::torrentHashFromText(argv[5]);
+        add.dataPath = argv[8];
+        add.cipher = [&cipher](const std::uint64_t offset, std::uint8_t* const data,
+                         const std::size_t size) { cipher.apply(offset, data, size); };
+        add.peers = {argv[7]};
+        host->add(add);
+        std::printf("[torrent] host=%s\n", host->host().c_str());
+        for (;;) {
+            report(*host, start);
+            const auto states = host->states();
+            if (!states.empty() && states.front().phase == i2p::TorrentPhase::eSeeding
+                && states.front().left == 0) {
+                const auto name = client::decryptedTorrentName(key, states.front().name);
+                std::printf("[torrent] done, name=%s\n", name ? name->c_str() : "?");
+                return EXIT_SUCCESS;
+            }
+            host->connect(add.infoHash, add.peers);
+            std::this_thread::sleep_for(kReportEvery);
+        }
+    }
+    std::fprintf(stderr, "usage: torrent_smoke seed|fetch ...\n");
+    return EXIT_FAILURE;
+}

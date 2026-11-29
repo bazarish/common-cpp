@@ -1,0 +1,287 @@
+// Bazarish project (c) 2026
+#include "I2pTorrentsEmbedded.hpp"
+
+#include "bazarish/Bytes.hpp"
+#include "bazarish/I2pAddress.hpp"
+
+#include <utility>
+
+#include <boost/asio.hpp>
+
+#include "Destination.h"
+#include "Identity.h"
+#include "Torrents.h"
+#include "TorrentsTunnel.h"
+
+#include <algorithm>
+#include <future>
+#include <stdexcept>
+#include <string_view>
+#include <system_error>
+#include <unordered_set>
+
+namespace i2pd = ::i2p;
+
+namespace bazarish::i2p {
+
+namespace {
+
+constexpr std::string_view kB32Suffix = ".b32.i2p";
+
+i2pd::torrents::Torrent::InfoHash toI2pd(const TorrentHash& hash)
+{
+    i2pd::torrents::Torrent::InfoHash out;
+    std::copy(hash.begin(), hash.end(), out.begin());
+    return out;
+}
+
+TorrentHash fromI2pd(const i2pd::torrents::Torrent::InfoHash& hash)
+{
+    TorrentHash out{};
+    std::copy(hash.begin(), hash.end(), out.begin());
+    return out;
+}
+
+std::unordered_set<i2pd::data::IdentHash> identsOf(const std::vector<std::string>& hosts)
+{
+    std::unordered_set<i2pd::data::IdentHash> idents;
+    for (const std::string& host : hosts) {
+        std::string_view name = host;
+        if (!name.ends_with(kB32Suffix)) {
+            throw std::invalid_argument("a torrent peer is a b32 address: " + host);
+        }
+        name.remove_suffix(kB32Suffix.size());
+        i2pd::data::IdentHash ident;
+        if (ident.FromBase32(name) != i2pd::data::IdentHash::len) {
+            throw std::invalid_argument("a torrent peer is a b32 address: " + host);
+        }
+        idents.insert(ident);
+    }
+    return idents;
+}
+
+TorrentPhase phaseOf(const i2pd::torrents::Torrent& torrent)
+{
+    if (torrent.GetError() != i2pd::torrents::eTorrentErrorNoError) {
+        return TorrentPhase::eFailed;
+    }
+    if (!torrent.IsValid()) {
+        return TorrentPhase::eFetchingInfo;
+    }
+    switch (torrent.GetStatus()) {
+    case i2pd::torrents::eTorrentStatusStopped:
+        return TorrentPhase::eStopped;
+    case i2pd::torrents::eTorrentStatusQueuedToVerifyLocalData:
+    case i2pd::torrents::eTorrentStatusVerifyingLocalData:
+        return TorrentPhase::eChecking;
+    case i2pd::torrents::eTorrentStatusQueuedToDownload:
+    case i2pd::torrents::eTorrentStatusDownloading:
+        return TorrentPhase::eDownloading;
+    case i2pd::torrents::eTorrentStatusQueuedToSeed:
+    case i2pd::torrents::eTorrentStatusSeeding:
+        return TorrentPhase::eSeeding;
+    }
+    return TorrentPhase::eFailed;
+}
+
+// i2pd re-reads its saved torrents at start, without a cipher; we keep the list ourselves.
+void clearSavedTorrents(const std::filesystem::path& dir)
+{
+    std::filesystem::create_directories(dir);
+    for (const auto& entry : std::filesystem::directory_iterator(dir)) {
+        const std::filesystem::path extension = entry.path().extension();
+        if (extension == ".torrent" || extension == ".magnet") {
+            std::filesystem::remove(entry.path());
+        }
+    }
+}
+
+template <typename Result, typename Work>
+Result onService(i2pd::torrents::TorrentsTunnel& tunnel, Work work)
+{
+    std::packaged_task<Result()> task(std::move(work));
+    std::future<Result> result = task.get_future();
+    boost::asio::post(tunnel.GetService(), [&task]() { task(); });
+    return result.get();
+}
+
+class EmbeddedTorrentHost final : public TorrentHost {
+public:
+    EmbeddedTorrentHost(std::shared_ptr<i2pd::client::ClientDestination> dest,
+        const TorrentHostConfig& config)
+        : dest_(std::move(dest))
+        , host_(dest_->GetIdentHash().ToBase32() + std::string(kB32Suffix))
+    {
+        clearSavedTorrents(config.stateDir);
+        std::string trackers;
+        for (const std::string& tracker : config.trackers) {
+            trackers += trackers.empty() ? tracker : "," + tracker;
+        }
+        const std::string dhtFile = (config.stateDir / "dht.dat").string();
+        tunnel_ = std::make_shared<i2pd::torrents::TorrentsTunnel>(config.label, dest_,
+            config.stateDir.string(), trackers, config.dht, dhtFile, false);
+        tunnel_->Start();
+    }
+
+    ~EmbeddedTorrentHost() override
+    {
+        stop();
+    }
+
+    std::string host() const override
+    {
+        return host_;
+    }
+
+    bool ready() const override
+    {
+        return dest_ != nullptr && dest_->IsReady();
+    }
+
+    void add(const TorrentAdd& wanted) override
+    {
+        requireRunning();
+        std::shared_ptr<i2pd::torrents::Torrent> torrent;
+        if (wanted.torrentFile.empty()) {
+            torrent = std::make_shared<i2pd::torrents::Torrent>(toI2pd(wanted.infoHash));
+        } else {
+            torrent = std::make_shared<i2pd::torrents::Torrent>(std::string_view(
+                reinterpret_cast<const char*>(wanted.torrentFile.data()), wanted.torrentFile.size()));
+            if (!torrent->IsValid()) {
+                throw std::invalid_argument("not a torrent the engine can take");
+            }
+            if (fromI2pd(torrent->GetInfoHash()) != wanted.infoHash) {
+                throw std::invalid_argument("the torrent is not the one asked for");
+            }
+        }
+        if (wanted.cipher) {
+            torrent->SetCipher(wanted.cipher);
+        }
+        torrent->SetDataPath(wanted.dataPath);
+        const auto [added, id] = tunnel_->AddTorrent(torrent);
+        if (added == nullptr || id == 0) {
+            throw std::runtime_error("the torrent engine refused the torrent");
+        }
+        if (!wanted.peers.empty()) {
+            connect(wanted.infoHash, wanted.peers);
+        }
+    }
+
+    void connect(const TorrentHash& infoHash, const std::vector<std::string>& peers) override
+    {
+        requireRunning();
+        auto idents = identsOf(peers);
+        const std::shared_ptr<i2pd::torrents::TorrentsTunnel> tunnel = tunnel_;
+        boost::asio::post(tunnel->GetService(), [tunnel, idents, hash = toI2pd(infoHash)]() mutable {
+            const std::shared_ptr<i2pd::torrents::Torrent> torrent = tunnel->FindTorrent(hash);
+            if (torrent != nullptr) {
+                tunnel->ConnectToNewPeers(torrent, idents, i2pd::torrents::ePeerConnectionOriginTracker);
+            }
+        });
+    }
+
+    void remove(const TorrentHash& infoHash) override
+    {
+        requireRunning();
+        const std::shared_ptr<i2pd::torrents::Torrent> torrent = tunnel_->FindTorrent(toI2pd(infoHash));
+        if (torrent == nullptr) {
+            return;
+        }
+        if (!tunnel_->RemoveTorrent(idOf(torrent), false)) {
+            throw std::runtime_error("the torrent engine did not remove the torrent");
+        }
+    }
+
+    std::vector<TorrentState> states() const override
+    {
+        requireRunning();
+        return onService<std::vector<TorrentState>>(*tunnel_, [tunnel = tunnel_]() {
+            std::vector<TorrentState> states;
+            for (const std::shared_ptr<i2pd::torrents::Torrent>& torrent : tunnel->GetTorrents()) {
+                TorrentState state;
+                state.infoHash = fromI2pd(torrent->GetInfoHash());
+                state.name = std::string(torrent->GetName());
+                state.phase = phaseOf(*torrent);
+                if (torrent->IsValid()) {
+                    state.length = torrent->GetLength();
+                    state.left = torrent->GetLeft();
+                }
+                state.uploaded = torrent->GetUploaded();
+                state.downloaded = torrent->GetDownloaded();
+                state.downloadRate = torrent->GetDownloadRate();
+                state.uploadRate = torrent->GetUploadRate();
+                state.connections = static_cast<int>(torrent->GetConnections().size());
+                state.error = std::string(torrent->GetErrorStr());
+                states.push_back(std::move(state));
+            }
+            return states;
+        });
+    }
+
+    void stop() override
+    {
+        if (tunnel_ != nullptr) {
+            tunnel_->Stop();
+        }
+        if (dest_ == nullptr) {
+            return;
+        }
+        // i2pd stops a destination on its own thread; the objects live until that work is done.
+        const std::shared_ptr<i2pd::client::ClientDestination> closing = std::move(dest_);
+        const std::shared_ptr<i2pd::torrents::TorrentsTunnel> tunnel = std::move(tunnel_);
+        boost::asio::post(closing->GetService(), [closing, tunnel]() {
+            const std::shared_ptr<i2pd::stream::StreamingDestination> streaming
+                = closing->GetStreamingDestination();
+            closing->Stop();
+            boost::asio::post(closing->GetService(), [closing, streaming, tunnel]() {});
+        });
+    }
+
+private:
+    void requireRunning() const
+    {
+        if (tunnel_ == nullptr) {
+            throw std::logic_error("the torrent host is stopped");
+        }
+    }
+
+    int idOf(const std::shared_ptr<i2pd::torrents::Torrent>& torrent) const
+    {
+        for (const int id : tunnel_->GetTorrentIDs()) {
+            if (tunnel_->FindTorrentByID(id) == torrent) {
+                return id;
+            }
+        }
+        throw std::runtime_error("the torrent has no id in its engine");
+    }
+
+    std::shared_ptr<i2pd::client::ClientDestination> dest_;
+    std::string host_;
+    std::shared_ptr<i2pd::torrents::TorrentsTunnel> tunnel_;
+};
+
+}  // namespace
+
+std::shared_ptr<TorrentHost> makeEmbeddedTorrentHost(
+    std::shared_ptr<i2pd::client::ClientDestination> dest, const TorrentHostConfig& config)
+{
+    return std::make_shared<EmbeddedTorrentHost>(std::move(dest), config);
+}
+
+std::string torrentHashText(const TorrentHash& infoHash)
+{
+    return toHex(Bytes(infoHash.begin(), infoHash.end()));
+}
+
+TorrentHash torrentHashFromText(const std::string& text)
+{
+    const Bytes bytes = fromHex(text);
+    if (bytes.size() != kInfoHashBytes) {
+        throw std::invalid_argument("an info hash is 20 bytes");
+    }
+    TorrentHash hash{};
+    std::copy(bytes.begin(), bytes.end(), hash.begin());
+    return hash;
+}
+
+}  // namespace bazarish::i2p

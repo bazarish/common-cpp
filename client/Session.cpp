@@ -65,7 +65,6 @@ namespace {
 
 constexpr std::size_t kPassPrefixChars = 12;
 
-constexpr std::size_t kTransferAskBytes = 8;
 constexpr char kStateClockKey[] = "state-clock";
 constexpr char kDeviceRevokedRow[] = "device-revoked";
 constexpr char kRevokedSeenRow[] = "revoked-seen";
@@ -389,10 +388,11 @@ nlohmann::json keyboardToJson(const InlineKeyboard& keyboard)
     return rows;
 }
 
-constexpr int kServeWindowSeconds = 30 * 60;
-constexpr std::int64_t kFileRequestFreshnessMs = 5 * 60 * 1000;
 constexpr std::size_t kHashChunkBytes = 64 * 1024;
 constexpr int kPublishWaitSeconds = 180;
+constexpr std::int64_t kSharedFileTtlMs = 3LL * 24 * 60 * 60 * 1000;
+constexpr char kTorrentsRow[] = "torrents";
+constexpr char kOfferedFilesRow[] = "offered-files";
 
 std::string guessMime(const fs::path& path)
 {
@@ -826,9 +826,6 @@ Session::~Session()
     if (pairing_) {
         stopPairing();
     }
-    if (transfers_) {
-        stopTransferWorkers();
-    }
 }
 
 std::unique_ptr<Session> Session::create(const fs::path& accountFile, const AccountKind kind,
@@ -1152,7 +1149,8 @@ std::unique_ptr<Session> Session::open(const fs::path& accountFile, const std::s
         session->persistMeta();
     }
     session->client_->setAccountLabel(session->accountLabel());
-    session->loadSentFiles();
+    session->loadOfferedFiles();
+    session->restoreTorrents();
     session->loadOutbox();
     session->deviceRevoked_ = session->db_->has(kDeviceRevokedRow);
     session->switchedOff_ = session->deviceRevoked_;
@@ -4072,31 +4070,83 @@ void Session::announceTransfer(const std::string& type, const std::string& peerF
     const DeliveryWatch& watch, const std::string& replyTo, const bool forwarded, const std::string& after,
     const MediaExtras& extras)
 {
-    const std::string id = e2eId.empty() ? newMessageId() : e2eId;
-    const std::unique_ptr<FileInput> input = files_->open(location);
-    Sha256 hash;
-    std::uint64_t size = 0;
-    std::array<unsigned char, kHashChunkBytes> buffer{};
-    for (std::size_t got = input->read(buffer); got > 0; got = input->read(buffer)) {
-        hash.update(ByteView(buffer).first(got));
-        size += got;
+    const fs::path file = pathFromUtf8(location);
+    if (!fs::is_regular_file(file)) {
+        throw LocalError(LocalFailure::eFileUnreadable, "a file over the message limit is shared from a path on this device");
     }
-    const std::string digest = toHex(hash.digest());
+    const std::string id = e2eId.empty() ? newMessageId() : e2eId;
     const std::string name = files_->name(location);
+    const SharedFile shared = torrentShelf().share(id, peerFingerprint, file, name, nowMillis() + kSharedFileTtlMs);
     nlohmann::json inner = envelope(type, id, {
         {"file",
             {
                 {"name", name},
-                {"size", size},
-                {"sha256", digest},
-                {"mime", guessMime(pathFromUtf8(name))},
+                {"size", shared.size},
+                {"sha256", shared.sha256},
+                {"mime", guessMime(file)},
+                {"torrent", torrentTicketToJson(shared.ticket)},
             }},
     });
     addMediaExtras(inner, 0, extras);
     addReferences(inner, replyTo, forwarded, after);
-    sentFiles_[id] = SentFile{location, digest, size, peerFingerprint};
-    persistSentFiles();
     sendContent(peerFingerprint, std::move(inner), watch, /*establishOnFirstReply=*/true, userAct());
+}
+
+TorrentShelf& Session::torrentShelf()
+{
+    if (torrents_ == nullptr) {
+        bazarish::i2p::Router& router = i2pRouter();
+        if (!router.capabilities().torrents) {
+            throw LocalError(LocalFailure::eNoTorrents,
+                "files over the message limit travel only with the built-in I2P router");
+        }
+        torrents_ = std::make_unique<TorrentShelf>(router, accountPath_.parent_path() / ".torrents" / accountPath_.stem(),
+            accountLabel(),
+            [registry = std::weak_ptr<TransferRegistry>(transfers_)](const TransferEvent& event) {
+                if (const std::shared_ptr<TransferRegistry> held = registry.lock()) {
+                    emitTransferTo(*held, event);
+                }
+            },
+            [db = db_.get()](const std::string& text) { db->putText(kTorrentsRow, text); });
+    }
+    return *torrents_;
+}
+
+void Session::restoreTorrents()
+{
+    if (db_->has(kTorrentsRow) && db_->text(kTorrentsRow) != "[]") {
+        torrentShelf().restore(db_->text(kTorrentsRow));
+    }
+}
+
+void Session::loadOfferedFiles()
+{
+    if (!db_->has(kOfferedFilesRow)) {
+        return;
+    }
+    const std::int64_t nowMs = nowMillis();
+    const nlohmann::json stored = parseJson(db_->text(kOfferedFilesRow));
+    for (const auto& [id, entry] : stored.items()) {
+        OfferedFile offered{entry.at("peer").get<std::string>(), torrentTicketFromJson(entry.at("ticket")),
+            entry.at("sha256").get<std::string>(), entry.at("size").get<std::uint64_t>()};
+        if (offered.ticket.untilMs >= nowMs) {
+            offeredFiles_[id] = std::move(offered);
+        }
+    }
+}
+
+void Session::persistOfferedFiles() const
+{
+    nlohmann::json stored = nlohmann::json::object();
+    for (const auto& [id, offered] : offeredFiles_) {
+        stored[id] = {
+            {"peer", offered.peer},
+            {"ticket", torrentTicketToJson(offered.ticket)},
+            {"sha256", offered.sha256},
+            {"size", offered.size},
+        };
+    }
+    db_->putText(kOfferedFilesRow, stored.dump());
 }
 
 void Session::sendInteractive(const std::string& peerFingerprint, const std::string& text,
@@ -4402,13 +4452,6 @@ TransferEvent transferFailed(const std::string& fileId, const std::string& peer,
 
 }  // namespace
 
-void Session::emitTransfer(const std::string& e2eId, const TransferState state,
-    const std::uint64_t bytes, const std::uint64_t total, const std::string& error,
-    const TransferStage stage, const std::string& peer)
-{
-    emitTransferTo(*transfers_, TransferEvent{e2eId, peer, state, bytes, total, error, stage});
-}
-
 void Session::emitTransferTo(TransferRegistry& registry, const TransferEvent& event)
 {
     const std::lock_guard<std::mutex> calling(registry.calling);
@@ -4422,243 +4465,44 @@ void Session::emitTransferTo(TransferRegistry& registry, const TransferEvent& ev
     }
 }
 
-void Session::startTransferWorker(std::function<void()> work)
-{
-    std::vector<std::thread> done;
-    {
-        const std::lock_guard<std::mutex> lock(transfers_->mutex);
-        for (auto it = transfers_->workers.begin(); it != transfers_->workers.end();) {
-            if (it->finished->load()) {
-                done.push_back(std::move(it->thread));
-                it = transfers_->workers.erase(it);
-            } else {
-                ++it;
-            }
-        }
-    }
-    for (std::thread& thread : done) {
-        thread.join();
-    }
-    const std::shared_ptr<std::atomic<bool>> finished = std::make_shared<std::atomic<bool>>(false);
-    std::thread thread([work = std::move(work), finished]() {
-        work();
-        finished->store(true);
-    });
-    const std::lock_guard<std::mutex> lock(transfers_->mutex);
-    transfers_->workers.push_back(TransferWorker{std::move(thread), finished});
-}
-
-void Session::stopTransferWorkers()
-{
-    std::vector<std::shared_ptr<TransferStop>> stops;
-    std::vector<TransferWorker> running;
-    {
-        const std::lock_guard<std::mutex> lock(transfers_->mutex);
-        for (const auto& [fileId, request] : transfers_->pending) {
-            stops.push_back(request.stop);
-        }
-        for (const auto& [serveId, serve] : transfers_->serving) {
-            stops.push_back(serve.stop);
-        }
-        running.swap(transfers_->workers);
-    }
-    for (const std::shared_ptr<TransferStop>& stop : stops) {
-        stop->request();
-    }
-    for (TransferWorker& worker : running) {
-        worker.thread.join();
-    }
-}
-
-void Session::sendTransferMail()
-{
-    std::vector<TransferMail> mail;
-    {
-        const std::lock_guard<std::mutex> lock(transfers_->mutex);
-        mail.swap(transfers_->outbox);
-    }
-    for (const TransferMail& item : mail) {
-        if (!item.offer.has_value()) {
-            try {
-                sendContent(item.peer,
-                    envelope("file.unavailable", newMessageId(), {{"fileId", item.fileId}}));
-            } catch (const std::exception& error) {
-                bazarish::log::warn("could not tell {} the transfer failed: {}",
-                    bazarish::log::redact(item.peer), error.what());
-            }
-            continue;
-        }
-        if (item.stop->requested()) {
-            continue;
-        }
-        try {
-            nlohmann::json inner = envelope("file.offer", newMessageId(),
-                {{"offer", fileOfferToJson(*item.offer)}, {"forAsk", item.forAsk}});
-            LetterTerms terms;
-            terms.notAfterMs = inner.at("sentAt").get<std::int64_t>()
-                + std::chrono::duration_cast<std::chrono::milliseconds>(
-                    std::chrono::seconds(kServeWindowSeconds))
-                      .count();
-            sendContent(item.peer, std::move(inner), {}, false, terms);
-        } catch (const std::exception& error) {
-            item.stop->request();
-            dropServe(*transfers_, item.serveId, item.stop);
-            emitTransferTo(*transfers_,
-                transferFailed(item.fileId, item.peer, causeOf(error), error.what()));
-        }
-    }
-}
-
 void Session::requestFile(const std::string& peerFingerprint, const std::string& e2eId,
-    const std::string& announcedSha256, FileTarget target)
+    const std::string& announcedSha256, const std::filesystem::path& dest)
 {
-
-    const std::string ask = toHex(randomBytes(kTransferAskBytes));
-    nlohmann::json inner = envelope("file.request", newMessageId(), {
-        {"fileId", e2eId},
-        {"ask", ask},
-    });
-    const std::int64_t answerByMs
-        = inner.at("sentAt").get<std::int64_t>() + kFileRequestFreshnessMs;
-    {
-        const std::lock_guard<std::mutex> lock(transfers_->mutex);
-        transfers_->pending[e2eId] = PendingTransfer{std::move(target), announcedSha256,
-            std::make_shared<TransferStop>(), peerFingerprint, ask, answerByMs};
+    const auto found = offeredFiles_.find(e2eId);
+    if (found == offeredFiles_.end() || found->second.peer != peerFingerprint
+        || found->second.sha256 != announcedSha256) {
+        throw LocalError(LocalFailure::eFileGone, "this file was not offered by this contact");
     }
-    emitTransfer(e2eId, TransferState::eRequested, 0, 0, {}, TransferStage::eAsking,
-        peerFingerprint);
-    LetterTerms terms;
-    terms.notAfterMs = answerByMs;
-    DeliveryWatch delivered;
-    delivered.onOutcome = [registry = std::weak_ptr<TransferRegistry>(transfers_), e2eId, ask,
-                              peerFingerprint](const DeliveryOutcome& outcome) {
-        const std::shared_ptr<TransferRegistry> held = registry.lock();
-        if (!outcome.stored || held == nullptr) {
-            return;
-        }
-        {
-            const std::lock_guard<std::mutex> lock(held->mutex);
-            const auto found = held->pending.find(e2eId);
-            if (found == held->pending.end() || found->second.ask != ask || found->second.fetching) {
-                return;
-            }
-        }
-        emitTransferTo(*held, TransferEvent{e2eId, peerFingerprint, TransferState::eRequested, 0,
-            0, {}, TransferStage::eAwaitingAnswer});
-    };
-    sendContent(peerFingerprint, std::move(inner), delivered, false, userAct(terms));
-}
-
-void Session::expireFileRequests(const std::int64_t nowMs)
-{
-    std::vector<std::pair<std::string, PendingTransfer>> lapsed;
-    {
-        const std::lock_guard<std::mutex> lock(transfers_->mutex);
-        for (auto it = transfers_->pending.begin(); it != transfers_->pending.end();) {
-            if (it->second.fetching || nowMs <= it->second.answerByMs) {
-                ++it;
-                continue;
-            }
-            lapsed.emplace_back(it->first, std::move(it->second));
-            it = transfers_->pending.erase(it);
-        }
+    if (nowMillis() > found->second.ticket.untilMs) {
+        throw LocalError(LocalFailure::eFileGone, "the file is no longer shared");
     }
-    for (const auto& [fileId, request] : lapsed) {
-        emitTransferTo(*transfers_,
-            transferFailed(fileId, request.peer, linkCause(LinkFailure::eServerUnreachable),
-                "the sender did not answer"));
-        try {
-            sendContent(request.peer,
-                envelope("file.cancel", newMessageId(),
-                    {{"fileId", fileId}, {"ask", request.ask}}));
-        } catch (const std::exception& error) {
-            bazarish::log::warn("could not withdraw the file request to {}: {}",
-                bazarish::log::redact(request.peer), error.what());
-        }
-    }
-}
-
-void Session::dropServe(TransferRegistry& registry, const std::string& serveId,
-    const std::shared_ptr<TransferStop>& stop)
-{
-    const std::lock_guard<std::mutex> lock(registry.mutex);
-    const auto found = registry.serving.find(serveId);
-    if (found != registry.serving.end() && found->second.stop == stop) {
-        registry.serving.erase(found);
-    }
-}
-
-std::vector<Session::StoppedHalf> Session::stopTransfer(
-    const std::string& fileId, const std::string& fromPeer, const std::string& forAsk)
-{
-    std::vector<StoppedHalf> stopped;
-    {
-        const std::lock_guard<std::mutex> lock(transfers_->mutex);
-        const auto found = transfers_->pending.find(fileId);
-        if (found != transfers_->pending.end()
-            && (fromPeer.empty() || found->second.peer == fromPeer)
-            && (forAsk.empty() || forAsk == found->second.ask)) {
-            found->second.stop->request();
-            stopped.push_back(StoppedHalf{found->second.peer, found->second.ask});
-            transfers_->pending.erase(found);
-        }
-        for (auto it = transfers_->serving.begin(); it != transfers_->serving.end();) {
-            const ServingTransfer& serve = it->second;
-            const bool stops = serve.fileId == fileId
-                && (fromPeer.empty() || serve.peer == fromPeer)
-                && (forAsk.empty() || serve.forAsk == forAsk);
-            if (!stops) {
-                ++it;
-                continue;
-            }
-            serve.stop->request();
-            stopped.push_back(StoppedHalf{serve.peer, serve.forAsk});
-            it = transfers_->serving.erase(it);
-        }
-    }
-    for (const StoppedHalf& half : stopped) {
-        emitTransferTo(*transfers_,
-            transferFailed(fileId, half.peer,
-                localCause(fromPeer.empty() ? LocalFailure::eStopped : LocalFailure::eStoppedThere),
-                fromPeer.empty() ? "you stopped this transfer" : "the transfer was stopped"));
-    }
-    return stopped;
+    torrentShelf().fetch(e2eId, peerFingerprint, found->second.ticket, found->second.sha256,
+        found->second.size, dest);
 }
 
 void Session::cancelTransfer(const std::string& e2eId)
 {
-    for (const StoppedHalf& half : stopTransfer(e2eId)) {
-        try {
-            sendContent(half.peer,
-                envelope("file.cancel", newMessageId(),
-                    {{"fileId", e2eId}, {"ask", half.ask}}));
-        } catch (const std::exception& error) {
-            bazarish::log::warn("could not tell {} the transfer was stopped: {}",
-                bazarish::log::redact(half.peer), error.what());
-        }
+    if (torrents_ != nullptr && torrents_->drop(e2eId)) {
+        emitTransferTo(*transfers_, transferFailed(e2eId, {}, localCause(LocalFailure::eStopped),
+            "you stopped this transfer"));
     }
 }
 
 void Session::forgetSentFilesFor(const std::string& peerFingerprint)
 {
-    bool dropped = false;
-    for (auto it = sentFiles_.begin(); it != sentFiles_.end();) {
-        if (it->second.peer == peerFingerprint) {
-            it = sentFiles_.erase(it);
-            dropped = true;
-        } else {
-            ++it;
-        }
+    if (torrents_ != nullptr) {
+        torrents_->dropAllFor(peerFingerprint);
     }
-    if (dropped) {
-        persistSentFiles();
+    if (std::erase_if(offeredFiles_, [&](const auto& entry) { return entry.second.peer == peerFingerprint; })
+        > 0) {
+        persistOfferedFiles();
     }
 }
 
 void Session::unsend(const std::string& e2eId)
 {
-    if (sentFiles_.erase(e2eId) > 0) {
-        persistSentFiles();
+    if (torrents_ != nullptr) {
+        torrents_->drop(e2eId);
     }
 }
 
@@ -4666,198 +4510,6 @@ void Session::releaseI2pLinks()
 {
     stopFacadeLinkFor(fingerprint());
     client_->releaseI2pLink();
-}
-
-void Session::serveRequestedFile(const std::string& peerFingerprint, const std::string& fileId,
-    const std::string& forAsk)
-{
-    const auto found = sentFiles_.find(fileId);
-    if (found == sentFiles_.end()) {
-        return;
-    }
-    if (!found->second.peer.empty() && found->second.peer != peerFingerprint) {
-        bazarish::log::warn("file request for another contact's file from {}, ignored",
-            bazarish::log::redact(peerFingerprint));
-        return;
-    }
-    if (!files_->exists(found->second.path)) {
-        nlohmann::json inner = envelope("file.unavailable", newMessageId(), {
-            {"fileId", fileId},
-        });
-        sendContent(peerFingerprint, std::move(inner));
-        return;
-    }
-    const std::string source = found->second.path;
-    const std::shared_ptr<const FileSource> files = files_;
-    const fs::path scratch = accountPath_.parent_path() / ".transfers";
-    fs::create_directories(scratch);
-    const fs::path ciphertextPath = scratch / ("file-serve-" + toHex(randomBytes(8)) + ".tmp");
-
-    const std::string serveId = forAsk.empty() ? fileId : fileId + "@" + forAsk;
-    const std::shared_ptr<TransferStop> stop = std::make_shared<TransferStop>();
-    {
-        const std::lock_guard<std::mutex> lock(transfers_->mutex);
-        std::erase_if(transfers_->serving, [&](const auto& entry) {
-            const ServingTransfer& earlier = entry.second;
-            if (earlier.fileId != fileId || earlier.peer != peerFingerprint) {
-                return false;
-            }
-            earlier.stop->request();
-            return true;
-        });
-        transfers_->serving[serveId] = ServingTransfer{stop, fileId, peerFingerprint, forAsk};
-    }
-    const std::shared_ptr<TransferRegistry> registry = transfers_;
-    const fs::path routerDir = i2pDirFor(accountPath_);
-    const std::vector<std::string> reseeds = client_->endpoint().reseeds;
-    const bazarish::i2p::Privacy privacy = tunnelPrivacy();
-    startTransferWorker([registry, routerDir, reseeds, privacy, accountLabel = accountLabel(),
-                            peerFingerprint, fileId, serveId, forAsk, source, files, ciphertextPath,
-                            stop, news = courierNews_]() {
-        const auto emit = [&registry, &fileId, &peerFingerprint](const TransferState state,
-                              const std::uint64_t bytes, const std::uint64_t total,
-                              const std::string& error, const TransferStage stage) {
-            emitTransferTo(
-                *registry, TransferEvent{fileId, peerFingerprint, state, bytes, total, error, stage});
-        };
-        try {
-            emit(TransferState::eRequested, 0, 0, {}, TransferStage::eEncrypting);
-            std::unique_ptr<FileInput> input;
-            try {
-                input = files->open(source);
-            } catch (const std::exception& error) {
-                throw LocalError(LocalFailure::eFileUnreadable, error.what());
-            }
-            const PreparedFile prepared = prepareFile(*input, ciphertextPath, *stop);
-            emit(TransferState::eRequested, 0, 0, {}, TransferStage::eMakingAddress);
-            setReseedUrls(reseeds);
-            bazarish::i2p::EndpointConfig config;
-            config.privacy = privacy;
-            config.tunnelQuantity = bazarish::i2p::kDefaultTunnelQuantity;
-            config.label = "File upload";
-            config.bulk = true;
-            config.accountLabel = accountLabel;
-            const std::shared_ptr<bazarish::i2p::Endpoint> endpoint
-                = sharedI2pRouter(routerDir).createEndpoint(config);
-            stop->watch(endpoint);
-            emit(TransferState::eRequested, 0, 0, {}, TransferStage::ePublishing);
-            if (!endpoint->waitReady(std::chrono::seconds(kPublishWaitSeconds))) {
-                if (stop->requested()) {
-                    throw LocalError(LocalFailure::eStopped, "transfer stopped");
-                }
-                if (bazarish::i2p::networkDown()) {
-                    throw LinkError(LinkFailure::eNoNetwork,
-                        "no network to publish a one-time destination on");
-                }
-                throw LinkError(
-                    LinkFailure::eI2pUnreachable, "could not publish a one-time destination");
-            }
-
-            FileOffer offer;
-            offer.fileId = fileId;
-            offer.host = endpoint->routingHost();
-            offer.header = prepared.header;
-            offer.key = prepared.key;
-            offer.sha256 = prepared.sha256;
-            offer.size = prepared.size;
-            {
-                const std::lock_guard<std::mutex> lock(registry->mutex);
-                registry->outbox.push_back(
-                    TransferMail{peerFingerprint, fileId, offer, forAsk, serveId, stop});
-            }
-            (*news)();
-            emit(TransferState::eRequested, 0, 0, {}, TransferStage::eWaiting);
-
-            const bool served
-                = serveFile(*endpoint, ciphertextPath, std::chrono::seconds(kServeWindowSeconds),
-                    *stop, [&emit](const std::uint64_t sent, const std::uint64_t total) {
-                        emit(TransferState::eRunning, sent, total, {}, TransferStage::eSending);
-                    });
-            if (!served) {
-                if (stop->requested()) {
-                    throw LocalError(LocalFailure::eStopped, "transfer stopped");
-                }
-                throw LinkError(LinkFailure::eServerUnreachable, "your contact never connected");
-            }
-            emit(TransferState::eDone, 0, 0, {}, TransferStage::eNone);
-            dropServe(*registry, serveId, stop);
-        } catch (const std::exception& error) {
-            if (stop->requested()) {
-                std::error_code stoppedEc;
-                fs::remove(ciphertextPath, stoppedEc);
-                return;
-            }
-            emitTransferTo(*registry,
-                transferFailed(fileId, peerFingerprint, causeOf(error), error.what()));
-            dropServe(*registry, serveId, stop);
-            {
-                const std::lock_guard<std::mutex> lock(registry->mutex);
-                registry->outbox.push_back(
-                    TransferMail{peerFingerprint, fileId, std::nullopt, forAsk, serveId, stop});
-            }
-            (*news)();
-        }
-        std::error_code ec;
-        fs::remove(ciphertextPath, ec);
-    });
-}
-
-void Session::startAnnouncedFetch(
-    const FileOffer& offer, const std::string& peer, const std::string& forAsk)
-{
-    FileTarget target;
-    std::string announcedSha256;
-    std::shared_ptr<TransferStop> stop;
-    {
-        const std::lock_guard<std::mutex> lock(transfers_->mutex);
-        const auto found = transfers_->pending.find(offer.fileId);
-        if (found == transfers_->pending.end() || found->second.peer != peer
-            || found->second.ask != forAsk) {
-            bazarish::log::info("a file offer nobody here asked that peer for: ignored");
-            return;
-        }
-        if (found->second.fetching) {
-            bazarish::log::info("a second offer for a file already being fetched: ignored");
-            return;
-        }
-        found->second.fetching = true;
-        target = found->second.target;
-        announcedSha256 = found->second.announcedSha256;
-        stop = found->second.stop;
-    }
-
-    const std::shared_ptr<TransferRegistry> registry = transfers_;
-    const fs::path routerDir = i2pDirFor(accountPath_);
-    const std::vector<std::string> reseeds = client_->endpoint().reseeds;
-    const bazarish::i2p::Privacy privacy = tunnelPrivacy();
-    startTransferWorker([registry, routerDir, reseeds, privacy, accountLabel = accountLabel(),
-                            offer, target, announcedSha256, stop, peer]() {
-        try {
-            emitTransferTo(*registry, TransferEvent{offer.fileId, peer, TransferState::eRequested,
-                                          0, 0, {}, TransferStage::eConnecting});
-            setReseedUrls(reseeds);
-            fetchFileOverI2p(sharedI2pRouter(routerDir), offer, announcedSha256, target, privacy,
-                *stop,
-                [&registry, &offer, &peer](const std::uint64_t got, const std::uint64_t total) {
-                    emitTransferTo(*registry, TransferEvent{offer.fileId, peer,
-                                                  TransferState::eRunning, got, total, {},
-                                                  TransferStage::eReceiving});
-                },
-                accountLabel);
-            emitTransferTo(*registry, TransferEvent{offer.fileId, peer, TransferState::eDone,
-                                          offer.size, offer.size, {}, TransferStage::eNone});
-        } catch (const std::exception& error) {
-            if (!stop->requested()) {
-                emitTransferTo(
-                    *registry, transferFailed(offer.fileId, peer, causeOf(error), error.what()));
-            }
-        }
-        const std::lock_guard<std::mutex> lock(registry->mutex);
-        const auto found = registry->pending.find(offer.fileId);
-        if (found != registry->pending.end() && found->second.stop == stop) {
-            registry->pending.erase(found);
-        }
-    });
 }
 
 nlohmann::json Session::envelope(
@@ -4962,33 +4614,6 @@ void Session::sendContents(const std::string& peerFingerprint, std::vector<nlohm
     if (!epochFor(contact.epochs, epochClock_()).has_value()) {
         refreshContactEpochs(peerFingerprint, terms.byUser ? CardAsk::eUser : CardAsk::eMaintenance);
     }
-}
-
-void Session::loadSentFiles()
-{
-    if (!db_->has("sent-files")) {
-        return;
-    }
-    const nlohmann::json stored = parseJson(db_->text("sent-files"));
-    for (const auto& [id, entry] : stored.items()) {
-        sentFiles_[id] = SentFile{entry.at("path").get<std::string>(),
-            entry.value("sha256", std::string()), entry.value("size", std::uint64_t{0}),
-            entry.value("peer", std::string())};
-    }
-}
-
-void Session::persistSentFiles() const
-{
-    nlohmann::json stored = nlohmann::json::object();
-    for (const auto& [id, file] : sentFiles_) {
-        stored[id] = {
-            {"path", file.path},
-            {"sha256", file.sha256},
-            {"size", file.size},
-            {"peer", file.peer},
-        };
-    }
-    db_->putText("sent-files", stored.dump());
 }
 
 std::string newMessageId()
@@ -5339,47 +4964,11 @@ std::vector<IncomingMessage> Session::takeIn(
                                     "a file inside a message does not match its size or digest");
                             }
                             putFile(message.e2eId, carried);
-                        }
-                    } else if (type == "file.request") {
-                        message.contentType = type;
-                        const std::int64_t askedAt = body.value("sentAt", std::int64_t{0});
-                        if (askedAt != 0 && nowMillis() - askedAt > kFileRequestFreshnessMs) {
-                            bazarish::log::info("file request from {} is stale, not serving",
-                                bazarish::log::redact(message.fromFingerprint));
                         } else {
-                            serveRequestedFile(message.fromFingerprint,
-                                body.value("fileId", std::string()), body.value("ask", std::string()));
-                        }
-                    } else if (type == "file.offer") {
-                        message.contentType = type;
-                        try {
-                            startAnnouncedFetch(fileOfferFromJson(body.at("offer")),
-                                message.fromFingerprint, body.value("forAsk", std::string()));
-                        } catch (const std::exception& error) {
-                            bazarish::log::warn("file offer ignored: {}", error.what());
-                        }
-                    } else if (type == "file.cancel") {
-                        message.contentType = type;
-                        stopTransfer(body.value("fileId", std::string()), message.fromFingerprint,
-                            body.value("ask", std::string()));
-                    } else if (type == "file.unavailable") {
-                        message.contentType = type;
-                        const std::string fileId = body.value("fileId", std::string());
-                        bool asked = false;
-                        {
-                            const std::lock_guard<std::mutex> lock(transfers_->mutex);
-                            const auto found = transfers_->pending.find(fileId);
-                            asked = found != transfers_->pending.end()
-                                && found->second.peer == message.fromFingerprint;
-                            if (asked) {
-                                transfers_->pending.erase(found);
-                            }
-                        }
-                        if (asked) {
-                            emitTransferTo(*transfers_,
-                                transferFailed(fileId, message.fromFingerprint,
-                                    localCause(LocalFailure::eFileGone),
-                                    "the sender could not send this file"));
+                            offeredFiles_[message.e2eId] = OfferedFile{message.fromFingerprint,
+                                torrentTicketFromJson(file.at("torrent")), message.attachmentRef,
+                                message.attachmentSize};
+                            persistOfferedFiles();
                         }
                     } else if (type == "bot.command") {
                         message.contentType = type;
@@ -6078,7 +5667,6 @@ void Session::onOwnDevicesChanged(std::function<void()> tell)
 void Session::flushPendingEchoes()
 {
     takeDeviceListIfMoved();
-    sendTransferMail();
     if (!switchedOff_ && !outbox_.empty()) {
         resumeDeliveries();
     }
@@ -6118,18 +5706,6 @@ std::optional<std::chrono::milliseconds> Session::untilNextDue() const
         const std::lock_guard<std::mutex> lock(newerLeaseSets_->mutex);
         if (!newerLeaseSets_->dests.empty()) {
             dueNow();
-        }
-    }
-    {
-        const std::lock_guard<std::mutex> lock(transfers_->mutex);
-        if (!transfers_->outbox.empty()) {
-            dueNow();
-        }
-        const std::int64_t nowMs = nowMillis();
-        for (const auto& [fileId, request] : transfers_->pending) {
-            if (!request.fetching) {
-                dueIn(std::chrono::milliseconds(request.answerByMs + 1 - nowMs));
-            }
         }
     }
 

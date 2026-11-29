@@ -128,8 +128,8 @@ set_source_files_properties(src/HttpServer.cpp src/HttpClient.cpp PROPERTIES
     COMPILE_OPTIONS -Wno-mismatched-new-delete)
 
 # i2pd and Boost headers arrive as SYSTEM through Bazarish::I2pd, out of -Werror.
-target_sources(bazarish_common PRIVATE src/I2pEmbedded.cpp)
-target_link_libraries(bazarish_common PUBLIC Bazarish::I2pd)
+target_sources(bazarish_common PRIVATE src/I2pEmbedded.cpp src/I2pTorrents.cpp)
+target_link_libraries(bazarish_common PUBLIC Bazarish::I2pd Bazarish::I2pdTorrents)
 add_executable(i2p_smoke tests/I2pSmoke.cpp)
 target_link_libraries(i2p_smoke PRIVATE bazarish_common)
 target_compile_options(i2p_smoke PRIVATE -Wall -Wextra)
@@ -260,6 +260,7 @@ if(BAZARISH_WITH_CLIENT)
         client/SocksProxy.cpp
         client/TranscriptDb.cpp
         client/TorrentBuild.cpp
+        client/TorrentShelf.cpp
         client/TranscriptIngest.cpp
         client/WarmDestPool.cpp
         client/WireLog.cpp
@@ -270,7 +271,7 @@ if(BAZARISH_WITH_CLIENT)
     target_include_directories(bazarish_client PRIVATE
         ${SQLCIPHER_INCLUDE_DIR} ${OPUS_INCLUDE_DIR})
     # A static SQLCipher needs libcrypto after it on the link line.
-    target_link_libraries(bazarish_client PUBLIC bazarish_common Bazarish::I2pdTorrents Threads::Threads
+    target_link_libraries(bazarish_client PUBLIC bazarish_common Threads::Threads
         ${SQLCIPHER_LIBRARY} OpenSSL::Crypto)
     target_link_libraries(bazarish_client PRIVATE ${OPUS_LIBRARY})
     target_compile_options(bazarish_client PRIVATE -Wall -Wextra -Werror)
@@ -310,6 +311,7 @@ endif()
     bazarish_client_add_test(TestPresence)
     bazarish_client_add_test(TestPresenceSeed)
     bazarish_client_add_test(TestTorrentBuild)
+    bazarish_client_add_test(TestTorrentShelf)
     bazarish_client_add_test(TestPresenceGateway)
     bazarish_client_add_test(TestPresenceDests)
     bazarish_client_add_test(TestTranscriptCore)
@@ -317,9 +319,10 @@ endif()
 
     add_executable(alias_smoke client/tests/AliasSmoke.cpp)
     target_link_libraries(alias_smoke PRIVATE bazarish_client)
+    add_executable(torrent_smoke client/tests/TorrentSmoke.cpp)
+    target_link_libraries(torrent_smoke PRIVATE bazarish_client)
     target_compile_options(alias_smoke PRIVATE -Wall -Wextra -Werror)
     bazarish_client_add_test(TestClientFacade)
-    bazarish_client_add_test(TestFileTransfer)
     bazarish_client_add_test(TestGatewayAddress)
     bazarish_client_add_test(TestI2pKeys)
     bazarish_client_add_test(TestI2pProxy)

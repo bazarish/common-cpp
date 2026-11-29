@@ -3,6 +3,7 @@
 
 #include <bazarish/Bytes.hpp>
 #include <bazarish/I2p.hpp>
+#include <bazarish/I2pTorrents.hpp>
 
 #include <chrono>
 #include <condition_variable>
@@ -157,6 +158,10 @@ public:
     }
 
     virtual std::shared_ptr<EndpointBackend> createEndpoint(const EndpointConfig& config) = 0;
+    virtual std::shared_ptr<TorrentHost> openTorrents(const TorrentHostConfig&)
+    {
+        throw std::logic_error("bazarish::i2p: torrents run on the embedded router only");
+    }
     virtual void retagEndpoint(
         const EndpointBackend& endpoint, std::string label, std::string accountLabel)
         = 0;

@@ -12,6 +12,8 @@
 #include "FailureCause.hpp"
 #include "EpochRing.hpp"
 #include "FileTransfer.hpp"
+#include "TorrentShelf.hpp"
+#include "TransferEvents.hpp"
 #include "KeptMail.hpp"
 #include "OutboundLeases.hpp"
 #include "Presence.hpp"
@@ -242,47 +244,6 @@ struct IncomingMessage {
     std::optional<MemberListLetter> memberList;
     std::int64_t timerSeconds = kChatTimerOff;
 };
-
-struct SentFile {
-    // A path on this device, or a location only the session's FileSource opens.
-    std::string path;
-    std::string sha256;
-    std::uint64_t size = 0;
-    std::string peer;
-};
-
-enum class TransferState {
-    eRequested,
-    eRunning,
-    eDone,
-    eFailed,
-};
-
-enum class TransferStage {
-    eNone,
-    eAsking,
-    eAwaitingAnswer,
-    eEncrypting,
-    eMakingAddress,
-    ePublishing,
-    eWaiting,
-    eSending,
-    eConnecting,
-    eReceiving,
-};
-
-struct TransferEvent {
-    std::string e2eId;
-    std::string peer;
-    TransferState state = TransferState::eRequested;
-    std::uint64_t bytes = 0;
-    std::uint64_t total = 0;
-    std::string error;
-    TransferStage stage = TransferStage::eNone;
-    FailureCause cause = {};
-};
-
-using TransferEventFn = std::function<void(const TransferEvent&)>;
 
 using RelayFitter = std::function<std::size_t(const std::vector<RelayedPost>&)>;
 
@@ -812,11 +773,11 @@ public:
 
     std::string deliveryIdFor(const std::string& e2eId, const std::string& mailbox) const;
 
+    // Fetches a file announced as a torrent into dest, a path on this device.
     void requestFile(const std::string& peerFingerprint, const std::string& e2eId,
-        const std::string& announcedSha256, FileTarget target);
+        const std::string& announcedSha256, const std::filesystem::path& dest);
 
     void cancelTransfer(const std::string& e2eId);
-    void expireFileRequests(std::int64_t nowMs);
 
     void setTransferHandler(TransferEventFn handler);
 
@@ -1202,25 +1163,10 @@ private:
         const std::string& replyTo, bool forwarded, const std::string& after,
         const MediaExtras& extras);
 
-    void serveRequestedFile(const std::string& peerFingerprint, const std::string& fileId,
-        const std::string& forAsk);
-    struct StoppedHalf {
-        std::string peer;
-        std::string ask;
-    };
-    std::vector<StoppedHalf> stopTransfer(const std::string& fileId,
-        const std::string& fromPeer = {}, const std::string& forAsk = {});
-    void startAnnouncedFetch(
-        const FileOffer& offer, const std::string& peer, const std::string& forAsk);
-    void emitTransfer(const std::string& e2eId, TransferState state, std::uint64_t bytes,
-        std::uint64_t total, const std::string& error = {},
-        TransferStage stage = TransferStage::eNone,
-        const std::string& peer = {});
-    void startTransferWorker(std::function<void()> work);
-    void stopTransferWorkers();
-    void sendTransferMail();
-    void loadSentFiles();
-    void persistSentFiles() const;
+    TorrentShelf& torrentShelf();
+    void restoreTorrents();
+    void loadOfferedFiles();
+    void persistOfferedFiles() const;
 
     std::unique_ptr<Client> client_;
     ResolverCoordinate resolverCoordinate_ = defaultResolverCoordinate();
@@ -1273,51 +1219,26 @@ private:
     };
     ActiveCall call_;
     std::vector<CompletedCall> pendingCallLog_;
-    std::map<std::string, SentFile> sentFiles_;
     std::shared_ptr<const FileSource> files_ = localFiles();
-    struct PendingTransfer {
-        FileTarget target;
-        std::string announcedSha256;
-        std::shared_ptr<TransferStop> stop;
+    // A file announced to this account as a torrent, kept until it can be fetched no more.
+    struct OfferedFile {
         std::string peer;
-        std::string ask;
-        std::int64_t answerByMs = 0;
-        bool fetching = false;
+        TorrentTicket ticket;
+        std::string sha256;
+        std::uint64_t size = 0;
     };
-    struct ServingTransfer {
-        std::shared_ptr<TransferStop> stop;
-        std::string fileId;
-        std::string peer;
-        std::string forAsk;
-    };
-    // No offer means the file is unavailable.
-    struct TransferMail {
-        std::string peer;
-        std::string fileId;
-        std::optional<FileOffer> offer;
-        std::string forAsk;
-        std::string serveId;
-        std::shared_ptr<TransferStop> stop;
-    };
-    struct TransferWorker {
-        std::thread thread;
-        std::shared_ptr<std::atomic<bool>> finished;
-    };
-    // Shared with the transfers' threads, which touch nothing of the Session but this.
+    std::map<std::string, OfferedFile> offeredFiles_;
+    // Shared with the torrents' thread, which touches nothing of the Session but this.
     struct TransferRegistry {
         std::mutex mutex;
         // Held while the handler runs, so replacing it waits out a call already under way.
         std::mutex calling;
-        std::map<std::string, PendingTransfer> pending;
-        std::map<std::string, ServingTransfer> serving;
         TransferEventFn onEvent;
-        std::vector<TransferMail> outbox;
-        std::vector<TransferWorker> workers;
     };
     static void emitTransferTo(TransferRegistry& registry, const TransferEvent& event);
-    static void dropServe(TransferRegistry& registry, const std::string& serveId,
-        const std::shared_ptr<TransferStop>& stop);
     std::shared_ptr<TransferRegistry> transfers_ = std::make_shared<TransferRegistry>();
+    // After transfers_: its thread reports there until it stops.
+    std::unique_ptr<TorrentShelf> torrents_;
     struct PairingRegistry {
         std::mutex mutex;
         std::shared_ptr<std::atomic<bool>> cancel;

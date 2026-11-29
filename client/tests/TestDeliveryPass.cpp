@@ -1290,42 +1290,8 @@ try {
             fs::remove(albumFile);
         }
 
-        {
-            constexpr std::int64_t kPastTheAnswerWindowMs = 6 * 60 * 1000;
-            std::mutex seenMutex;
-            std::vector<TransferEvent> seen;
-            bob->setTransferHandler([&](const TransferEvent& event) {
-                const std::lock_guard<std::mutex> lock(seenMutex);
-                seen.push_back(event);
-            });
-            const auto failures = [&]() {
-                const std::lock_guard<std::mutex> lock(seenMutex);
-                return std::count_if(seen.begin(), seen.end(), [](const TransferEvent& event) {
-                    return event.state == TransferState::eFailed;
-                });
-            };
-            const std::size_t before = [&]() {
-                std::lock_guard<std::mutex> lock(m.mu);
-                return m.mailbox[alice->fingerprint()].size();
-            }();
-            const std::int64_t askedAtMs = std::chrono::duration_cast<std::chrono::milliseconds>(
-                std::chrono::system_clock::now().time_since_epoch())
-                                               .count();
-            bob->requestFile(alice->fingerprint(), "never-announced", toHex(sha256(Bytes{'u'})),
-                fileTargetAt(scratch / "bz-pass-unanswered.bin"));
-            bob->expireFileRequests(askedAtMs);
-            CHECK(failures() == 0);
-            bob->expireFileRequests(askedAtMs + kPastTheAnswerWindowMs);
-            CHECK(failures() == 1);
-            bob->expireFileRequests(askedAtMs + kPastTheAnswerWindowMs);
-            CHECK(failures() == 1);
-            CHECK(testutil::waitFor([&]() {
-                std::lock_guard<std::mutex> lock(m.mu);
-                return m.mailbox[alice->fingerprint()].size() >= before + 2;
-            }));
-            bob->setTransferHandler({});
-            alice->sync();
-        }
+        CHECK_THROWS(bob->requestFile(alice->fingerprint(), "never-announced",
+            toHex(sha256(Bytes{'u'})), scratch / "bz-pass-unanswered.bin"));
 
         {
             constexpr std::size_t kBelowTheLimitBytes = 1024;
@@ -3166,9 +3132,6 @@ try {
         }
 
         {
-            constexpr std::chrono::seconds kServingWithin{60};
-            constexpr std::chrono::seconds kStopWithin{2};
-            constexpr std::chrono::milliseconds kServingPoll{50};
             const fs::path gDir = scratch / "bz-pass-g";
             fs::remove(gDir);
             std::unique_ptr<Session> gail
@@ -3189,120 +3152,12 @@ try {
                 return gail->canWriteTo(bob->fingerprint());
             }));
 
-            const fs::path transfers = gDir.parent_path() / ".transfers";
-            const auto servingFiles = [&transfers]() {
-                std::set<std::string> names;
-                if (!fs::exists(transfers)) {
-                    return names;
-                }
-                for (const fs::directory_entry& entry : fs::directory_iterator(transfers)) {
-                    const std::string name = entry.path().filename().string();
-                    if (name.starts_with("file-serve-")) {
-                        names.insert(name);
-                    }
-                }
-                return names;
-            };
-            const std::set<std::string> earlier = servingFiles();
             const fs::path offered = scratch / "bz-pass-offered.bin";
             std::ofstream(offered, std::ios::binary)
                 << std::string(kMaxMediaBytes + 1, 'o');
-            std::atomic<int> waiting{0};
-            gail->setTransferHandler([&waiting](const TransferEvent& event) {
-                if (event.stage == TransferStage::eWaiting) {
-                    ++waiting;
-                }
-            });
-            std::atomic<int> fetching{0};
-            bob->setTransferHandler([&fetching](const TransferEvent& event) {
-                if (event.stage == TransferStage::eConnecting) {
-                    ++fetching;
-                }
-            });
-            gail->sendFile(bob->fingerprint(), offered.string());
-            IncomingMessage announced;
-            CHECK(testutil::waitFor([&]() {
-                for (const IncomingMessage& item : bob->sync()) {
-                    if (item.contentType == "file"
-                        && item.attachmentName == offered.filename().string()) {
-                        announced = item;
-                    }
-                }
-                return !announced.e2eId.empty();
-            }));
-            const FileTarget copy
-                = fileTargetAt(scratch / "bz-pass-offered-copy.bin");
-            bob->requestFile(gail->fingerprint(), announced.e2eId, announced.attachmentRef, copy);
+            CHECK_THROWS(gail->sendFile(bob->fingerprint(), offered.string()));
 
-            const DeviceCredential gailIdentity = deviceOf(gDir);
-            FileOffer elsewhere;
-            elsewhere.fileId = announced.e2eId;
-            elsewhere.host = std::string(56, 'w') + ".b32.i2p";
-            elsewhere.header = Bytes{1};
-            elsewhere.key = "key";
-            elsewhere.sha256 = announced.attachmentRef;
-            elsewhere.size = 1;
-            nlohmann::json unasked = {{"v", 1}, {"type", "file.offer"}, {"id", "unasked-offer"},
-                {"from", gail->fingerprint()},
-                {"sentAt",
-                    std::chrono::duration_cast<std::chrono::milliseconds>(
-                        std::chrono::system_clock::now().time_since_epoch())
-                        .count()},
-                {"offer", fileOfferToJson(elsewhere)}, {"forAsk", "not-the-ask"}};
-            signAuthorship(unasked, gailIdentity, /*withCert=*/false);
-            {
-                const std::lock_guard<std::mutex> lock(m.mu);
-                m.mailbox[bob->fingerprint()].push_back({"unasked-offer", "content",
-                    sealToEpoch(
-                        padToLadder(nlohmann::json::to_cbor(nlohmann::json::array({unasked}))),
-                        bob->ownEpochs().front())});
-            }
-            bool offerSeen = false;
-            for (const IncomingMessage& item : bob->sync()) {
-                offerSeen = offerSeen || item.contentType == "file.offer";
-            }
-            CHECK(offerSeen);
-            CHECK(fetching.load() == 0);
-
-            const auto servingBy = std::chrono::steady_clock::now() + kServingWithin;
-            const auto serveUntil = [&](const int count) {
-                int round = 0;
-                while (waiting.load() < count && std::chrono::steady_clock::now() < servingBy) {
-                    gail->setDisplayName("Gail " + std::to_string(++round));
-                    gail->sendMessage(bob->fingerprint(), "while serving");
-                    gail->sync();
-                    std::this_thread::sleep_for(kServingPoll);
-                }
-                return waiting.load() >= count;
-            };
-            const auto heldNow = [&]() {
-                std::set<std::string> held;
-                for (const std::string& name : servingFiles()) {
-                    if (earlier.count(name) == 0) {
-                        held.insert(name);
-                    }
-                }
-                return held;
-            };
-            CHECK(serveUntil(1));
-            CHECK(heldNow().size() == 1);
-
-            bob->requestFile(gail->fingerprint(), announced.e2eId, announced.attachmentRef, copy);
-            CHECK(serveUntil(2));
-            const auto oneBy = std::chrono::steady_clock::now() + kStopWithin;
-            while (heldNow().size() > 1 && std::chrono::steady_clock::now() < oneBy) {
-                std::this_thread::sleep_for(kServingPoll);
-            }
-            const std::set<std::string> held = heldNow();
-            CHECK(held.size() == 1);
-
-            const auto stopping = std::chrono::steady_clock::now();
             gail.reset();
-            CHECK(std::chrono::steady_clock::now() - stopping < kStopWithin);
-            for (const std::string& name : held) {
-                CHECK(!fs::exists(transfers / name));
-            }
-            bob->setTransferHandler({});
             fs::remove(offered);
             fs::remove(gDir);
         }

@@ -2,6 +2,7 @@
 #include "bazarish/I2p.hpp"
 
 #include "I2pBackend.hpp"
+#include "I2pTorrentsEmbedded.hpp"
 
 #include "bazarish/I2pAddress.hpp"
 #include "bazarish/Log.hpp"
@@ -1195,6 +1196,7 @@ public:
     void setReseedUrls(const std::vector<std::string>& urls) override;
     ReseedState reseedState() const override;
     std::shared_ptr<backend::EndpointBackend> createEndpoint(const EndpointConfig& config) override;
+    std::shared_ptr<TorrentHost> openTorrents(const TorrentHostConfig& config) override;
     void retagEndpoint(const backend::EndpointBackend& endpoint, std::string label,
         std::string accountLabel) override;
 
@@ -1711,16 +1713,10 @@ LeaseSetRefresh EmbeddedRouter::refreshLeaseSet(
     return answer.get();
 }
 
-std::shared_ptr<backend::EndpointBackend> EmbeddedRouter::createEndpoint(
-    const EndpointConfig& config)
+namespace {
+
+i2pd::util::Mapping destinationParams(const EndpointConfig& config)
 {
-    const Keys keys = config.keys.has_value() ? config.keys.value() : Keys::generate();
-
-    auto impl = std::make_shared<EmbeddedEndpoint>();
-    impl->tag = std::make_shared<DestTag>(config.label, config.accountLabel);
-    impl->publicDestination = keys.publicBase64();
-    impl->hostAddress = bazarish::i2p::routingHost(impl->publicDestination, config.blinded);
-
     i2pd::util::Mapping params;
     params.Insert(i2pd::client::I2CP_PARAM_LEASESET_TYPE,
         std::to_string(config.blinded ? i2pd::data::NETDB_STORE_TYPE_ENCRYPTED_LEASESET2
@@ -1748,6 +1744,52 @@ std::shared_ptr<backend::EndpointBackend> EmbeddedRouter::createEndpoint(
     const int quantity = std::clamp(config.tunnelQuantity, 1, 16);
     params.Insert(i2pd::client::I2CP_PARAM_INBOUND_TUNNELS_QUANTITY, std::to_string(quantity));
     params.Insert(i2pd::client::I2CP_PARAM_OUTBOUND_TUNNELS_QUANTITY, std::to_string(quantity));
+    return params;
+}
+
+}  // namespace
+
+std::shared_ptr<TorrentHost> EmbeddedRouter::openTorrents(const TorrentHostConfig& config)
+{
+    EndpointConfig endpoint;
+    endpoint.privacy = config.privacy;
+    endpoint.label = config.label;
+    endpoint.accountLabel = config.accountLabel;
+    // Peers and trackers find a torrent's destination by its own b32.
+    endpoint.blinded = false;
+    const i2pd::util::Mapping params = destinationParams(endpoint);
+    std::shared_ptr<IoService> lane;
+    {
+        const std::lock_guard<std::mutex> lock(lifecycleMutex);
+        if (!started) {
+            throw std::runtime_error("bazarish::i2p: the engine is not running");
+        }
+        lane = io;
+    }
+    const Keys keys = Keys::generate();
+    auto dest = std::make_shared<i2pd::client::ClientDestination>(
+        lane->next(), parseKeys(keys.blob()), true, &params);
+    dest->Start();
+    {
+        std::lock_guard<std::mutex> lock(destsMutex);
+        std::erase_if(dests, [](const DestEntry& entry) { return entry.dest.expired(); });
+        dests.push_back(DestEntry{dest, std::make_shared<DestTag>(config.label, config.accountLabel),
+            bazarish::i2p::routingHost(keys.publicBase64(), false), true});
+    }
+    return makeEmbeddedTorrentHost(std::move(dest), config);
+}
+
+std::shared_ptr<backend::EndpointBackend> EmbeddedRouter::createEndpoint(
+    const EndpointConfig& config)
+{
+    const Keys keys = config.keys.has_value() ? config.keys.value() : Keys::generate();
+
+    auto impl = std::make_shared<EmbeddedEndpoint>();
+    impl->tag = std::make_shared<DestTag>(config.label, config.accountLabel);
+    impl->publicDestination = keys.publicBase64();
+    impl->hostAddress = bazarish::i2p::routingHost(impl->publicDestination, config.blinded);
+
+    const i2pd::util::Mapping params = destinationParams(config);
 
     {
         const std::lock_guard<std::mutex> lock(lifecycleMutex);
@@ -1839,6 +1881,7 @@ Capabilities EmbeddedRouter::capabilities() const
     what.reseed = true;
     what.destinationDetail = true;
     what.leaseSetRefresh = true;
+    what.torrents = true;
     return what;
 }
 

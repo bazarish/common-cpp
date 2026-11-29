@@ -2,19 +2,10 @@
 #pragma once
 
 #include <bazarish/Bytes.hpp>
-#include <bazarish/I2p.hpp>
 
-#include <nlohmann/json.hpp>
-
-#include <atomic>
-#include <chrono>
-#include <cstdint>
 #include <filesystem>
-#include <functional>
 #include <memory>
-#include <mutex>
 #include <string>
-#include <vector>
 
 namespace bazarish::client {
 
@@ -36,54 +27,6 @@ public:
 
 std::shared_ptr<const FileSource> localFiles();
 
-// Ends a transfer from another thread, and stops the destinations it watches.
-class TransferStop {
-public:
-    void request();
-    bool requested() const;
-    void watch(const std::shared_ptr<bazarish::i2p::Endpoint>& endpoint);
-
-private:
-    std::atomic<bool> requested_{false};
-    std::mutex mutex_;
-    std::vector<std::weak_ptr<bazarish::i2p::Endpoint>> watched_;
-};
-
-struct PreparedFile {
-    std::filesystem::path ciphertextPath;
-    Bytes header;
-    std::string key;
-    std::string sha256;
-    std::uint64_t size = 0;
-};
-
-PreparedFile prepareFile(
-    FileInput& input, const std::filesystem::path& ciphertextPath, TransferStop& stop);
-
-struct FileOffer {
-    std::string fileId;
-    std::string host;
-    Bytes header;
-    std::string key;
-    std::string sha256;
-    std::uint64_t size = 0;
-};
-
-nlohmann::json fileOfferToJson(const FileOffer& offer);
-FileOffer fileOfferFromJson(const nlohmann::json& json);
-
-class TransferSink {
-public:
-    virtual ~TransferSink() = default;
-    virtual void total(std::uint64_t bytes) = 0;
-    virtual void append(ByteView data) = 0;
-};
-
-using FetchAttemptFn = std::function<void(std::uint64_t offset, TransferSink& sink)>;
-
-using TransferProgressFn = std::function<void(std::uint64_t, std::uint64_t)>;
-
-// The plaintext, written once the ciphertext is whole and verified.
 class FileOutput {
 public:
     virtual ~FileOutput() = default;
@@ -93,23 +36,6 @@ public:
     virtual void discard() noexcept = 0;
 };
 
-// The ciphertext gathers in part; the plaintext goes to open().
-struct FileTarget {
-    std::filesystem::path part;
-    std::function<std::unique_ptr<FileOutput>()> open;
-};
-
-FileTarget fileTargetAt(const std::filesystem::path& dest);
-
-void receiveFile(const FetchAttemptFn& fetch, const FileOffer& offer,
-    const std::string& announcedSha256, const FileTarget& target, TransferStop& stop,
-    const TransferProgressFn& onProgress = {});
-
-bool serveFile(bazarish::i2p::Endpoint& endpoint, const std::filesystem::path& ciphertextPath,
-    std::chrono::seconds window, TransferStop& stop, const TransferProgressFn& onProgress = {});
-
-void fetchFileOverI2p(bazarish::i2p::Router& router, const FileOffer& offer,
-    const std::string& announcedSha256, const FileTarget& target, bazarish::i2p::Privacy privacy,
-    TransferStop& stop, const TransferProgressFn& onProgress, const std::string& accountLabel);
+std::unique_ptr<FileOutput> openLocalOutput(const std::filesystem::path& dest);
 
 }  // namespace bazarish::client

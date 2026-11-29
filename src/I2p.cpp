@@ -822,6 +822,11 @@ std::shared_ptr<Endpoint> Router::createEndpoint(const EndpointConfig& config)
     return endpoint;
 }
 
+std::shared_ptr<TorrentHost> Router::openTorrents(const TorrentHostConfig& config)
+{
+    return impl_->transport->openTorrents(config);
+}
+
 void Router::retagEndpoint(const Endpoint& endpoint, std::string label, std::string accountLabel)
 {
     impl_->transport->retagEndpoint(
