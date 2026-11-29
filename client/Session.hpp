@@ -1235,7 +1235,7 @@ private:
         std::mutex calling;
         TransferEventFn onEvent;
         // Files read and seeded, their messages not yet sent.
-        std::vector<std::pair<std::string, SharedFile>> shared;
+        std::vector<std::pair<std::string, std::optional<SharedFile>>> shared;
     };
     // A file message waiting for its torrent to be made.
     struct PendingShare {

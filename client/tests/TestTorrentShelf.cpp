@@ -57,22 +57,28 @@ class SharedSeen {
 public:
     TorrentShelf::SharedFn sink()
     {
-        return [this](const std::string& fileId, const SharedFile& shared) {
+        return [this](const std::string& fileId, const std::optional<SharedFile>& shared) {
             const std::lock_guard<std::mutex> lock(mutex_);
-            files_[fileId] = shared;
+            told_[fileId] = shared;
         };
+    }
+
+    bool told(const std::string& fileId)
+    {
+        const std::lock_guard<std::mutex> lock(mutex_);
+        return told_.count(fileId) > 0;
     }
 
     std::optional<SharedFile> find(const std::string& fileId)
     {
         const std::lock_guard<std::mutex> lock(mutex_);
-        const auto found = files_.find(fileId);
-        return found == files_.end() ? std::nullopt : std::optional<SharedFile>(found->second);
+        const auto found = told_.find(fileId);
+        return found == told_.end() ? std::nullopt : found->second;
     }
 
 private:
     std::mutex mutex_;
-    std::map<std::string, SharedFile> files_;
+    std::map<std::string, std::optional<SharedFile>> told_;
 };
 
 class Saved {
@@ -177,6 +183,21 @@ try {
         CHECK(std::filesystem::exists(file));
     }
 
+    {
+        const std::filesystem::path locked = dir.path() / "locked.bin";
+        std::filesystem::copy_file(file, locked);
+        std::filesystem::permissions(locked, std::filesystem::perms::none);
+        Recorder events;
+        Saved saved;
+        SharedSeen seen;
+        TorrentShelf refusing(router, dir.path() / "f", "f", events.sink(), saved.sink(), seen.sink());
+        refusing.share("f4", "bob", locked, "locked.bin", nowMillis() + kHourMs);
+        CHECK(testutil::waitFor([&]() { return seen.told("f4"); }));
+        CHECK(!seen.find("f4").has_value());
+        CHECK(!refusing.drop("f4"));
+        std::filesystem::permissions(locked, std::filesystem::perms::owner_all);
+    }
+
     for (const bool intact : {true, false}) {
         const std::filesystem::path copy = dir.path() / (intact ? "whole.bin" : "spoilt.bin");
         Bytes bytes = plain;
@@ -215,7 +236,7 @@ try {
         stopping.share("f3", "bob", file, "report.bin", nowMillis() + kHourMs);
         CHECK(stopping.drop("f3"));
         std::this_thread::sleep_for(kPollWindow);
-        CHECK(!seen.find("f3").has_value());
+        CHECK(!seen.told("f3"));
         CHECK(std::filesystem::exists(file));
     }
 

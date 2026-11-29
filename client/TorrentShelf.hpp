@@ -15,6 +15,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
 #include <vector>
@@ -41,9 +42,9 @@ struct SharedFile {
 class TorrentShelf {
 public:
     using PersistFn = std::function<void(const std::string&)>;
-    using SharedFn = std::function<void(const std::string& fileId, const SharedFile& shared)>;
+    using SharedFn = std::function<void(const std::string& fileId, const std::optional<SharedFile>& shared)>;
 
-    // onShared is told on the shelf's thread once a shared file is read and seeded.
+    // onShared is told on the shelf's thread once a shared file is seeded, or with nothing when it cannot be.
     TorrentShelf(bazarish::i2p::Router& router, std::filesystem::path stateRoot,
         std::string accountLabel, TransferEventFn onEvent, PersistFn persist, SharedFn onShared);
     ~TorrentShelf();

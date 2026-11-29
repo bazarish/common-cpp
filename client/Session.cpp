@@ -4084,7 +4084,7 @@ void Session::announceTransfer(const std::string& type, const std::string& peerF
 
 void Session::sendSharedFiles()
 {
-    std::vector<std::pair<std::string, SharedFile>> shared;
+    std::vector<std::pair<std::string, std::optional<SharedFile>>> shared;
     {
         const std::lock_guard<std::mutex> lock(transfers_->mutex);
         shared.swap(transfers_->shared);
@@ -4096,14 +4096,17 @@ void Session::sendSharedFiles()
         }
         const PendingShare pending = std::move(found->second);
         pendingShares_.erase(found);
+        if (!file.has_value()) {
+            continue;
+        }
         nlohmann::json inner = envelope(pending.type, id, {
             {"file",
                 {
                     {"name", pending.name},
-                    {"size", file.size},
-                    {"sha256", file.sha256},
+                    {"size", file->size},
+                    {"sha256", file->sha256},
                     {"mime", pending.mime},
-                    {"torrent", torrentTicketToJson(file.ticket)},
+                    {"torrent", torrentTicketToJson(file->ticket)},
                 }},
         });
         addMediaExtras(inner, 0, pending.extras);
@@ -4129,7 +4132,7 @@ TorrentShelf& Session::torrentShelf()
             },
             [db = db_.get()](const std::string& text) { db->putText(kTorrentsRow, text); },
             [registry = std::weak_ptr<TransferRegistry>(transfers_), news = courierNews_](
-                const std::string& fileId, const SharedFile& shared) {
+                const std::string& fileId, const std::optional<SharedFile>& shared) {
                 if (const std::shared_ptr<TransferRegistry> held = registry.lock()) {
                     {
                         const std::lock_guard<std::mutex> lock(held->mutex);

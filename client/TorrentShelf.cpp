@@ -359,6 +359,9 @@ bool TorrentShelf::settle(const std::shared_ptr<Entry>& entry, const std::int64_
         const std::shared_ptr<Work> work = std::move(entry->work);
         entry->worker = {};
         if (!work->error.empty()) {
+            if (entry->kind == kKindShare) {
+                onShared_(entry->fileId, std::nullopt);
+            }
             if (work->cause.local != LocalFailure::eStopped) {
                 onEvent_(TransferEvent{entry->fileId, entry->peer, TransferState::eFailed, 0,
                     entry->size, work->error, TransferStage::eNone, work->cause});
