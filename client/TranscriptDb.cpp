@@ -433,6 +433,14 @@ bool TranscriptStore::open(const fs::path& file, const std::string& passphrase)
         && !query.exec("ALTER TABLE group_members ADD COLUMN contactable INTEGER NOT NULL DEFAULT 0")) {
         return failed();
     }
+    // Remove after 2026-12-13, once the test profiles have renamed album to partOf.
+    Query albumColumn(db_);
+    if (!albumColumn.exec("SELECT 1 FROM pragma_table_info('album_members') WHERE name = 'album'")) {
+        return failed();
+    }
+    if (albumColumn.next() && !query.exec("ALTER TABLE album_members RENAME COLUMN album TO partOf")) {
+        return failed();
+    }
     return true;
 }
 
