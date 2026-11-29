@@ -66,6 +66,7 @@ struct SearchableRow {
     std::string e2eId;
     std::string partOf;
     bool outgoing = false;
+    bool albumHead = false;
 };
 
 // An outgoing row a delivery was under way for when the profile last closed.
@@ -144,8 +145,10 @@ public:
     StoredMessage pictureBeside(const std::string& peer, std::int64_t id, bool later) const;
     bool hasMessagesBefore(const std::string& peer, std::int64_t id) const;
     bool hasMessagesAfter(const std::string& peer, std::int64_t id) const;
-    // Newest first; only rows with text or a file name.
-    std::vector<SearchableRow> searchableRows(const std::string& peer) const;
+    // Newest first, below beforeId; 0 starts at the newest.
+    std::vector<SearchableRow> searchableRows(const std::string& peer, std::int64_t beforeId, int limit) const;
+    // The album's head and members, newest first.
+    std::vector<SearchableRow> albumRows(const std::string& peer, const std::string& head) const;
     // Seconds, 0 when the chat has none.
     std::int64_t chatTimer(const std::string& peer) const;
     // Empty when the bot shows no menu.

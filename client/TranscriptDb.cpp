@@ -17,6 +17,7 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <limits>
 #include <stdexcept>
 #include <system_error>
 #include <thread>
@@ -685,23 +686,52 @@ bool TranscriptReader::hasMessagesAfter(const std::string& peer, const std::int6
     return query.exec() && query.next();
 }
 
-std::vector<SearchableRow> TranscriptReader::searchableRows(const std::string& peer) const
+namespace {
+
+const std::string kSearchableColumns = "SELECT id, ts, text, outgoing, attName, type, e2eId,"
+                                       " (SELECT partOf FROM album_members a"
+                                       " WHERE a.peer = messages.peer AND a.e2eId = messages.e2eId),"
+                                       " EXISTS (SELECT 1 FROM album_members h"
+                                       " WHERE h.peer = messages.peer AND h.partOf = messages.e2eId)"
+                                       " FROM messages";
+
+std::vector<SearchableRow> searchableFrom(Query& query)
 {
     std::vector<SearchableRow> rows;
-    Query query(db_);
-    query.prepare("SELECT id, ts, text, outgoing, attName, type, e2eId,"
-                  " (SELECT partOf FROM album_members a"
-                  " WHERE a.peer = messages.peer AND a.e2eId = messages.e2eId)"
-                  " FROM messages WHERE peer = ? ORDER BY id DESC");
-    query.bind(peer);
     if (!query.exec()) {
         return rows;
     }
     while (query.next()) {
-        rows.push_back({query.number(0), query.number(1), query.text(2), query.text(4),
-            query.text(5), query.text(6), query.text(7), query.flag(3)});
+        rows.push_back({query.number(0), query.number(1), query.text(2), query.text(4), query.text(5),
+            query.text(6), query.text(7), query.flag(3), query.flag(8)});
     }
     return rows;
+}
+
+}  // namespace
+
+std::vector<SearchableRow> TranscriptReader::searchableRows(
+    const std::string& peer, const std::int64_t beforeId, const int limit) const
+{
+    Query query(db_);
+    query.prepare(kSearchableColumns + " WHERE peer = ? AND id < ? ORDER BY id DESC LIMIT ?");
+    query.bind(peer);
+    query.bind(beforeId > 0 ? beforeId : std::numeric_limits<std::int64_t>::max());
+    query.bind(limit);
+    return searchableFrom(query);
+}
+
+std::vector<SearchableRow> TranscriptReader::albumRows(const std::string& peer, const std::string& head) const
+{
+    Query query(db_);
+    query.prepare(kSearchableColumns
+        + " WHERE peer = ? AND (e2eId = ? OR e2eId IN"
+          " (SELECT e2eId FROM album_members WHERE peer = ? AND partOf = ?)) ORDER BY id DESC");
+    query.bind(peer);
+    query.bind(head);
+    query.bind(peer);
+    query.bind(head);
+    return searchableFrom(query);
 }
 
 std::optional<std::vector<UnsentRow>> TranscriptStore::unsentOutgoing(
