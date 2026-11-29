@@ -681,15 +681,17 @@ std::vector<SearchableRow> TranscriptReader::searchableRows(const std::string& p
 {
     std::vector<SearchableRow> rows;
     Query query(db_);
-    query.prepare("SELECT id, ts, text, outgoing, attName, type FROM messages"
-                  " WHERE peer = ? ORDER BY id DESC");
+    query.prepare("SELECT id, ts, text, outgoing, attName, type, e2eId,"
+                  " (SELECT partOf FROM album_members a"
+                  " WHERE a.peer = messages.peer AND a.e2eId = messages.e2eId)"
+                  " FROM messages WHERE peer = ? ORDER BY id DESC");
     query.bind(peer);
     if (!query.exec()) {
         return rows;
     }
     while (query.next()) {
         rows.push_back({query.number(0), query.number(1), query.text(2), query.text(4),
-            query.text(5), query.flag(3)});
+            query.text(5), query.text(6), query.text(7), query.flag(3)});
     }
     return rows;
 }

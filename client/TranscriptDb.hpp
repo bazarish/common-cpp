@@ -63,6 +63,8 @@ struct SearchableRow {
     std::string text;
     std::string attName;
     std::string type;
+    std::string e2eId;
+    std::string partOf;
     bool outgoing = false;
 };
 
