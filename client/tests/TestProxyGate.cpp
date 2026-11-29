@@ -2,6 +2,8 @@
 #include "I2pRouter.hpp"
 #include "TestUtil.hpp"
 
+#include <utility>
+
 #include <boost/asio.hpp>
 
 #include <atomic>
