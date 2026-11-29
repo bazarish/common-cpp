@@ -1075,6 +1075,8 @@ private:
     void persistRing();
     void forgetEndedKeys();
     bool createsEpochs() const;
+    // A device the server unregistered after its silence is still listed, but nothing reaches it.
+    std::vector<std::string> registeredSiblings() const;
     void ensureOwnEpochs();
     bool republishCardIfStale();
     EpochNumber publishedEpochsThrough() const;
@@ -1090,7 +1092,6 @@ private:
     void sendEpochsTo(const std::string& peerFingerprint);
     void takeOwnEpochs(const std::string& fromDevice, const nlohmann::json& body);
     void sendRingToDevices(const std::set<EpochNumber>& numbers, std::vector<std::string> devices);
-    void sendRingToSelf(const std::set<EpochNumber>& numbers);
     void dropUnmadeEpochs(Contact& contact) const;
     // What asks for a contact's card: maintenance waits a day after any try, the others only after one that came.
     enum class CardAsk { eMaintenance, eUser, eEvent };

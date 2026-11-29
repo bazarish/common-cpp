@@ -1429,6 +1429,16 @@ bool Session::createsEpochs() const
     return isPrimary();
 }
 
+std::vector<std::string> Session::registeredSiblings() const
+{
+    std::vector<std::string> siblings = siblingDevices();
+    std::erase_if(siblings, [this](const std::string& device) {
+        const auto listed = ownListing_.find(device);
+        return listed != ownListing_.end() && !listed->second.registered;
+    });
+    return siblings;
+}
+
 EpochNumber Session::currentEpoch() const
 {
     return epochAt(epochClock_());
@@ -1471,15 +1481,10 @@ void Session::forgetEndedKeys()
     settleDeliveries();
     std::vector<std::uint64_t> withdrawn;
     std::vector<std::string> devices;
-    bool toSelf = false;
     for (const auto& [seq, entry] : outbox_) {
         if (entry.own && entry.kind == kTypeDeviceEpochs) {
             withdrawn.push_back(seq);
-            if (entry.toDevice.empty()) {
-                toSelf = true;
-            } else {
-                devices.push_back(entry.toDevice);
-            }
+            devices.push_back(entry.toDevice);
         }
     }
     for (const std::uint64_t seq : withdrawn) {
@@ -1490,9 +1495,6 @@ void Session::forgetEndedKeys()
     db_->dropOverwritten();
     if (!devices.empty()) {
         sendRingToDevices({}, devices);
-    }
-    if (toSelf) {
-        sendRingToSelf({});
     }
 }
 
@@ -1522,7 +1524,7 @@ void Session::makeCardEpochs()
     bazarish::log::info("made the keys of epochs {} to {} at once: no card is published without them",
         *made.begin(), *made.rbegin());
     epochsCheckedDay_.reset();
-    sendRingToSelf(made);
+    sendRingToDevices(made, registeredSiblings());
 }
 
 ContactCard Session::cardToPublish()
@@ -6214,9 +6216,13 @@ void Session::echoSentToSelf(const std::string& peerFingerprint, const nlohmann:
 
 void Session::askDevicesForContacts()
 {
+    const std::vector<std::string> siblings = registeredSiblings();
+    if (siblings.empty()) {
+        return;
+    }
     const nlohmann::json inner
         = envelope("device.contacts-request", toHex(randomBytes(16)), nlohmann::json::object());
-    submitSignedToSelf(inner, "device.contacts-request");
+    submitSignedToDevices(siblings, inner, "device.contacts-request");
 }
 
 nlohmann::json Session::contactBookEntry(
@@ -6771,7 +6777,7 @@ void Session::ensureOwnEpochs()
     persistRing();
     bazarish::log::info("made the key of epoch {}", *made.rbegin());
     epochsCheckedDay_.reset();
-    sendRingToSelf(made);
+    sendRingToDevices(made, registeredSiblings());
 }
 
 bool Session::republishCardIfStale()
@@ -6958,15 +6964,6 @@ void Session::sendRingToDevices(
     std::erase_if(devices, [this](const std::string& device) { return !ownSealing_.contains(device); });
     nlohmann::json keys = numbers.empty() ? ring_->toJson() : ring_->toJson(numbers);
     submitSignedToDevices(devices,
-        envelope(kTypeDeviceEpochs, toHex(randomBytes(kDeliveryIdBytes)), {{"epochs", keys}}),
-        kTypeDeviceEpochs);
-    wipeJson(keys);
-}
-
-void Session::sendRingToSelf(const std::set<EpochNumber>& numbers)
-{
-    nlohmann::json keys = numbers.empty() ? ring_->toJson() : ring_->toJson(numbers);
-    submitSignedToSelf(
         envelope(kTypeDeviceEpochs, toHex(randomBytes(kDeliveryIdBytes)), {{"epochs", keys}}),
         kTypeDeviceEpochs);
     wipeJson(keys);

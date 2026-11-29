@@ -3867,6 +3867,137 @@ try {
         }
 
         {
+            std::atomic<std::int64_t> utc{nowSeconds()};
+            const UtcClock clock = [&utc]() { return utc.load(); };
+            const auto wired = [&](Session& session) {
+                session.setEpochClock(clock);
+                session.setFetchTransport(directDial);
+                session.setOutboundLinks(courierFor());
+            };
+            const auto accountAt = [&](const std::string& name, const std::string& dest) {
+                const fs::path dir = scratch / name;
+                fs::remove(dir);
+                std::unique_ptr<Session> session
+                    = Session::create(dir, AccountKind::eUser, endpoint, std::string{});
+                {
+                    const std::lock_guard<std::mutex> lock(m.mu);
+                    m.destFor[session->fingerprint()] = dest;
+                }
+                session->setEpochClock(clock);
+                session->registerAccount();
+                session->setFetchTransport(directDial);
+                session->setOutboundLinks(courierFor());
+                return session;
+            };
+            const auto keysOf = [&](const std::string& name, const EpochNumber n) {
+                std::size_t keys = 0;
+                for (const nlohmann::json& entry :
+                    nlohmann::json::parse(AccountDb(scratch / name, std::string{}).text("epochs"))) {
+                    keys += entry.at("n").get<EpochNumber>() == n ? 1 : 0;
+                }
+                return keys;
+            };
+            const auto pastPause = [&utc]() { utc.store(utc.load() + kSecondsPerHour + 1); };
+
+            std::unique_ptr<Session> ivy = accountAt(
+                "bz-late-ivy", "jlkbeyqjykssca6o7qlbwgq4fr2hry7kw2ursn2sh3lt3acox6gqaaaa.b32.i2p");
+            std::unique_ptr<Session> jon = accountAt(
+                "bz-late-jon", "llkbeyqjykssca6o7qlbwgq4fr2hry7kw2ursn2sh3lt3acox6gqaaaa.b32.i2p");
+            const EpochNumber start = epochAt(utc.load());
+            addByInvite(*ivy, jon->inviteUri(), "late restore");
+            CHECK(testutil::waitFor([&]() {
+                jon->sync();
+                return jon->contactIsPending(ivy->fingerprint());
+            }));
+            jon->acceptContactRequest(ivy->fingerprint());
+            CHECK(testutil::waitFor([&]() {
+                ivy->sync();
+                return ivy->canWriteTo(jon->fingerprint());
+            }));
+            const Bytes earlyBundle = ivy->accountBundle(DeviceRole::ePrimary);
+            const Bytes earlySecondary = ivy->exportAccountBytes("pw", DeviceRole::eSecondary);
+
+            const auto holds = [&](const std::string& name, const std::string& peer, const EpochNumber n) {
+                const nlohmann::json held
+                    = nlohmann::json::parse(AccountDb(scratch / name, std::string{}).text("contacts"));
+                for (const EpochPublic& epoch : epochsFromJson(held.at(peer).at("epochs"))) {
+                    if (epoch.n == n) {
+                        return true;
+                    }
+                }
+                return false;
+            };
+            const EpochNumber late = start + 2;
+            for (EpochNumber n = start + 1; n <= late; ++n) {
+                utc.store(epochStart(n) + kSecondsPerDay);
+                ivy->flushPendingEchoes();
+                jon->flushPendingEchoes();
+                pastPause();
+                CHECK(testutil::waitFor([&]() {
+                    ivy->flushPendingEchoes();
+                    jon->flushPendingEchoes();
+                    (void)ivy->sync();
+                    (void)jon->sync();
+                    return holds("bz-late-jon", ivy->fingerprint(), n + 1)
+                        && holds("bz-late-ivy", jon->fingerprint(), n + 1);
+                }));
+            }
+            CHECK(keysOf("bz-late-ivy", late) == 1);
+
+            const fs::path lateDir = scratch / "bz-late-ivy2";
+            fs::remove(lateDir);
+            Session::importAccountBundle(earlyBundle, lateDir);
+            CHECK(keysOf("bz-late-ivy2", late) == 0);
+            const std::unique_ptr<Session> ivy2 = Session::open(lateDir, std::string{});
+            wired(*ivy2);
+            ivy2->registerAccount();
+            CHECK(keysOf("bz-late-ivy2", late) == 1);
+            CHECK(testutil::waitFor([&]() {
+                ivy->flushPendingEchoes();
+                ivy2->flushPendingEchoes();
+                (void)ivy->sync(false);
+                (void)ivy2->sync();
+                return keysOf("bz-late-ivy", late) == 2 && keysOf("bz-late-ivy2", late) == 2;
+            }));
+            CHECK(ivy2->ownEpochs() == ivy->ownEpochs());
+            CHECK(ivy2->hasContact(jon->fingerprint()));
+
+            fs::remove_all(scratch / "bz-late-ivy3");
+            Session::importAccountBytes(earlySecondary, scratch / "bz-late-ivy3", "pw");
+            const std::unique_ptr<Session> ivy3 = Session::open(scratch / "bz-late-ivy3", std::string{});
+            wired(*ivy3);
+            CHECK(!ivy3->isPrimary());
+            CHECK(keysOf("bz-late-ivy3", late) == 0);
+            ivy3->registerAccount();
+            CHECK(testutil::waitFor([&]() {
+                ivy3->flushPendingEchoes();
+                (void)ivy3->sync();
+                (void)ivy->sync(false);
+                (void)ivy2->sync(false);
+                return keysOf("bz-late-ivy3", late) == 2;
+            }));
+
+            const auto hears = [](Session& session, const std::string& text, const bool ack) {
+                return testutil::waitFor([&]() {
+                    for (const IncomingMessage& item : session.sync(ack)) {
+                        if (item.text == text) {
+                            return true;
+                        }
+                    }
+                    return false;
+                });
+            };
+            jon->sendMessage(ivy->fingerprint(), "to both halves");
+            CHECK(hears(*ivy2, "to both halves", false));
+            CHECK(hears(*ivy3, "to both halves", false));
+            CHECK(hears(*ivy, "to both halves", true));
+            ivy2->sendMessage(jon->fingerprint(), "from the late restore");
+            CHECK(hears(*jon, "from the late restore", true));
+            std::printf("TestDeliveryPass: a primary restored two epochs late and the live one swapped their "
+                        "epoch keys over device keys; contact mail reads on both\n");
+        }
+
+        {
             const auto accountNamed = [&](const std::string& name, const std::string& dest) {
                 const fs::path dir = scratch / name;
                 fs::remove(dir);
