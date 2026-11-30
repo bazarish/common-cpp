@@ -1317,7 +1317,7 @@ LastMessage TranscriptReader::lastMessage(const std::string& peer) const
 {
     Query query(db_);
     query.prepare("SELECT text, type, attName, (SELECT author FROM group_posts g"
-                  " WHERE g.peer = messages.peer AND g.e2eId = messages.e2eId)"
+                  " WHERE g.peer = messages.peer AND g.e2eId = messages.e2eId), attMime"
                   " FROM messages WHERE peer = ?"
                   " AND (text != '' OR type IN (?, ?, ?))"
                   " ORDER BY orderKey DESC, id DESC LIMIT 1");
@@ -1330,9 +1330,9 @@ LastMessage TranscriptReader::lastMessage(const std::string& peer) const
     }
     const std::string text = query.text(0);
     if (!text.empty()) {
-        return {text, query.text(1), {}, query.text(3)};
+        return {text, query.text(1), {}, query.text(3), {}};
     }
-    return {{}, query.text(1), query.text(2), query.text(3)};
+    return {{}, query.text(1), query.text(2), query.text(3), query.text(4)};
 }
 
 std::int64_t TranscriptReader::newestOrderKey(const std::string& peer) const

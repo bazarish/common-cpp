@@ -113,6 +113,7 @@ struct LastMessage {
     std::string type;
     std::string attachment;
     std::string author;
+    std::string mime;
 };
 
 class TranscriptReader {
