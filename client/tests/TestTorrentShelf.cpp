@@ -339,6 +339,8 @@ try {
             "magnet:?xt=urn:btih:" + hash + "&dn=some%20name&tr=" + kTrackerB32 + "&tr=" + kTrackerByName,
             folder);
         CHECK(itemOf(plainShelf, "m1")->name == "some name");
+        const std::int64_t addedAt = itemOf(plainShelf, "m1")->addedAtMs;
+        CHECK(addedAt > 0);
         CHECK(saved.text().find(kTrackerB32) != std::string::npos);
         CHECK(saved.text().find(kTrackerByName) == std::string::npos);
         CHECK(!plainShelf.pass("m1", nowMillis() + kHourMs).has_value());
@@ -356,6 +358,7 @@ try {
         restored.restore(text);
         const std::optional<TorrentItem> back = itemOf(restored, "m1");
         CHECK(back && back->name == "some name" && !back->encrypted && back->peer.empty());
+        CHECK(back->addedAtMs == addedAt);
     }
 
     router.stop();

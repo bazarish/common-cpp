@@ -153,6 +153,7 @@ struct TorrentShelf::Entry {
     bool stopped = false;
     std::string error;
     std::int64_t seedUntilMs = 0;
+    std::int64_t addedAtMs = 0;
     bazarish::i2p::TorrentState state;
     std::shared_ptr<const TorrentCipher> cipher;
     std::shared_ptr<bazarish::i2p::TorrentHost> host;
@@ -218,6 +219,7 @@ void TorrentShelf::restore(const std::string& saved)
         entry->stopped = item.at("stopped").get<bool>();
         entry->error = item.at("error").get<std::string>();
         entry->seedUntilMs = item.at("seedUntil").get<std::int64_t>();
+        entry->addedAtMs = item.at("addedAt").get<std::int64_t>();
         entry->cipher = cipherOf(entry->ticket.key);
         entries_[entry->fileId] = std::move(entry);
     }
@@ -348,6 +350,7 @@ void TorrentShelf::list(std::shared_ptr<Entry> entry)
            })) {
         throw LocalError(LocalFailure::eTorrentListed, "this torrent is already in Downloads");
     }
+    entry->addedAtMs = nowMillis();
     entries_[entry->fileId] = std::move(entry);
 }
 
@@ -410,6 +413,7 @@ std::vector<TorrentItem> TorrentShelf::items()
         item.preparing = entry->work != nullptr && entry->host == nullptr;
         item.size = entry->size > 0 ? entry->size : entry->state.length;
         item.seedUntilMs = entry->listedOnly() ? 0 : entry->seedUntilMs;
+        item.addedAtMs = entry->addedAtMs;
         item.state = entry->state;
         if (entry->stopped) {
             item.state.phase = entry->error.empty() ? bazarish::i2p::TorrentPhase::eStopped
@@ -722,6 +726,7 @@ void TorrentShelf::save()
                 {"stopped", entry->stopped},
                 {"error", entry->error},
                 {"seedUntil", entry->seedUntilMs},
+                {"addedAt", entry->addedAtMs},
             });
         }
     }

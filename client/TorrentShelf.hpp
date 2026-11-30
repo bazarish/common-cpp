@@ -53,6 +53,7 @@ struct TorrentItem {
     std::uint64_t size = 0;
     // 0 while it is seeded for as long as it is listed.
     std::int64_t seedUntilMs = 0;
+    std::int64_t addedAtMs = 0;
     bazarish::i2p::TorrentState state;
 };
 
