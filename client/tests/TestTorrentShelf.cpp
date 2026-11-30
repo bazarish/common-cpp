@@ -245,6 +245,8 @@ try {
         SharedSeen none;
         TorrentShelf restored(router, dir.path() / "a", "a", events.sink(), saved.sink(), none.sink());
         restored.restore(sharerText);
+        const std::optional<SharedFile> again = restored.pass("f1", nowMillis() + kHourMs);
+        CHECK(again && again->ticket.peers.front() == shared.ticket.peers.front());
         restored.dropAllFor("bob");
         CHECK(saved.text() == "[]");
         CHECK(std::filesystem::exists(file));
@@ -348,7 +350,7 @@ try {
         const std::optional<SharedFile> passed = lapsing.pass("f2", nowMillis() + kHourMs);
         CHECK(passed.has_value() && passed->name == "report.bin" && !passed->ticket.key.empty());
         CHECK(passed->ticket.infoHash == seen.find("f2")->ticket.infoHash);
-        CHECK(passed->ticket.peers.size() == 1 && passed->ticket.peers != seen.find("f2")->ticket.peers);
+        CHECK(passed->ticket.peers == seen.find("f2")->ticket.peers);
         const std::optional<TorrentItem> again = itemOf(lapsing, "f2");
         CHECK(again && again->state.phase != i2p::TorrentPhase::eStopped && again->encrypted && again->own);
     }

@@ -443,7 +443,7 @@ public:
 
     std::shared_ptr<Endpoint> createEndpoint(const EndpointConfig& config);
     // Refused unless capabilities().torrents.
-    std::shared_ptr<TorrentHost> openTorrents(const TorrentHostConfig& config);
+    std::shared_ptr<TorrentHost> openTorrents(const TorrentHostConfig& config, const Keys& keys);
     void retagEndpoint(const Endpoint& endpoint, std::string label, std::string accountLabel);
 
 private:

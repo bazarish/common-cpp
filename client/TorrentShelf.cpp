@@ -275,6 +275,8 @@ struct TorrentShelf::Entry {
     std::int64_t dialedAtMs = 0;
     bazarish::i2p::TorrentState state;
     std::shared_ptr<const TorrentCipher> cipher;
+    // Kept with the torrent: a ticket names its b32 until the ticket ends.
+    bazarish::i2p::Keys keys = bazarish::i2p::Keys::generate();
     std::shared_ptr<bazarish::i2p::TorrentHost> host;
     std::shared_ptr<Work> work;
     // Declared last: destroyed first, it stops and joins before the rest goes.
@@ -343,6 +345,7 @@ void TorrentShelf::restore(const std::string& saved)
         entry->seedUntilMs = item.at("seedUntil").get<std::int64_t>();
         entry->addedAtMs = item.at("addedAt").get<std::int64_t>();
         entry->cipher = cipherOf(entry->ticket.key);
+        entry->keys = bazarish::i2p::Keys::fromBlob(fromBase64(item.at("keys").get<std::string>()));
         entries_[entry->fileId] = std::move(entry);
     }
 }
@@ -635,7 +638,7 @@ void TorrentShelf::open(Entry& entry)
         config.trackers.assign(kPublicTrackers.begin(), kPublicTrackers.end());
         config.trackers.insert(config.trackers.end(), entry.trackers.begin(), entry.trackers.end());
     }
-    entry.host = router_.openTorrents(config);
+    entry.host = router_.openTorrents(config, entry.keys);
     entry.state = {};
     entry.state.phase = entry.torrentFile.empty() ? bazarish::i2p::TorrentPhase::eFetchingInfo
                                                   : bazarish::i2p::TorrentPhase::eChecking;
@@ -902,6 +905,7 @@ void TorrentShelf::save()
                 {"error", entry->error},
                 {"seedUntil", entry->seedUntilMs},
                 {"addedAt", entry->addedAtMs},
+                {"keys", toBase64(entry->keys.blob())},
             });
         }
     }

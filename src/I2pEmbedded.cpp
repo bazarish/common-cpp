@@ -1196,7 +1196,7 @@ public:
     void setReseedUrls(const std::vector<std::string>& urls) override;
     ReseedState reseedState() const override;
     std::shared_ptr<backend::EndpointBackend> createEndpoint(const EndpointConfig& config) override;
-    std::shared_ptr<TorrentHost> openTorrents(const TorrentHostConfig& config) override;
+    std::shared_ptr<TorrentHost> openTorrents(const TorrentHostConfig& config, const Keys& keys) override;
     void retagEndpoint(const backend::EndpointBackend& endpoint, std::string label,
         std::string accountLabel) override;
 
@@ -1749,7 +1749,7 @@ i2pd::util::Mapping destinationParams(const EndpointConfig& config)
 
 }  // namespace
 
-std::shared_ptr<TorrentHost> EmbeddedRouter::openTorrents(const TorrentHostConfig& config)
+std::shared_ptr<TorrentHost> EmbeddedRouter::openTorrents(const TorrentHostConfig& config, const Keys& keys)
 {
     EndpointConfig endpoint;
     endpoint.privacy = config.privacy;
@@ -1766,7 +1766,6 @@ std::shared_ptr<TorrentHost> EmbeddedRouter::openTorrents(const TorrentHostConfi
         }
         lane = io;
     }
-    const Keys keys = Keys::generate();
     auto dest = std::make_shared<i2pd::client::ClientDestination>(
         lane->next(), parseKeys(keys.blob()), true, &params);
     dest->Start();

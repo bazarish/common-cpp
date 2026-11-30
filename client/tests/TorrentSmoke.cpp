@@ -208,7 +208,7 @@ int main(int argc, char** argv)
         i2p::TorrentHostConfig config;
         config.label = "torrent smoke seed";
         config.stateDir = argv[3];
-        const auto host = router->openTorrents(config);
+        const auto host = router->openTorrents(config, i2p::Keys::generate());
         i2p::TorrentAdd add;
         add.torrentFile = built.content;
         add.infoHash = built.infoHash;
@@ -231,7 +231,7 @@ int main(int argc, char** argv)
         i2p::TorrentHostConfig config;
         config.label = "torrent smoke fetch";
         config.stateDir = argv[3];
-        const auto host = router->openTorrents(config);
+        const auto host = router->openTorrents(config, i2p::Keys::generate());
         i2p::TorrentAdd add;
         if (std::string(argv[4]) != "-") {
             std::ifstream in(argv[4], std::ios::binary);
