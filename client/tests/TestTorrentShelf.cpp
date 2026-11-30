@@ -166,13 +166,15 @@ try {
     {
         SharedSeen seen;
         TorrentShelf sharer(router, dir.path() / "a", "a", sharerEvents.sink(), sharerSaved.sink(), seen.sink());
-        sharer.share("f1", "bob", file, "report.bin", nowMillis() + kHourMs);
+        const std::int64_t untilMs = nowMillis() + kHourMs;
+        sharer.share("f1", "bob", file, "report.bin", untilMs);
         CHECK(sharerEvents.saw("f1", TransferStage::eEncrypting));
         CHECK(testutil::waitFor([&]() { return seen.find("f1").has_value(); }));
         shared = *seen.find("f1");
         CHECK(shared.size == kFileBytes);
         CHECK(shared.sha256 == toHex(sha256(plain)));
         CHECK(shared.ticket.peers.size() == 1);
+        CHECK(shared.ticket.untilMs == untilMs);
         CHECK(testutil::waitFor([&]() { return sharerEvents.saw("f1", TransferStage::eWaiting); }));
         const TorrentTicket again = torrentTicketFromJson(torrentTicketToJson(shared.ticket));
         CHECK(again.infoHash == shared.ticket.infoHash && again.key == shared.ticket.key

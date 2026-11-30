@@ -363,6 +363,7 @@ void TorrentShelf::share(const std::string& fileId, const std::string& peer,
     entry->files = std::move(files);
     entry->cipher = std::make_shared<const TorrentCipher>(key);
     entry->ticket.key = toHex(key.bytes());
+    entry->ticket.untilMs = untilMs;
     entry->seedUntilMs = untilMs;
     build(entry, encryptedTorrentName(key, name));
 }
