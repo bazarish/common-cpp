@@ -4,6 +4,7 @@
 #include "FailureCause.hpp"
 
 #include <cstdint>
+#include <filesystem>
 #include <functional>
 #include <string>
 
@@ -38,6 +39,7 @@ struct TransferEvent {
     std::string error;
     TransferStage stage = TransferStage::eNone;
     FailureCause cause = {};
+    std::filesystem::path savedTo = {};
 };
 
 using TransferEventFn = std::function<void(const TransferEvent&)>;

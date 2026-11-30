@@ -89,6 +89,17 @@ public:
         return false;
     }
 
+    std::filesystem::path savedTo(const std::string& id)
+    {
+        const std::lock_guard<std::mutex> lock(mutex_);
+        for (const TransferEvent& event : events_) {
+            if (event.e2eId == id && event.state == TransferState::eDone) {
+                return event.savedTo;
+            }
+        }
+        return {};
+    }
+
 private:
     std::mutex mutex_;
     std::vector<TransferEvent> events_;
@@ -279,6 +290,7 @@ try {
         CHECK(std::filesystem::exists(copy) == intact);
         if (intact) {
             CHECK(testutil::waitFor([&]() { return saved.text().find("\"done\":true") != std::string::npos; }));
+            CHECK(events.savedTo("f9") == copy);
         } else {
             CHECK(testutil::waitFor([&]() {
                 const std::optional<TorrentItem> item = itemOf(checking, "f9");

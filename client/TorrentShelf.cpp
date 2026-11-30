@@ -786,7 +786,7 @@ bool TorrentShelf::settle(const std::shared_ptr<Entry>& entry, const std::int64_
         entry->done = true;
         entry->seedUntilMs = nowMs + kAfterFetchSeedMs;
         report(*entry, TransferEvent{entry->fileId, entry->peer, TransferState::eDone, entry->size,
-                           entry->size, {}, TransferStage::eNone});
+                           entry->size, {}, TransferStage::eNone, {}, entry->path});
         return true;
     }
     if (entry->stopped) {
@@ -854,7 +854,7 @@ bool TorrentShelf::settle(const std::shared_ptr<Entry>& entry, const std::int64_
         entry->done = true;
         entry->seedUntilMs = nowMs + kAfterFetchSeedMs;
         report(*entry, TransferEvent{entry->fileId, entry->peer, TransferState::eDone, entry->size,
-                           entry->size, {}, TransferStage::eNone});
+                           entry->size, {}, TransferStage::eNone, {}, entry->path});
         return true;
     }
     entry->work = std::make_shared<Work>();
