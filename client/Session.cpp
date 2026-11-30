@@ -4515,9 +4515,6 @@ void Session::requestFile(const std::string& peerFingerprint, const std::string&
     if (nowMillis() > found->second.ticket.untilMs) {
         throw LocalError(LocalFailure::eFileGone, "the file is no longer shared");
     }
-    if (!found->second.files.empty() && fs::exists(dest)) {
-        throw LocalError(LocalFailure::eFileUnwritable, "a folder is saved where nothing is yet");
-    }
     torrentShelf().fetch(e2eId, peerFingerprint, found->second.ticket, found->second.name,
         found->second.sha256, found->second.size, found->second.files, dest);
 }

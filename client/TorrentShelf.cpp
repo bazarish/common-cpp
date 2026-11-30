@@ -416,6 +416,10 @@ void TorrentShelf::fetch(const std::string& fileId, const std::string& peer,
     const TorrentTicket& ticket, const std::string& name, const std::string& sha256,
     const std::uint64_t size, const std::vector<FolderFile>& files, const std::filesystem::path& dest)
 {
+    const bool replacing = files.empty() && std::filesystem::is_regular_file(dest);
+    if (!replacing && std::filesystem::exists(dest)) {
+        throw LocalError(LocalFailure::eFileUnwritable, "a download is saved where nothing is yet");
+    }
     const std::lock_guard<std::mutex> busy(busy_);
     dropHeld(fileId);
     auto entry = std::make_shared<Entry>();
@@ -430,6 +434,12 @@ void TorrentShelf::fetch(const std::string& fileId, const std::string& peer,
     entry->files = files;
     entry->cipher = cipherOf(ticket.key);
     list(entry);
+    std::error_code failed;
+    // i2pd takes a file already at the destination for the whole download.
+    if (replacing && !std::filesystem::remove(dest, failed)) {
+        dropHeld(fileId);
+        throw LocalError(LocalFailure::eFileUnwritable, "the file being replaced cannot be removed");
+    }
     open(*entry);
     save();
     report(*entry, TransferEvent{fileId, peer, TransferState::eRequested, 0, size, {},

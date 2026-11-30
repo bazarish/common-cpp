@@ -203,7 +203,17 @@ try {
         TorrentShelf fetcher(router, dir.path() / "b", "b", events.sink(), saved.sink(), none.sink());
         const std::filesystem::path dest = dir.path() / "copy.bin";
         const std::filesystem::path part = std::filesystem::path(dest).concat(".part");
+        CHECK(failsWith([&]() {
+            fetcher.fetch("f7", "alice", shared.ticket, "report.bin", shared.sha256, shared.size, {}, dir.path());
+        }, LocalFailure::eFileUnwritable));
+        CHECK(failsWith([&]() {
+            fetcher.fetch("f7", "alice", shared.ticket, "report", shared.sha256, shared.size,
+                {FolderFile{"report.bin", shared.size}}, dir.path());
+        }, LocalFailure::eFileUnwritable));
+        CHECK(fetcher.items().empty());
+        std::ofstream(dest, std::ios::binary) << "replaced by the download";
         fetcher.fetch("f1", "alice", shared.ticket, "report.bin", shared.sha256, shared.size, {}, dest);
+        CHECK(!std::filesystem::exists(dest));
         CHECK(events.saw("f1", TransferStage::eConnecting));
         std::ofstream(part, std::ios::binary) << "partial";
         CHECK(saved.text().find("\"fetch\"") != std::string::npos);
