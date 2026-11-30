@@ -5,6 +5,7 @@
 
 #include <bazarish/Crypto.hpp>
 #include <bazarish/KeyedSeal.hpp>
+#include <bazarish/PathText.hpp>
 
 #include <openssl/evp.h>
 #include <openssl/sha.h>
@@ -14,6 +15,7 @@
 #include <fstream>
 #include <functional>
 #include <memory>
+#include <utility>
 #include <stdexcept>
 #include <vector>
 
@@ -65,17 +67,93 @@ void appendBencodedNumber(std::string& out, const std::uint64_t value)
     out += 'e';
 }
 
-BuiltTorrent build(const std::filesystem::path& file, const std::string& name,
-    const Transform& transform, const bool padded, const std::stop_token& stop,
+class FileChain {
+public:
+    FileChain(const std::filesystem::path& root, const std::vector<FolderFile>& files)
+    {
+        if (files.empty()) {
+            parts_.emplace_back(root, std::filesystem::file_size(root));
+            return;
+        }
+        for (const FolderFile& file : files) {
+            const std::filesystem::path path = folderFilePath(root, file);
+            if (std::filesystem::file_size(path) != file.size) {
+                throw std::runtime_error("a file to share changed while it was read");
+            }
+            parts_.emplace_back(path, file.size);
+        }
+    }
+
+    std::uint64_t length() const
+    {
+        std::uint64_t total = 0;
+        for (const auto& [path, size] : parts_) {
+            total += size;
+        }
+        return total;
+    }
+
+    void read(std::uint8_t* out, std::size_t size)
+    {
+        while (size > 0) {
+            if (!in_.is_open() || left_ == 0) {
+                if (next_ == parts_.size()) {
+                    throw std::runtime_error("a file to share changed while it was read");
+                }
+                in_ = std::ifstream(parts_[next_].first, std::ios::binary);
+                left_ = parts_[next_].second;
+                ++next_;
+                if (!in_) {
+                    throw std::runtime_error("cannot read a file to share");
+                }
+            }
+            const auto take = static_cast<std::size_t>(std::min<std::uint64_t>(size, left_));
+            in_.read(reinterpret_cast<char*>(out), static_cast<std::streamsize>(take));
+            if (static_cast<std::size_t>(in_.gcount()) != take) {
+                throw std::runtime_error("a file to share changed while it was read");
+            }
+            out += take;
+            size -= take;
+            left_ -= take;
+        }
+    }
+
+private:
+    std::vector<std::pair<std::filesystem::path, std::uint64_t>> parts_;
+    std::size_t next_ = 0;
+    std::uint64_t left_ = 0;
+    std::ifstream in_;
+};
+
+std::string bencodedFiles(const std::vector<FolderFile>& files)
+{
+    std::string out = "l";
+    for (const FolderFile& file : files) {
+        out += 'd';
+        appendBencodedText(out, "length");
+        appendBencodedNumber(out, file.size);
+        appendBencodedText(out, "path");
+        out += 'l';
+        for (std::size_t start = 0; start <= file.path.size();) {
+            const std::size_t end = std::min(file.path.find('/', start), file.path.size());
+            appendBencodedText(out, std::string_view(file.path).substr(start, end - start));
+            start = end + 1;
+        }
+        out += "ee";
+    }
+    out += 'e';
+    return out;
+}
+
+BuiltTorrent build(const std::filesystem::path& root, const std::vector<FolderFile>& files,
+    const std::string& name, const Transform& transform, const std::stop_token& stop,
     const BuildProgressFn& progress)
 {
-    const std::uint64_t stored = std::filesystem::file_size(file);
-    const std::uint64_t length = padded ? paddedTorrentLength(stored) : stored;
+    FileChain chain(root, files);
+    const std::uint64_t stored = chain.length();
+    const bool single = files.empty() || transform;
+    const std::uint64_t length = transform ? paddedTorrentLength(stored) : stored;
     const std::size_t pieceBytes = torrentPieceBytes(length);
-    std::ifstream in(file, std::ios::binary);
-    if (!in) {
-        throw std::runtime_error("cannot read the file to share");
-    }
     std::string hashes;
     Sha256 plainDigest;
     std::vector<std::uint8_t> piece(pieceBytes);
@@ -86,10 +164,7 @@ BuiltTorrent build(const std::filesystem::path& file, const std::string& name,
         const auto size = static_cast<std::size_t>(std::min<std::uint64_t>(pieceBytes, length - offset));
         const auto real = static_cast<std::size_t>(
             offset < stored ? std::min<std::uint64_t>(size, stored - offset) : 0);
-        in.read(reinterpret_cast<char*>(piece.data()), static_cast<std::streamsize>(real));
-        if (static_cast<std::size_t>(in.gcount()) != real) {
-            throw std::runtime_error("the file to share changed while it was read");
-        }
+        chain.read(piece.data(), real);
         plainDigest.update(ByteView(piece.data(), real));
         std::fill(piece.begin() + static_cast<std::ptrdiff_t>(real),
             piece.begin() + static_cast<std::ptrdiff_t>(size), std::uint8_t{0});
@@ -105,8 +180,13 @@ BuiltTorrent build(const std::filesystem::path& file, const std::string& name,
     }
     // BEP 3: an info dictionary's keys in sorted order.
     std::string info = "d";
-    appendBencodedText(info, "length");
-    appendBencodedNumber(info, length);
+    if (single) {
+        appendBencodedText(info, "length");
+        appendBencodedNumber(info, length);
+    } else {
+        appendBencodedText(info, "files");
+        info += bencodedFiles(files);
+    }
     appendBencodedText(info, "name");
     appendBencodedText(info, name);
     appendBencodedText(info, "piece length");
@@ -196,20 +276,50 @@ std::size_t torrentPieceBytes(const std::uint64_t fileBytes)
         std::clamp<std::uint64_t>(std::bit_ceil(wanted), kMinPieceBytes, kMaxPieceBytes));
 }
 
-BuiltTorrent buildTorrent(const std::filesystem::path& file, const std::string& name,
-    const std::stop_token& stop, const BuildProgressFn& progress)
+std::vector<FolderFile> listFolder(const std::filesystem::path& folder)
 {
-    return build(file, name, {}, false, stop, progress);
+    std::vector<FolderFile> files;
+    for (const auto& entry : std::filesystem::recursive_directory_iterator(folder)) {
+        if (!std::filesystem::is_regular_file(entry.symlink_status()) || entry.file_size() == 0) {
+            continue;
+        }
+        if (files.size() == kMaxFolderFiles) {
+            throw LocalError(LocalFailure::eFolderTooBig, "a folder holds too many files to share");
+        }
+        std::string path;
+        for (const std::filesystem::path& part : entry.path().lexically_relative(folder)) {
+            path += (path.empty() ? "" : "/") + utf8OfPath(part);
+        }
+        files.push_back(FolderFile{std::move(path), entry.file_size()});
+    }
+    if (files.empty()) {
+        throw LocalError(LocalFailure::eFolderEmpty, "a folder with no files is not shared");
+    }
+    std::sort(files.begin(), files.end(),
+        [](const FolderFile& a, const FolderFile& b) { return a.path < b.path; });
+    return files;
 }
 
-BuiltTorrent buildTorrent(const std::filesystem::path& file, const std::string& name,
-    const TorrentCipher& cipher, const std::stop_token& stop, const BuildProgressFn& progress)
+std::filesystem::path folderFilePath(const std::filesystem::path& folder, const FolderFile& file)
 {
-    return build(file, name,
+    return folder / pathFromUtf8(file.path);
+}
+
+BuiltTorrent buildTorrent(const std::filesystem::path& root, const std::vector<FolderFile>& files,
+    const std::string& name, const std::stop_token& stop, const BuildProgressFn& progress)
+{
+    return build(root, files, name, {}, stop, progress);
+}
+
+BuiltTorrent buildTorrent(const std::filesystem::path& root, const std::vector<FolderFile>& files,
+    const std::string& name, const TorrentCipher& cipher, const std::stop_token& stop,
+    const BuildProgressFn& progress)
+{
+    return build(root, files, name,
         [&cipher](const std::uint64_t offset, std::uint8_t* const data, const std::size_t size) {
             cipher.apply(offset, data, size);
         },
-        true, stop, progress);
+        stop, progress);
 }
 
 std::uint64_t paddedTorrentLength(const std::uint64_t length)

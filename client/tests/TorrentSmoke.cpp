@@ -3,6 +3,7 @@
 #include "TorrentShelf.hpp"
 
 #include <bazarish/Bytes.hpp>
+#include <bazarish/Clock.hpp>
 #include <bazarish/I2p.hpp>
 #include <bazarish/I2pTorrents.hpp>
 #include <bazarish/SecretBytes.hpp>
@@ -11,6 +12,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
+#include <atomic>
 #include <iterator>
 #include <memory>
 #include <optional>
@@ -24,6 +26,7 @@ namespace {
 
 constexpr seconds kRouterWait{600};
 constexpr seconds kReportEvery{10};
+constexpr std::int64_t kShareMs = 60 * 60 * 1000;
 
 const char* phaseName(const i2p::TorrentPhase phase)
 {
@@ -95,6 +98,8 @@ void reportShelf(bazarish::client::TorrentShelf& shelf, const steady_clock::time
 
 }  // namespace
 
+// torrent_smoke share <routerDir> <stateDir> <file|folder> <ticket.json>
+// torrent_smoke take <routerDir> <stateDir> <ticket.json> <dest>
 // torrent_smoke seed-plain <routerDir> <stateDir> <file>
 // torrent_smoke magnet <routerDir> <stateDir> <magnet> <folder>
 // torrent_smoke seed <routerDir> <stateDir> <file>
@@ -103,6 +108,59 @@ int main(int argc, char** argv)
 {
     const std::string mode = argc > 1 ? argv[1] : "";
     const auto start = steady_clock::now();
+    if (mode == "share" && argc == 6) {
+        const auto router = startRouter(argv[2]);
+        const std::string out = argv[5];
+        client::TorrentShelf shelf(*router, argv[3], "torrent smoke", [](const client::TransferEvent&) {},
+            [](const std::string&) {},
+            [out](const std::string&, const std::optional<client::SharedFile>& shared) {
+                if (!shared) {
+                    std::printf("[torrent] not shared\n");
+                    std::exit(EXIT_FAILURE);
+                }
+                const nlohmann::json ticket{{"ticket", client::torrentTicketToJson(shared->ticket)},
+                    {"name", shared->name}, {"sha256", shared->sha256}, {"size", shared->size},
+                    {"files", client::folderFilesToJson(shared->files)}};
+                std::ofstream(out) << ticket.dump();
+                std::printf("[torrent] shared files=%zu size=%llu\n", shared->files.size(),
+                    static_cast<unsigned long long>(shared->size));
+            });
+        const std::filesystem::path path = argv[4];
+        shelf.share("s", "peer", path, path.filename().string(), nowMillis() + kShareMs);
+        for (;;) {
+            reportShelf(shelf, start);
+            std::this_thread::sleep_for(kReportEvery);
+        }
+    }
+    if (mode == "take" && argc == 6) {
+        const auto router = startRouter(argv[2]);
+        std::ifstream in(argv[4]);
+        const nlohmann::json ticket = nlohmann::json::parse(in);
+        std::atomic<int> ended{0};
+        client::TorrentShelf shelf(*router, argv[3], "torrent smoke",
+            [&ended](const client::TransferEvent& event) {
+                if (event.state == client::TransferState::eDone) {
+                    ended = 1;
+                } else if (event.state == client::TransferState::eFailed) {
+                    std::printf("[torrent] failed: %s\n", event.error.c_str());
+                    ended = 2;
+                }
+            },
+            [](const std::string&) {}, [](const std::string&, const std::optional<client::SharedFile>&) {});
+        shelf.fetch("f", "peer", client::torrentTicketFromJson(ticket.at("ticket")),
+            ticket.at("name").get<std::string>(), ticket.at("sha256").get<std::string>(),
+            ticket.at("size").get<std::uint64_t>(),
+            ticket.at("files").empty() ? std::vector<client::FolderFile>()
+                                       : client::folderFilesFromJson(ticket.at("files")),
+            argv[5]);
+        while (ended == 0) {
+            reportShelf(shelf, start);
+            std::this_thread::sleep_for(kReportEvery);
+        }
+        std::printf("[torrent] %s t=%llds\n", ended == 1 ? "done" : "failed",
+            static_cast<long long>(duration_cast<seconds>(steady_clock::now() - start).count()));
+        return ended == 1 ? EXIT_SUCCESS : EXIT_FAILURE;
+    }
     if (mode == "seed-plain" && argc == 5) {
         const auto router = startRouter(argv[2]);
         client::TorrentShelf shelf(*router, argv[3], "torrent smoke", [](const client::TransferEvent&) {},
@@ -143,7 +201,7 @@ int main(int argc, char** argv)
         const SecretBytes key(randomBytes(client::kTorrentKeyBytes));
         const client::TorrentCipher cipher(key);
         const client::BuiltTorrent built = client::buildTorrent(
-            file, client::encryptedTorrentName(key, file.filename().string()), cipher);
+            file, {}, client::encryptedTorrentName(key, file.filename().string()), cipher);
         std::ofstream(file.string() + ".torrent", std::ios::binary)
             .write(reinterpret_cast<const char*>(built.content.data()),
                 static_cast<std::streamsize>(built.content.size()));
@@ -154,8 +212,8 @@ int main(int argc, char** argv)
         i2p::TorrentAdd add;
         add.torrentFile = built.content;
         add.infoHash = built.infoHash;
-        add.dataPath = file;
-        add.dataLength = std::filesystem::file_size(file);
+        add.dataPath = file.parent_path();
+        add.layout = {{file.filename(), std::filesystem::file_size(file)}};
         add.cipher = [&cipher](const std::uint64_t offset, std::uint8_t* const data,
                          const std::size_t size) { cipher.apply(offset, data, size); };
         host->add(add);
@@ -180,8 +238,9 @@ int main(int argc, char** argv)
             add.torrentFile = Bytes(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
         }
         add.infoHash = i2p::torrentHashFromText(argv[5]);
-        add.dataPath = argv[8];
-        add.dataLength = std::stoull(argv[9]);
+        const std::filesystem::path dest = argv[8];
+        add.dataPath = dest.parent_path();
+        add.layout = {{dest.filename(), std::stoull(argv[9])}};
         add.cipher = [&cipher](const std::uint64_t offset, std::uint8_t* const data,
                          const std::size_t size) { cipher.apply(offset, data, size); };
         add.peers = {argv[7]};

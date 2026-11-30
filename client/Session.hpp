@@ -773,7 +773,7 @@ public:
 
     std::string deliveryIdFor(const std::string& e2eId, const std::string& mailbox) const;
 
-    // Fetches a file announced as a torrent into dest, a path on this device.
+    // Fetches a file or folder announced as a torrent into dest, a path on this device.
     void requestFile(const std::string& peerFingerprint, const std::string& e2eId,
         const std::string& announcedSha256, const std::filesystem::path& dest);
 
@@ -782,7 +782,7 @@ public:
     std::vector<TorrentItem> downloads();
     void addDownloadMagnet(const std::string& magnet, const std::filesystem::path& folder);
     void addDownloadTorrent(const Bytes& torrentFile, const std::filesystem::path& folder);
-    void seedDownload(const std::filesystem::path& file);
+    void seedDownload(const std::filesystem::path& path);
     void shareDownload(const std::string& peerFingerprint, const std::string& id,
         const std::string& e2eId, const DeliveryWatch& watch);
 
@@ -1234,6 +1234,7 @@ private:
         std::string name;
         std::string sha256;
         std::uint64_t size = 0;
+        std::vector<FolderFile> files;
     };
     std::map<std::string, OfferedFile> offeredFiles_;
     // Shared with the torrents' thread, which touches nothing of the Session but this.

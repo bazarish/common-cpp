@@ -27,6 +27,9 @@ enum class LocalFailure {
     eFileUnwritable,
     eNoTorrents,
     eTorrentListed,
+    eFolderEmpty,
+    eFolderTooBig,
+    eFolderNames,
     eInternal,
 };
 

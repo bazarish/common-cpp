@@ -11,6 +11,7 @@
 #include <memory>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace bazarish::i2p {
@@ -18,7 +19,7 @@ namespace bazarish::i2p {
 inline constexpr std::size_t kInfoHashBytes = 20;
 using TorrentHash = std::array<std::uint8_t, kInfoHashBytes>;
 
-// Transforms bytes at a file offset in place, the same call both ways.
+// Transforms bytes at a torrent offset in place, the same call both ways.
 using TorrentCipherFn = std::function<void(std::uint64_t offset, std::uint8_t* data, std::size_t size)>;
 
 struct TorrentHostConfig {
@@ -41,13 +42,19 @@ struct TorrentAdd {
     std::filesystem::path dataPath;
     // With no dataPath: the data goes into this folder under the torrent's name.
     std::filesystem::path dataDir;
-    // Bytes kept at dataPath when the torrent is padded past them; 0 keeps the whole torrent.
-    std::uint64_t dataLength = 0;
+    // Set for a single-file torrent kept as these files under dataPath, one after another; the rest is padding.
+    std::vector<std::pair<std::filesystem::path, std::uint64_t>> layout;
     TorrentCipherFn cipher;
     std::vector<std::string> peers;
 };
 
 enum class TorrentPhase { eFetchingInfo, eChecking, eDownloading, eSeeding, eStopped, eFailed };
+
+struct TorrentDataFile {
+    std::filesystem::path path;
+    // Kept on disk, without the padding past a laid-out torrent's last file.
+    std::uint64_t length = 0;
+};
 
 struct TorrentState {
     TorrentHash infoHash{};
@@ -59,7 +66,10 @@ struct TorrentState {
     std::uint64_t downloadRate = 0;
     std::uint64_t uploadRate = 0;
     int connections = 0;
-    std::vector<std::filesystem::path> files;
+    // The data's own file, or the folder its files are in.
+    std::filesystem::path root;
+    bool folder = false;
+    std::vector<TorrentDataFile> files;
     TorrentPhase phase = TorrentPhase::eStopped;
     std::string error;
 };

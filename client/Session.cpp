@@ -3933,7 +3933,7 @@ void Session::sendFile(const std::string& peerFingerprint, const std::string& lo
     const bool forwarded, const std::string& after, const MediaExtras& extras)
 {
     const std::string name = files_->name(location);
-    if (name.size() <= kMaxMediaNameBytes) {
+    if (name.size() <= kMaxMediaNameBytes && !fs::is_directory(pathFromUtf8(location))) {
         const std::unique_ptr<FileInput> input = files_->open(location);
         Bytes whole;
         std::array<unsigned char, kHashChunkBytes> buffer{};
@@ -3947,7 +3947,7 @@ void Session::sendFile(const std::string& peerFingerprint, const std::string& lo
         }
     }
     if (isGroupHost(peerFingerprint)) {
-        throw std::invalid_argument("a group takes a file of at most "
+        throw std::invalid_argument("a group takes no folder and a file of at most "
             + std::to_string(kMaxMediaBytes) + " bytes: its bytes travel inside the message");
     }
     if (isSavedChat(peerFingerprint)) {
@@ -4071,14 +4071,15 @@ void Session::announceTransfer(const std::string& type, const std::string& peerF
     const MediaExtras& extras)
 {
     const fs::path file = pathFromUtf8(location);
-    if (!fs::is_regular_file(file)) {
+    if (!fs::is_regular_file(file) && !fs::is_directory(file)) {
         throw LocalError(LocalFailure::eFileUnreadable, "a file over the message limit is shared from a path on this device");
     }
     const std::string id = e2eId.empty() ? newMessageId() : e2eId;
     const std::string name = files_->name(location);
     TorrentShelf& shelf = torrentShelf();
-    pendingShares_[id] = PendingShare{peerFingerprint, type, name, guessMime(file), watch, replyTo,
-        forwarded, after, extras};
+    pendingShares_[id] = PendingShare{peerFingerprint, type, name,
+        fs::is_directory(file) ? std::string(kFolderMime) : guessMime(file), watch, replyTo, forwarded, after,
+        extras};
     shelf.share(id, peerFingerprint, file, name, nowMillis() + kSharedFileTtlMs);
 }
 
@@ -4099,16 +4100,17 @@ void Session::sendSharedFiles()
         if (!file.has_value()) {
             continue;
         }
-        nlohmann::json inner = envelope(pending.type, id, {
-            {"file",
-                {
-                    {"name", pending.name},
-                    {"size", file->size},
-                    {"sha256", file->sha256},
-                    {"mime", pending.mime},
-                    {"torrent", torrentTicketToJson(file->ticket)},
-                }},
-        });
+        nlohmann::json body{
+            {"name", pending.name},
+            {"size", file->size},
+            {"sha256", file->sha256},
+            {"mime", pending.mime},
+            {"torrent", torrentTicketToJson(file->ticket)},
+        };
+        if (!file->files.empty()) {
+            body["files"] = folderFilesToJson(file->files);
+        }
+        nlohmann::json inner = envelope(pending.type, id, {{"file", std::move(body)}});
         addMediaExtras(inner, 0, pending.extras);
         addReferences(inner, pending.replyTo, pending.forwarded, pending.after);
         sendContent(pending.peer, std::move(inner), pending.watch, /*establishOnFirstReply=*/true, userAct());
@@ -4162,7 +4164,8 @@ void Session::loadOfferedFiles()
     for (const auto& [id, entry] : stored.items()) {
         OfferedFile offered{entry.at("peer").get<std::string>(), torrentTicketFromJson(entry.at("ticket")),
             entry.at("name").get<std::string>(), entry.at("sha256").get<std::string>(),
-            entry.at("size").get<std::uint64_t>()};
+            entry.at("size").get<std::uint64_t>(),
+            entry.at("files").empty() ? std::vector<FolderFile>() : folderFilesFromJson(entry.at("files"))};
         if (offered.ticket.untilMs >= nowMs) {
             offeredFiles_[id] = std::move(offered);
         }
@@ -4179,6 +4182,7 @@ void Session::persistOfferedFiles() const
             {"name", offered.name},
             {"sha256", offered.sha256},
             {"size", offered.size},
+            {"files", folderFilesToJson(offered.files)},
         };
     }
     db_->putText(kOfferedFilesRow, stored.dump());
@@ -4511,8 +4515,11 @@ void Session::requestFile(const std::string& peerFingerprint, const std::string&
     if (nowMillis() > found->second.ticket.untilMs) {
         throw LocalError(LocalFailure::eFileGone, "the file is no longer shared");
     }
+    if (!found->second.files.empty() && fs::exists(dest)) {
+        throw LocalError(LocalFailure::eFileUnwritable, "a folder is saved where nothing is yet");
+    }
     torrentShelf().fetch(e2eId, peerFingerprint, found->second.ticket, found->second.name,
-        found->second.sha256, found->second.size, dest);
+        found->second.sha256, found->second.size, found->second.files, dest);
 }
 
 std::vector<TorrentItem> Session::downloads()
@@ -4530,12 +4537,12 @@ void Session::addDownloadTorrent(const Bytes& torrentFile, const std::filesystem
     torrentShelf().addTorrentFile(newMessageId(), torrentFile, folder);
 }
 
-void Session::seedDownload(const std::filesystem::path& file)
+void Session::seedDownload(const std::filesystem::path& path)
 {
-    if (!fs::is_regular_file(file)) {
-        throw LocalError(LocalFailure::eFileUnreadable, "only a file on this device is seeded");
+    if (!fs::is_regular_file(path) && !fs::is_directory(path)) {
+        throw LocalError(LocalFailure::eFileUnreadable, "only a file or folder on this device is seeded");
     }
-    torrentShelf().seed(newMessageId(), file);
+    torrentShelf().seed(newMessageId(), path);
 }
 
 void Session::shareDownload(const std::string& peerFingerprint, const std::string& id,
@@ -4551,11 +4558,14 @@ void Session::shareDownload(const std::string& peerFingerprint, const std::strin
     nlohmann::json file{
         {"name", shared->name},
         {"size", shared->size},
-        {"mime", guessMime(pathFromUtf8(shared->name))},
+        {"mime", shared->files.empty() ? guessMime(pathFromUtf8(shared->name)) : std::string(kFolderMime)},
         {"torrent", torrentTicketToJson(shared->ticket)},
     };
     if (!shared->sha256.empty()) {
         file["sha256"] = shared->sha256;
+    }
+    if (!shared->files.empty()) {
+        file["files"] = folderFilesToJson(shared->files);
     }
     nlohmann::json inner = envelope(kTypeFile, e2eId.empty() ? newMessageId() : e2eId, {{"file", file}});
     sendContent(peerFingerprint, std::move(inner), watch, /*establishOnFirstReply=*/true, userAct());
@@ -5049,9 +5059,19 @@ std::vector<IncomingMessage> Session::takeIn(
                             }
                             putFile(message.e2eId, carried);
                         } else {
+                            std::vector<FolderFile> files;
+                            if (file.contains("files")) {
+                                files = folderFilesFromJson(file.at("files"));
+                                if (folderSize(files) != message.attachmentSize) {
+                                    throw std::runtime_error("a folder's files do not add up to its size");
+                                }
+                            }
+                            if (!files.empty() || message.attachmentMime == kFolderMime) {
+                                message.attachmentMime = files.empty() ? std::string() : std::string(kFolderMime);
+                            }
                             offeredFiles_[message.e2eId] = OfferedFile{message.fromFingerprint,
                                 torrentTicketFromJson(file.at("torrent")), message.attachmentName,
-                                message.attachmentRef, message.attachmentSize};
+                                message.attachmentRef, message.attachmentSize, std::move(files)};
                             persistOfferedFiles();
                         }
                     } else if (type == "bot.command") {

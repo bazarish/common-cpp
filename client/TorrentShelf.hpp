@@ -1,6 +1,7 @@
 // Bazarish project (c) 2026
 #pragma once
 
+#include "TorrentBuild.hpp"
 #include "TransferEvents.hpp"
 
 #include <bazarish/Bytes.hpp>
@@ -34,12 +35,22 @@ struct TorrentTicket {
 nlohmann::json torrentTicketToJson(const TorrentTicket& ticket);
 TorrentTicket torrentTicketFromJson(const nlohmann::json& json);
 
+// freedesktop.org shared-mime-info: a folder.
+inline constexpr char kFolderMime[] = "inode/directory";
+
+std::uint64_t folderSize(const std::vector<FolderFile>& files);
+nlohmann::json folderFilesToJson(const std::vector<FolderFile>& files);
+// Each path made safe to save under a folder; throws when two of them land on one file.
+std::vector<FolderFile> folderFilesFromJson(const nlohmann::json& json);
+
 struct SharedFile {
     TorrentTicket ticket;
     std::string name;
     // Empty for a plain torrent taken from elsewhere: its pieces are all that is checked.
     std::string sha256;
     std::uint64_t size = 0;
+    // A folder's files; empty for a single file.
+    std::vector<FolderFile> files;
 };
 
 struct TorrentItem {
@@ -47,6 +58,9 @@ struct TorrentItem {
     // The chat the torrent came with, empty for one added in Downloads.
     std::string peer;
     std::string name;
+    // The file, or the folder its files are saved in; empty while it is not known.
+    std::filesystem::path path;
+    bool folder = false;
     bool encrypted = false;
     bool own = false;
     bool preparing = false;
@@ -72,14 +86,15 @@ public:
 
     void restore(const std::string& saved);
 
-    // An encrypted torrent of the file, for the chat with peer.
+    // An encrypted torrent of the file or folder, for the chat with peer.
     void share(const std::string& fileId, const std::string& peer,
-        const std::filesystem::path& file, const std::string& name, std::int64_t untilMs);
-    // A plain torrent of the file, seeded while listed.
-    void seed(const std::string& id, const std::filesystem::path& file);
+        const std::filesystem::path& path, const std::string& name, std::int64_t untilMs);
+    // A plain torrent of the file or folder, seeded while listed.
+    void seed(const std::string& id, const std::filesystem::path& path);
+    // dest is the file, or with files the folder they are saved in.
     void fetch(const std::string& fileId, const std::string& peer, const TorrentTicket& ticket,
         const std::string& name, const std::string& sha256, std::uint64_t size,
-        const std::filesystem::path& dest);
+        const std::vector<FolderFile>& files, const std::filesystem::path& dest);
     // A plain torrent by a magnet link or a .torrent file, saved into the folder under its own name.
     void addMagnet(const std::string& id, const std::string& magnet, const std::filesystem::path& folder);
     void addTorrentFile(const std::string& id, const Bytes& torrentFile, const std::filesystem::path& folder);
@@ -102,6 +117,8 @@ private:
     void list(std::shared_ptr<Entry> entry);
     std::optional<std::string> dropHeld(const std::string& fileId);
     void open(Entry& entry);
+    // A fetch's parts, its files too when whole, and the folders left empty.
+    static void removeFetched(const Entry& entry, bool whole);
     void halt(Entry& entry, const std::string& error);
     void poll(std::int64_t nowMs);
     // True when the saved state changed.

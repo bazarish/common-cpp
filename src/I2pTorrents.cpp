@@ -170,8 +170,12 @@ public:
         }
         torrent->SetDataPath(wanted.dataPath);
         torrent->SetDataDir(wanted.dataDir);
-        if (wanted.dataLength > 0) {
-            torrent->SetDataLength(wanted.dataLength);
+        if (!wanted.layout.empty()) {
+            std::vector<std::pair<std::filesystem::path, std::size_t>> layout;
+            for (const auto& [path, length] : wanted.layout) {
+                layout.emplace_back(path, static_cast<std::size_t>(length));
+            }
+            torrent->SetLayout(layout);
         }
         const auto [added, id] = tunnel_->AddTorrent(torrent);
         if (added == nullptr || id == 0) {
@@ -217,9 +221,14 @@ public:
                 if (torrent->IsValid()) {
                     for (const std::shared_ptr<i2pd::torrents::TorrentFile>& file : torrent->GetFiles()) {
                         if (!file->IsPadding()) {
-                            state.files.push_back(file->GetFullFilePath());
+                            state.files.push_back(TorrentDataFile{file->GetFullFilePath(), file->GetDataLength()});
                         }
                     }
+                    state.folder = !torrent->IsSingleFile();
+                    state.root = !state.folder && !state.files.empty() ? state.files.front().path
+                        : !torrent->GetDataPath().empty()              ? torrent->GetDataPath()
+                        : !torrent->GetDataDir().empty() ? torrent->GetDataDir() / std::filesystem::path(state.name)
+                                                         : torrent->GetFullPath();
                 }
                 state.error = std::string(torrent->GetErrorStr());
                 states.push_back(std::move(state));

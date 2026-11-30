@@ -86,11 +86,12 @@ file here.
   happened, so a wait for readiness could only ask again and again. Drop this patch
   if/when such hooks are merged upstream.
 - `0008-libi2pd_client-torrent-cipher-and-data-path.patch` - adds
-  `TorrentFile::Cipher`, a transform applied at the file offset on every write and
+  `TorrentFile::Cipher`, a transform applied at the torrent offset on every write and
   read, so a torrent keeps plaintext on disk while peers get ciphertext;
   `Torrent::SetDataPath`, data kept apart from the tunnel's directory, so a file is
-  seeded from where it is; `Torrent::SetDataLength`, a single file shorter on disk than
-  the torrent, which reads as zeros past its end, so a torrent can be padded;
+  seeded from where it is; `Torrent::SetLayout`, a single-file torrent kept on disk as
+  several files one after another, the last one shorter than the rest of the torrent and
+  read as zeros past its end, so a folder travels as one padded stream;
   `Torrent::SetDataDir`, a folder the data goes into under the torrent's name once it
   is known, so a magnet is saved where the user chose; and
   `TorrentsTunnel::AddTorrent(std::shared_ptr<Torrent>)`, so all of them are set before

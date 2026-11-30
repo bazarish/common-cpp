@@ -28,6 +28,10 @@ using namespace bazarish::client;
 namespace {
 
 constexpr std::size_t kFileBytes = 600 * 1024;
+constexpr std::size_t kNestedBytes = 40 * 1024 + 9;
+// Their list outgrows a message long before the file count limit.
+constexpr std::size_t kCrowdedFiles = 2200;
+constexpr std::size_t kLongNameBytes = 230;
 constexpr std::int64_t kHourMs = 60 * 60 * 1000;
 // Longer than one poll of the shelf.
 constexpr std::chrono::seconds kPollWindow{3};
@@ -42,6 +46,16 @@ std::optional<TorrentItem> itemOf(TorrentShelf& shelf, const std::string& id)
         }
     }
     return std::nullopt;
+}
+
+bool failsWith(const std::function<void()>& run, const LocalFailure failure)
+{
+    try {
+        run();
+    } catch (const LocalError& error) {
+        return error.failure == failure;
+    }
+    return false;
 }
 
 bool refusedAsListed(const std::function<void()>& add)
@@ -189,12 +203,12 @@ try {
         TorrentShelf fetcher(router, dir.path() / "b", "b", events.sink(), saved.sink(), none.sink());
         const std::filesystem::path dest = dir.path() / "copy.bin";
         const std::filesystem::path part = std::filesystem::path(dest).concat(".part");
-        fetcher.fetch("f1", "alice", shared.ticket, "report.bin", shared.sha256, shared.size, dest);
+        fetcher.fetch("f1", "alice", shared.ticket, "report.bin", shared.sha256, shared.size, {}, dest);
         CHECK(events.saw("f1", TransferStage::eConnecting));
         std::ofstream(part, std::ios::binary) << "partial";
         CHECK(saved.text().find("\"fetch\"") != std::string::npos);
         CHECK(refusedAsListed([&]() {
-            fetcher.fetch("f8", "alice", shared.ticket, "report.bin", shared.sha256, shared.size, dest);
+            fetcher.fetch("f8", "alice", shared.ticket, "report.bin", shared.sha256, shared.size, {}, dest);
         }));
         CHECK(fetcher.drop("f1") == std::optional<std::string>("alice"));
         CHECK(!std::filesystem::exists(part));
@@ -264,6 +278,25 @@ try {
     }
 
     {
+        const std::filesystem::path kept = dir.path() / "kept.bin";
+        std::filesystem::copy_file(file, kept);
+        nlohmann::json waiting = nlohmann::json::parse(sharerText);
+        waiting[0]["kind"] = "fetch";
+        waiting[0]["fileId"] = "w1";
+        waiting[0]["path"] = kept.string();
+        waiting[0]["torrent"] = "";
+        waiting[0]["done"] = false;
+        waiting[0]["ticket"]["infohash"] = std::string(40, 'b');
+        Recorder events;
+        Saved saved;
+        SharedSeen none;
+        TorrentShelf dropping(router, dir.path() / "w", "w", events.sink(), saved.sink(), none.sink());
+        dropping.restore(waiting.dump());
+        CHECK(dropping.drop("w1"));
+        CHECK(std::filesystem::exists(kept));
+    }
+
+    {
         Recorder events;
         Saved saved;
         SharedSeen seen;
@@ -314,7 +347,7 @@ try {
         CHECK(!item.encrypted && item.own && item.peer.empty() && item.seedUntilMs == 0);
         CHECK(!seen.told("s1") && !events.saw("s1", TransferStage::eEncrypting));
 
-        const BuiltTorrent built = buildTorrent(file, "report.bin");
+        const BuiltTorrent built = buildTorrent(file, {}, "report.bin");
         CHECK(bazarish::i2p::torrentHashText(built.infoHash) == passed.ticket.infoHash);
         CHECK(refusedAsListed([&]() { plainShelf.addTorrentFile("t1", built.content, dir.path()); }));
         CHECK(plainShelf.drop("s1") == std::optional<std::string>(""));
@@ -329,7 +362,7 @@ try {
             const std::optional<TorrentItem> listed = itemOf(plainShelf, "t1");
             return listed && !listed->state.files.empty();
         }));
-        CHECK(itemOf(plainShelf, "t1")->state.files.front() == folder / "report.bin");
+        CHECK(itemOf(plainShelf, "t1")->state.files.front().path == folder / "report.bin");
         CHECK_THROWS(plainShelf.addTorrentFile("t2", Bytes{'d', 'e'}, folder));
         CHECK(plainShelf.drop("t1"));
         CHECK(!std::filesystem::exists(folder / "report.bin.part"));
@@ -359,6 +392,129 @@ try {
         const std::optional<TorrentItem> back = itemOf(restored, "m1");
         CHECK(back && back->name == "some name" && !back->encrypted && back->peer.empty());
         CHECK(back->addedAtMs == addedAt);
+    }
+
+    const std::filesystem::path album = dir.path() / "album";
+    std::filesystem::create_directories(album / "inner");
+    const Bytes nested = randomBytes(kNestedBytes);
+    std::ofstream(album / "inner" / "one.bin", std::ios::binary)
+        .write(reinterpret_cast<const char*>(nested.data()), static_cast<std::streamsize>(nested.size()));
+    std::filesystem::copy_file(file, album / "two.bin");
+    const std::vector<FolderFile> albumFiles{{"inner/one.bin", kNestedBytes}, {"two.bin", kFileBytes}};
+    Bytes albumBytes = nested;
+    albumBytes.insert(albumBytes.end(), plain.begin(), plain.end());
+
+    {
+        Recorder events;
+        Saved saved;
+        SharedSeen seen;
+        TorrentShelf sharer(router, dir.path() / "g", "g", events.sink(), saved.sink(), seen.sink());
+        sharer.share("g1", "bob", album, "album", nowMillis() + kHourMs);
+        CHECK(testutil::waitFor([&]() { return seen.find("g1").has_value(); }));
+        const SharedFile folderShared = *seen.find("g1");
+        CHECK(folderShared.files == albumFiles);
+        CHECK(folderShared.size == albumBytes.size() && folderShared.sha256 == toHex(sha256(albumBytes)));
+        CHECK(!folderShared.ticket.key.empty());
+        const TorrentItem item = *itemOf(sharer, "g1");
+        CHECK(item.folder && item.path == album && item.encrypted);
+        CHECK(testutil::waitFor([&]() { return saved.text().find("inner/one.bin") != std::string::npos; }));
+        const std::string sharedText = saved.text();
+        CHECK(sharer.drop("g1"));
+        CHECK(std::filesystem::exists(album / "two.bin"));
+
+        for (const bool intact : {true, false}) {
+            const std::filesystem::path copy = dir.path() / (intact ? "album-whole" : "album-spoilt");
+            std::filesystem::copy(album, copy, std::filesystem::copy_options::recursive);
+            if (!intact) {
+                std::fstream spoil(copy / "two.bin", std::ios::binary | std::ios::in | std::ios::out);
+                spoil.put('\0').put('\1');
+            }
+            nlohmann::json fetched = nlohmann::json::parse(sharedText);
+            fetched[0]["kind"] = "fetch";
+            fetched[0]["fileId"] = "g9";
+            fetched[0]["path"] = copy.string();
+            fetched[0]["done"] = false;
+            Recorder fetchEvents;
+            Saved fetchSaved;
+            SharedSeen none;
+            TorrentShelf checking(router, dir.path() / "h", "h", fetchEvents.sink(), fetchSaved.sink(), none.sink());
+            checking.restore(fetched.dump());
+            CHECK(testutil::waitFor([&]() { return fetchEvents.saw("g9", TransferStage::eNone); }));
+            CHECK(std::filesystem::exists(copy) == intact);
+            if (intact) {
+                CHECK(testutil::waitFor([&]() { return fetchSaved.text().find("\"done\":true") != std::string::npos; }));
+                const TorrentItem fetchedItem = *itemOf(checking, "g9");
+                CHECK(fetchedItem.folder && fetchedItem.path == copy);
+                CHECK(fetchedItem.state.files.size() == albumFiles.size());
+                CHECK(fetchedItem.state.files.back().length == kFileBytes);
+            }
+        }
+    }
+
+    {
+        Recorder events;
+        Saved saved;
+        SharedSeen seen;
+        TorrentShelf plainShelf(router, dir.path() / "k", "k", events.sink(), saved.sink(), seen.sink());
+        plainShelf.seed("s2", album);
+        CHECK(testutil::waitFor([&]() { return plainShelf.pass("s2", nowMillis() + kHourMs).has_value(); }));
+        const SharedFile passed = *plainShelf.pass("s2", nowMillis() + kHourMs);
+        CHECK(passed.ticket.key.empty() && passed.name == "album" && passed.files == albumFiles);
+        CHECK(passed.sha256 == toHex(sha256(albumBytes)));
+        const BuiltTorrent built = buildTorrent(album, albumFiles, "album");
+        CHECK(bazarish::i2p::torrentHashText(built.infoHash) == passed.ticket.infoHash);
+        CHECK(plainShelf.drop("s2"));
+
+        const std::filesystem::path folder = dir.path() / "plain-downloads";
+        std::filesystem::create_directories(folder);
+        std::filesystem::copy(album, folder / "album", std::filesystem::copy_options::recursive);
+        plainShelf.addTorrentFile("t3", built.content, folder);
+        CHECK(testutil::waitFor([&]() {
+            const std::optional<SharedFile> again = plainShelf.pass("t3", nowMillis() + kHourMs);
+            return again && again->files == albumFiles;
+        }));
+        const TorrentItem item = *itemOf(plainShelf, "t3");
+        CHECK(item.folder && item.path == folder / "album" && !item.encrypted);
+
+        const std::filesystem::path weird = dir.path() / "weird";
+        std::filesystem::create_directories(weird);
+        std::filesystem::copy_file(file, weird / "a:b.bin");
+        CHECK(failsWith([&]() { plainShelf.seed("s3", weird); }, LocalFailure::eFolderNames));
+
+        const std::filesystem::path crowded = dir.path() / "crowded";
+        std::filesystem::create_directories(crowded);
+        for (std::size_t i = 0; i < kCrowdedFiles; ++i) {
+            std::ofstream(crowded / (std::to_string(i) + std::string(kLongNameBytes, 'n'))) << 'x';
+        }
+        CHECK(failsWith([&]() { plainShelf.seed("s4", crowded); }, LocalFailure::eFolderTooBig));
+        CHECK(failsWith([&]() { plainShelf.share("s4", "bob", crowded, "crowded", nowMillis() + kHourMs); },
+            LocalFailure::eFolderTooBig));
+        CHECK(!itemOf(plainShelf, "s4").has_value());
+    }
+
+    {
+        const auto listed = [](const std::vector<std::pair<std::string, std::uint64_t>>& items) {
+            nlohmann::json json = nlohmann::json::array();
+            for (const auto& [path, size] : items) {
+                json.push_back({{"path", path}, {"size", size}});
+            }
+            return json;
+        };
+        CHECK(folderFilesFromJson(folderFilesToJson(albumFiles)) == albumFiles);
+        const std::vector<FolderFile> escaped = folderFilesFromJson(listed({{"../../etc/passwd", 1}, {"a\\..\\b", 2}}));
+        for (const FolderFile& one : escaped) {
+            for (std::size_t start = 0; start <= one.path.size();) {
+                const std::size_t end = std::min(one.path.find('/', start), one.path.size());
+                const std::string part = one.path.substr(start, end - start);
+                CHECK(!part.empty() && part != "." && part != "..");
+                start = end + 1;
+            }
+        }
+        CHECK_THROWS(folderFilesFromJson(nlohmann::json::array()));
+        CHECK_THROWS(folderFilesFromJson(listed({{"a.bin", 0}})));
+        CHECK_THROWS(folderFilesFromJson(listed({{"a.bin", 1}, {"A.BIN", 1}})));
+        CHECK_THROWS(folderFilesFromJson(listed({{"a", 1}, {"a/b.bin", 1}})));
+        CHECK_THROWS(folderFilesFromJson(listed({{"a/b.bin", 1}, {"a", 1}})));
     }
 
     router.stop();
