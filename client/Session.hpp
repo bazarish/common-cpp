@@ -779,6 +779,13 @@ public:
 
     void cancelTransfer(const std::string& e2eId);
 
+    std::vector<TorrentItem> downloads();
+    void addDownloadMagnet(const std::string& magnet, const std::filesystem::path& folder);
+    void addDownloadTorrent(const Bytes& torrentFile, const std::filesystem::path& folder);
+    void seedDownload(const std::filesystem::path& file);
+    void shareDownload(const std::string& peerFingerprint, const std::string& id,
+        const std::string& e2eId, const DeliveryWatch& watch);
+
     void setTransferHandler(TransferEventFn handler);
 
     // Set before the first file is sent.
@@ -1224,6 +1231,7 @@ private:
     struct OfferedFile {
         std::string peer;
         TorrentTicket ticket;
+        std::string name;
         std::string sha256;
         std::uint64_t size = 0;
     };

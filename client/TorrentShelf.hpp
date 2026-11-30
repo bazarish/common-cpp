@@ -3,6 +3,7 @@
 
 #include "TransferEvents.hpp"
 
+#include <bazarish/Bytes.hpp>
 #include <bazarish/I2p.hpp>
 #include <bazarish/I2pTorrents.hpp>
 
@@ -22,6 +23,7 @@
 
 namespace bazarish::client {
 
+// A torrent as one account tells another of it; a plain torrent has no key.
 struct TorrentTicket {
     std::string infoHash;
     std::string key;
@@ -34,11 +36,27 @@ TorrentTicket torrentTicketFromJson(const nlohmann::json& json);
 
 struct SharedFile {
     TorrentTicket ticket;
+    std::string name;
+    // Empty for a plain torrent taken from elsewhere: its pieces are all that is checked.
     std::string sha256;
     std::uint64_t size = 0;
 };
 
-// The account's encrypted torrents, one I2P destination each: files it shares and files it fetches.
+struct TorrentItem {
+    std::string id;
+    // The chat the torrent came with, empty for one added in Downloads.
+    std::string peer;
+    std::string name;
+    bool encrypted = false;
+    bool own = false;
+    bool preparing = false;
+    std::uint64_t size = 0;
+    // 0 while it is seeded for as long as it is listed.
+    std::int64_t seedUntilMs = 0;
+    bazarish::i2p::TorrentState state;
+};
+
+// The torrents an account shares and fetches, each from its own one-time I2P destination.
 class TorrentShelf {
 public:
     using PersistFn = std::function<void(const std::string&)>;
@@ -53,12 +71,22 @@ public:
 
     void restore(const std::string& saved);
 
+    // An encrypted torrent of the file, for the chat with peer.
     void share(const std::string& fileId, const std::string& peer,
         const std::filesystem::path& file, const std::string& name, std::int64_t untilMs);
+    // A plain torrent of the file, seeded while listed.
+    void seed(const std::string& id, const std::filesystem::path& file);
     void fetch(const std::string& fileId, const std::string& peer, const TorrentTicket& ticket,
-        const std::string& sha256, std::uint64_t size, const std::filesystem::path& dest);
-    // Stops sharing or fetching; a fetched part is deleted, a shared file stays.
-    bool drop(const std::string& fileId);
+        const std::string& name, const std::string& sha256, std::uint64_t size,
+        const std::filesystem::path& dest);
+    // A plain torrent by a magnet link or a .torrent file, saved into the folder under its own name.
+    void addMagnet(const std::string& id, const std::string& magnet, const std::filesystem::path& folder);
+    void addTorrentFile(const std::string& id, const Bytes& torrentFile, const std::filesystem::path& folder);
+    // The torrent as it is, seeded on from this account at least until untilMs.
+    std::optional<SharedFile> pass(const std::string& id, std::int64_t untilMs);
+    std::vector<TorrentItem> items();
+    // Stops it and takes it off the list; a part not yet whole is deleted, the rest stays. Gives its chat.
+    std::optional<std::string> drop(const std::string& fileId);
     void dropAllFor(const std::string& peer);
 
 private:
@@ -69,11 +97,15 @@ private:
         const std::function<void(const std::stop_token&)>& job, const std::stop_token& stop);
 
     void run(const std::stop_token& stop);
-    bool dropHeld(const std::string& fileId);
+    void build(const std::shared_ptr<Entry>& entry, const std::string& torrentName);
+    void list(std::shared_ptr<Entry> entry);
+    std::optional<std::string> dropHeld(const std::string& fileId);
     void open(Entry& entry);
+    void halt(Entry& entry, const std::string& error);
     void poll(std::int64_t nowMs);
     // True when the saved state changed.
     bool settle(const std::shared_ptr<Entry>& entry, std::int64_t nowMs);
+    void report(const Entry& entry, const TransferEvent& event) const;
     void save();
 
     bazarish::i2p::Router& router_;

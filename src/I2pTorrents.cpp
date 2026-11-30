@@ -8,12 +8,15 @@
 
 #include <boost/asio.hpp>
 
+#include "Base.h"
 #include "Destination.h"
+#include "HTTP.h"
 #include "Identity.h"
 #include "Torrents.h"
 #include "TorrentsTunnel.h"
 
 #include <algorithm>
+#include <cctype>
 #include <future>
 #include <stdexcept>
 #include <string_view>
@@ -27,6 +30,11 @@ namespace bazarish::i2p {
 namespace {
 
 constexpr std::string_view kB32Suffix = ".b32.i2p";
+// BEP 9: magnet:?xt=urn:btih:<hash>&dn=<name>&tr=<tracker>
+constexpr std::string_view kMagnetPrefix = "magnet:?";
+constexpr std::string_view kMagnetHash = "xt=urn:btih:";
+constexpr std::string_view kMagnetName = "dn=";
+constexpr std::string_view kMagnetTracker = "tr=";
 
 i2pd::torrents::Torrent::InfoHash toI2pd(const TorrentHash& hash)
 {
@@ -154,10 +162,14 @@ public:
                 throw std::invalid_argument("the torrent is not the one asked for");
             }
         }
+        if (wanted.torrentFile.empty() && !wanted.name.empty()) {
+            torrent->SetName(wanted.name);
+        }
         if (wanted.cipher) {
             torrent->SetCipher(wanted.cipher);
         }
         torrent->SetDataPath(wanted.dataPath);
+        torrent->SetDataDir(wanted.dataDir);
         if (wanted.dataLength > 0) {
             torrent->SetDataLength(wanted.dataLength);
         }
@@ -183,18 +195,6 @@ public:
         });
     }
 
-    void remove(const TorrentHash& infoHash) override
-    {
-        requireRunning();
-        const std::shared_ptr<i2pd::torrents::Torrent> torrent = tunnel_->FindTorrent(toI2pd(infoHash));
-        if (torrent == nullptr) {
-            return;
-        }
-        if (!tunnel_->RemoveTorrent(idOf(torrent), false)) {
-            throw std::runtime_error("the torrent engine did not remove the torrent");
-        }
-    }
-
     std::vector<TorrentState> states() const override
     {
         requireRunning();
@@ -214,6 +214,13 @@ public:
                 state.downloadRate = torrent->GetDownloadRate();
                 state.uploadRate = torrent->GetUploadRate();
                 state.connections = static_cast<int>(torrent->GetConnections().size());
+                if (torrent->IsValid()) {
+                    for (const std::shared_ptr<i2pd::torrents::TorrentFile>& file : torrent->GetFiles()) {
+                        if (!file->IsPadding()) {
+                            state.files.push_back(file->GetFullFilePath());
+                        }
+                    }
+                }
                 state.error = std::string(torrent->GetErrorStr());
                 states.push_back(std::move(state));
             }
@@ -248,16 +255,6 @@ private:
         }
     }
 
-    int idOf(const std::shared_ptr<i2pd::torrents::Torrent>& torrent) const
-    {
-        for (const int id : tunnel_->GetTorrentIDs()) {
-            if (tunnel_->FindTorrentByID(id) == torrent) {
-                return id;
-            }
-        }
-        throw std::runtime_error("the torrent has no id in its engine");
-    }
-
     std::shared_ptr<i2pd::client::ClientDestination> dest_;
     std::string host_;
     std::shared_ptr<i2pd::torrents::TorrentsTunnel> tunnel_;
@@ -285,6 +282,51 @@ TorrentHash torrentHashFromText(const std::string& text)
     TorrentHash hash{};
     std::copy(bytes.begin(), bytes.end(), hash.begin());
     return hash;
+}
+
+TorrentMagnet parseTorrentMagnet(std::string_view magnet)
+{
+    if (!magnet.starts_with(kMagnetPrefix)) {
+        throw std::invalid_argument("not a magnet link");
+    }
+    magnet.remove_prefix(kMagnetPrefix.size());
+    TorrentMagnet parsed;
+    bool hashed = false;
+    while (!magnet.empty()) {
+        const std::size_t end = magnet.find('&');
+        const std::string_view param = magnet.substr(0, end);
+        magnet = end == std::string_view::npos ? std::string_view() : magnet.substr(end + 1);
+        if (param.starts_with(kMagnetHash)) {
+            std::string hash(param.substr(kMagnetHash.size()));
+            std::transform(hash.begin(), hash.end(), hash.begin(),
+                [](const unsigned char c) { return static_cast<char>(std::tolower(c)); });
+            if (hash.size() == 2 * kInfoHashBytes) {
+                parsed.infoHash = torrentHashFromText(hash);
+            } else if (i2pd::data::Base32ToByteStream(hash, parsed.infoHash.data(), kInfoHashBytes)
+                != kInfoHashBytes) {
+                throw std::invalid_argument("a magnet link's hash is malformed");
+            }
+            hashed = true;
+        } else if (param.starts_with(kMagnetName)) {
+            parsed.name = i2pd::http::UrlDecode(param.substr(kMagnetName.size()));
+        } else if (param.starts_with(kMagnetTracker)) {
+            parsed.trackers.push_back(i2pd::http::UrlDecode(param.substr(kMagnetTracker.size())));
+        }
+    }
+    if (!hashed) {
+        throw std::invalid_argument("a magnet link names no hash");
+    }
+    return parsed;
+}
+
+TorrentMeta readTorrentFile(const Bytes& torrentFile)
+{
+    const i2pd::torrents::Torrent torrent(
+        std::string_view(reinterpret_cast<const char*>(torrentFile.data()), torrentFile.size()));
+    if (!torrent.IsValid()) {
+        throw std::invalid_argument("not a torrent the engine can take");
+    }
+    return TorrentMeta{fromI2pd(torrent.GetInfoHash()), std::string(torrent.GetName()), torrent.GetLength()};
 }
 
 }  // namespace bazarish::i2p

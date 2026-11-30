@@ -1,5 +1,6 @@
 // Bazarish project (c) 2026
 #include "TorrentBuild.hpp"
+#include "TorrentShelf.hpp"
 
 #include <bazarish/Bytes.hpp>
 #include <bazarish/I2p.hpp>
@@ -12,6 +13,7 @@
 #include <fstream>
 #include <iterator>
 #include <memory>
+#include <optional>
 #include <string>
 #include <thread>
 
@@ -74,14 +76,67 @@ void report(const i2p::TorrentHost& host, const steady_clock::time_point start)
     std::fflush(stdout);
 }
 
+void reportShelf(bazarish::client::TorrentShelf& shelf, const steady_clock::time_point start)
+{
+    for (const client::TorrentItem& item : shelf.items()) {
+        std::printf("[torrent] t=%llds %s %s size=%llu progress=%.3f down=%llu up=%llu conns=%d %s\n",
+            static_cast<long long>(duration_cast<seconds>(steady_clock::now() - start).count()),
+            item.preparing ? "preparing" : phaseName(item.state.phase), item.name.c_str(),
+            static_cast<unsigned long long>(item.size),
+            item.state.length > 0
+                ? static_cast<double>(item.state.length - item.state.left) / static_cast<double>(item.state.length)
+                : 0.0,
+            static_cast<unsigned long long>(item.state.downloadRate),
+            static_cast<unsigned long long>(item.state.uploadRate), item.state.connections,
+            item.state.error.c_str());
+    }
+    std::fflush(stdout);
+}
+
 }  // namespace
 
+// torrent_smoke seed-plain <routerDir> <stateDir> <file>
+// torrent_smoke magnet <routerDir> <stateDir> <magnet> <folder>
 // torrent_smoke seed <routerDir> <stateDir> <file>
 // torrent_smoke fetch <routerDir> <stateDir> <torrent|-> <infohash> <keyhex> <peer.b32.i2p> <out> <size>
 int main(int argc, char** argv)
 {
     const std::string mode = argc > 1 ? argv[1] : "";
     const auto start = steady_clock::now();
+    if (mode == "seed-plain" && argc == 5) {
+        const auto router = startRouter(argv[2]);
+        client::TorrentShelf shelf(*router, argv[3], "torrent smoke", [](const client::TransferEvent&) {},
+            [](const std::string&) {}, [](const std::string&, const std::optional<client::SharedFile>&) {});
+        shelf.seed("s", argv[4]);
+        bool told = false;
+        for (;;) {
+            if (!told) {
+                if (const auto shared = shelf.pass("s", 0)) {
+                    std::printf("[torrent] magnet=magnet:?xt=urn:btih:%s peer=%s\n",
+                        shared->ticket.infoHash.c_str(), shared->ticket.peers.front().c_str());
+                    told = true;
+                }
+            }
+            reportShelf(shelf, start);
+            std::this_thread::sleep_for(kReportEvery);
+        }
+    }
+    if (mode == "magnet" && argc == 6) {
+        const auto router = startRouter(argv[2]);
+        client::TorrentShelf shelf(*router, argv[3], "torrent smoke", [](const client::TransferEvent&) {},
+            [](const std::string&) {}, [](const std::string&, const std::optional<client::SharedFile>&) {});
+        shelf.addMagnet("m", argv[4], argv[5]);
+        for (;;) {
+            reportShelf(shelf, start);
+            const auto items = shelf.items();
+            if (!items.empty() && items.front().state.phase == i2p::TorrentPhase::eSeeding
+                && items.front().state.left == 0 && items.front().state.length > 0) {
+                std::printf("[torrent] done\n");
+                return EXIT_SUCCESS;
+            }
+            std::this_thread::sleep_for(kReportEvery);
+        }
+    }
     if (mode == "seed" && argc == 5) {
         const auto router = startRouter(argv[2]);
         const std::filesystem::path file = argv[4];

@@ -4161,7 +4161,8 @@ void Session::loadOfferedFiles()
     const nlohmann::json stored = parseJson(db_->text(kOfferedFilesRow));
     for (const auto& [id, entry] : stored.items()) {
         OfferedFile offered{entry.at("peer").get<std::string>(), torrentTicketFromJson(entry.at("ticket")),
-            entry.at("sha256").get<std::string>(), entry.at("size").get<std::uint64_t>()};
+            entry.at("name").get<std::string>(), entry.at("sha256").get<std::string>(),
+            entry.at("size").get<std::uint64_t>()};
         if (offered.ticket.untilMs >= nowMs) {
             offeredFiles_[id] = std::move(offered);
         }
@@ -4175,6 +4176,7 @@ void Session::persistOfferedFiles() const
         stored[id] = {
             {"peer", offered.peer},
             {"ticket", torrentTicketToJson(offered.ticket)},
+            {"name", offered.name},
             {"sha256", offered.sha256},
             {"size", offered.size},
         };
@@ -4509,14 +4511,61 @@ void Session::requestFile(const std::string& peerFingerprint, const std::string&
     if (nowMillis() > found->second.ticket.untilMs) {
         throw LocalError(LocalFailure::eFileGone, "the file is no longer shared");
     }
-    torrentShelf().fetch(e2eId, peerFingerprint, found->second.ticket, found->second.sha256,
-        found->second.size, dest);
+    torrentShelf().fetch(e2eId, peerFingerprint, found->second.ticket, found->second.name,
+        found->second.sha256, found->second.size, dest);
+}
+
+std::vector<TorrentItem> Session::downloads()
+{
+    return torrents_ == nullptr ? std::vector<TorrentItem>() : torrents_->items();
+}
+
+void Session::addDownloadMagnet(const std::string& magnet, const std::filesystem::path& folder)
+{
+    torrentShelf().addMagnet(newMessageId(), magnet, folder);
+}
+
+void Session::addDownloadTorrent(const Bytes& torrentFile, const std::filesystem::path& folder)
+{
+    torrentShelf().addTorrentFile(newMessageId(), torrentFile, folder);
+}
+
+void Session::seedDownload(const std::filesystem::path& file)
+{
+    if (!fs::is_regular_file(file)) {
+        throw LocalError(LocalFailure::eFileUnreadable, "only a file on this device is seeded");
+    }
+    torrentShelf().seed(newMessageId(), file);
+}
+
+void Session::shareDownload(const std::string& peerFingerprint, const std::string& id,
+    const std::string& e2eId, const DeliveryWatch& watch)
+{
+    if (isGroupHost(peerFingerprint) || isSavedChat(peerFingerprint)) {
+        throw std::invalid_argument("a torrent goes only to a contact");
+    }
+    const std::optional<SharedFile> shared = torrentShelf().pass(id, nowMillis() + kSharedFileTtlMs);
+    if (!shared.has_value()) {
+        throw LocalError(LocalFailure::eFileGone, "this download cannot be shared now");
+    }
+    nlohmann::json file{
+        {"name", shared->name},
+        {"size", shared->size},
+        {"mime", guessMime(pathFromUtf8(shared->name))},
+        {"torrent", torrentTicketToJson(shared->ticket)},
+    };
+    if (!shared->sha256.empty()) {
+        file["sha256"] = shared->sha256;
+    }
+    nlohmann::json inner = envelope(kTypeFile, e2eId.empty() ? newMessageId() : e2eId, {{"file", file}});
+    sendContent(peerFingerprint, std::move(inner), watch, /*establishOnFirstReply=*/true, userAct());
 }
 
 void Session::cancelTransfer(const std::string& e2eId)
 {
     pendingShares_.erase(e2eId);
-    if (torrents_ != nullptr && torrents_->drop(e2eId)) {
+    if (const std::optional<std::string> chat = torrents_ != nullptr ? torrents_->drop(e2eId) : std::nullopt;
+        chat.has_value() && !chat->empty()) {
         emitTransferTo(*transfers_, transferFailed(e2eId, {}, localCause(LocalFailure::eStopped),
             "you stopped this transfer"));
     }
@@ -5001,8 +5050,8 @@ std::vector<IncomingMessage> Session::takeIn(
                             putFile(message.e2eId, carried);
                         } else {
                             offeredFiles_[message.e2eId] = OfferedFile{message.fromFingerprint,
-                                torrentTicketFromJson(file.at("torrent")), message.attachmentRef,
-                                message.attachmentSize};
+                                torrentTicketFromJson(file.at("torrent")), message.attachmentName,
+                                message.attachmentRef, message.attachmentSize};
                             persistOfferedFiles();
                         }
                     } else if (type == "bot.command") {

@@ -90,6 +90,8 @@ file here.
   read, so a torrent keeps plaintext on disk while peers get ciphertext;
   `Torrent::SetDataPath`, data kept apart from the tunnel's directory, so a file is
   seeded from where it is; `Torrent::SetDataLength`, a single file shorter on disk than
-  the torrent, which reads as zeros past its end, so a torrent can be padded; and
+  the torrent, which reads as zeros past its end, so a torrent can be padded;
+  `Torrent::SetDataDir`, a folder the data goes into under the torrent's name once it
+  is known, so a magnet is saved where the user chose; and
   `TorrentsTunnel::AddTorrent(std::shared_ptr<Torrent>)`, so all of them are set before
   the files open. Offer upstream.
