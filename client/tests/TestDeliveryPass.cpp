@@ -77,6 +77,7 @@ public:
     std::string unsupported(const std::string&, const Bytes&) const override { return {}; }
     std::string unreadable() const override { return {}; }
     std::string callRecord(bool, const std::string&) const override { return {}; }
+    std::string seederService(bool) const override { return {}; }
 };
 
 namespace fs = std::filesystem;

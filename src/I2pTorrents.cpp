@@ -47,6 +47,17 @@ i2pd::torrents::Torrent::InfoHash toI2pd(const TorrentHash& hash)
     return out;
 }
 
+// i2pd keeps a part file beside the data until the torrent is whole.
+constexpr std::string_view kPartSuffix = ".part";
+
+std::filesystem::path dataRootOf(const i2pd::torrents::Torrent& torrent, const std::string& name)
+{
+    if (!torrent.GetDataPath().empty()) {
+        return torrent.GetDataPath();
+    }
+    return !torrent.GetDataDir().empty() ? torrent.GetDataDir() / std::filesystem::path(name) : torrent.GetFullPath();
+}
+
 TorrentHash fromI2pd(const i2pd::torrents::Torrent::InfoHash& hash)
 {
     TorrentHash out{};
@@ -283,9 +294,7 @@ public:
                     }
                     state.folder = !torrent->IsSingleFile();
                     state.root = !state.folder && !state.files.empty() ? state.files.front().path
-                        : !torrent->GetDataPath().empty()              ? torrent->GetDataPath()
-                        : !torrent->GetDataDir().empty() ? torrent->GetDataDir() / std::filesystem::path(state.name)
-                                                         : torrent->GetFullPath();
+                                                                       : dataRootOf(*torrent, state.name);
                 }
                 state.error = std::string(torrent->GetErrorStr());
                 states.push_back(std::move(state));
@@ -307,6 +316,34 @@ public:
             file.insert(file.end(), info.begin(), info.end());
             file.push_back(kBencodeEnd);
             return file;
+        });
+    }
+
+    void remove(const TorrentHash& infoHash, const bool deleteData) override
+    {
+        requireRunning();
+        onService<bool>(*tunnel_, [tunnel = tunnel_, hash = toI2pd(infoHash), deleteData]() {
+            for (const int id : tunnel->GetTorrentIDs()) {
+                const std::shared_ptr<i2pd::torrents::Torrent> torrent = tunnel->FindTorrentByID(id);
+                if (torrent == nullptr || torrent->GetInfoHash() != hash) {
+                    continue;
+                }
+                const std::filesystem::path root = dataRootOf(*torrent, std::string(torrent->GetName()));
+                if (!tunnel->RemoveTorrent(id, false)) {
+                    return false;
+                }
+                if (deleteData) {
+                    boost::asio::post(tunnel->GetDiskIOService(), [root]() {
+                        std::error_code ignored;
+                        std::filesystem::remove_all(root, ignored);
+                        std::filesystem::path part = root;
+                        part += kPartSuffix;
+                        std::filesystem::remove(part, ignored);
+                    });
+                }
+                return true;
+            }
+            return false;
         });
     }
 

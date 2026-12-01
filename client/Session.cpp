@@ -392,6 +392,7 @@ constexpr std::size_t kHashChunkBytes = 64 * 1024;
 constexpr int kPublishWaitSeconds = 180;
 constexpr char kTorrentsRow[] = "torrents";
 constexpr char kOfferedFilesRow[] = "offered-files";
+constexpr char kSeedersRow[] = "seeders";
 constexpr char kGroupDhtKeysRow[] = "group-dht-keys";
 
 std::string guessMime(const fs::path& path)
@@ -1150,6 +1151,7 @@ std::unique_ptr<Session> Session::open(const fs::path& accountFile, const std::s
     }
     session->client_->setAccountLabel(session->accountLabel());
     session->loadOfferedFiles();
+    session->loadSeeders();
     session->restoreTorrents();
     session->loadOutbox();
     session->deviceRevoked_ = session->db_->has(kDeviceRevokedRow);
@@ -2614,6 +2616,9 @@ void Session::removeContactEverywhere(const std::string& peerFingerprint)
         return;
     }
     requireSwitchedOn();
+    if (contacts_.at(peerFingerprint).kind == AccountKind::eSeeder) {
+        stopSeeding(peerFingerprint, {});
+    }
     revokePassFor(peerFingerprint);
     sendSelf({
         {"type", "device.contact-remove"},
@@ -2624,10 +2629,19 @@ void Session::removeContactEverywhere(const std::string& peerFingerprint)
 
 void Session::removeContact(const std::string& peerFingerprint)
 {
-    if (contacts_.erase(peerFingerprint) == 0) {
+    const auto found = contacts_.find(peerFingerprint);
+    if (found == contacts_.end()) {
         return;
     }
-    withdrawDeliveries(peerFingerprint);
+    // A seeder still gets what was sent to it: the last of it tells it to drop this account's files.
+    const bool seeder = found->second.kind == AccountKind::eSeeder;
+    contacts_.erase(found);
+    if (!seeder) {
+        withdrawDeliveries(peerFingerprint);
+    }
+    if (seeders_.erase(peerFingerprint) > 0) {
+        persistSeeders();
+    }
     db_->erase("avatar-" + peerFingerprint);
     forgetSentFilesFor(peerFingerprint);
     persistContacts();
@@ -4101,7 +4115,7 @@ void Session::sendSharedFiles()
             {"size", file->size},
             {"sha256", file->sha256},
             {"mime", pending.mime},
-            {"torrent", torrentTicketToJson(file->ticket)},
+            {"torrent", torrentTicketToJson(withSeeders(file->ticket, pending.peer))},
         };
         if (!file->files.empty()) {
             body["files"] = folderFilesToJson(file->files);
@@ -4110,12 +4124,129 @@ void Session::sendSharedFiles()
         addMediaExtras(inner, 0, pending.extras);
         addReferences(inner, pending.replyTo, pending.forwarded, pending.after);
         sendContent(pending.peer, std::move(inner), pending.watch, /*establishOnFirstReply=*/true, userAct());
+        handToSeeders(*file, pending.peer, pending.name, pending.mime);
     }
 }
 
 void Session::askToSeed(const std::string& peerFingerprint, const std::string& infoHash)
 {
     sendContent(peerFingerprint, envelope(kTypeFileSeed, newMessageId(), {{"infohash", infoHash}}));
+}
+
+std::optional<SeederState> Session::seederState(const std::string& peerFingerprint) const
+{
+    const auto found = seeders_.find(peerFingerprint);
+    if (found == seeders_.end()) {
+        return std::nullopt;
+    }
+    return found->second;
+}
+
+void Session::stopSeeding(const std::string& seederFingerprint, const std::string& infoHash)
+{
+    sendContent(seederFingerprint, envelope(kTypeSeedStop, newMessageId(),
+        infoHash.empty() ? nlohmann::json{{"all", true}} : nlohmann::json{{"infohash", infoHash}}));
+}
+
+void Session::sendSeederState(const std::string& peerFingerprint, const SeederState& state,
+    const std::string& e2eId, const DeliveryWatch& watch)
+{
+    sendContent(peerFingerprint, envelope(kTypeSeederState, e2eId, seederStateToJson(state)), watch);
+}
+
+void Session::onLocalEcho(std::function<void(const IncomingMessage&)> echo)
+{
+    localEcho_ = std::move(echo);
+}
+
+void Session::loadSeeders()
+{
+    if (!db_->has(kSeedersRow)) {
+        return;
+    }
+    const nlohmann::json stored = parseJson(db_->text(kSeedersRow));
+    for (const auto& [peer, state] : stored.items()) {
+        seeders_[peer] = seederStateFromJson(state);
+    }
+}
+
+void Session::persistSeeders() const
+{
+    nlohmann::json stored = nlohmann::json::object();
+    for (const auto& [peer, state] : seeders_) {
+        stored[peer] = seederStateToJson(state);
+    }
+    db_->putText(kSeedersRow, stored.dump());
+}
+
+bool Session::isActiveSeeder(const std::string& peerFingerprint) const
+{
+    const auto contact = contacts_.find(peerFingerprint);
+    const auto seeder = seeders_.find(peerFingerprint);
+    return contact != contacts_.end() && contact->second.kind == AccountKind::eSeeder && seeder != seeders_.end()
+        && seeder->second.service == SeederService::eActive && !seeder->second.host.empty();
+}
+
+TorrentTicket Session::withSeeders(TorrentTicket ticket, const std::string& chat) const
+{
+    if (seeders_.contains(chat)) {
+        return ticket;
+    }
+    for (const auto& [peer, state] : seeders_) {
+        if (isActiveSeeder(peer) && ticket.peers.size() < kMaxSeedPeers) {
+            ticket.peers.push_back(state.host);
+        }
+    }
+    return ticket;
+}
+
+void Session::handToSeeders(
+    const SharedFile& file, const std::string& chat, const std::string& name, const std::string& mime)
+{
+    if (file.torrentFile.empty() || file.torrentFile.size() > kMaxMediaBytes || seeders_.contains(chat)) {
+        return;
+    }
+    for (const auto& [peer, state] : seeders_) {
+        if (!isActiveSeeder(peer)) {
+            continue;
+        }
+        const std::string id = newMessageId();
+        try {
+            sendContent(peer, envelope(kTypeSeed, id,
+                {{"seed", seedRequestToJson(SeedRequest{file.torrentFile, file.ticket.peers})}}));
+        } catch (const std::exception& error) {
+            bazarish::log::warn("a file was not handed to the seeder {}: {}", bazarish::log::redact(peer),
+                error.what());
+            continue;
+        }
+        if (localEcho_) {
+            IncomingMessage echo;
+            echo.contentType = kTypeSeed;
+            echo.fromFingerprint = peer;
+            echo.sentByUs = true;
+            echo.e2eId = id;
+            echo.sentAt = nowMillis();
+            echo.refId = file.ticket.infoHash;
+            echo.attachmentName = name;
+            echo.attachmentMime = mime;
+            echo.attachmentSize = file.size;
+            echo.seedEncrypted = !file.ticket.key.empty();
+            localEcho_(echo);
+        }
+    }
+}
+
+void Session::takeSeederState(IncomingMessage& message, const nlohmann::json& body)
+{
+    const SeederState state = seederStateFromJson(body);
+    const auto known = seeders_.find(message.fromFingerprint);
+    message.seederServiceChanged = known == seeders_.end() || known->second.service != state.service;
+    message.seedJson = body.dump();
+    SeederState kept = state;
+    kept.files.clear();
+    seeders_[message.fromFingerprint] = std::move(kept);
+    persistSeeders();
+    sendContent(message.fromFingerprint, envelope(kTypeSeederAck, newMessageId(), {{"ref", message.e2eId}}));
 }
 
 std::shared_ptr<bazarish::i2p::TorrentHost> Session::openGroupDht()
@@ -4135,6 +4266,20 @@ std::shared_ptr<bazarish::i2p::TorrentHost> Session::openGroupDht()
     config.dht = true;
     fs::create_directories(config.stateDir);
     return router.openTorrents(config, bazarish::i2p::Keys::fromBlob(fromBase64(db_->text(kGroupDhtKeysRow))));
+}
+
+std::shared_ptr<bazarish::i2p::TorrentHost> Session::openSeedHost(const Bytes& keys, const fs::path& stateDir)
+{
+    bazarish::i2p::Router& router = i2pRouter();
+    if (!router.capabilities().torrents) {
+        throw LocalError(LocalFailure::eNoTorrents, "a seeder runs only with the built-in I2P router");
+    }
+    bazarish::i2p::TorrentHostConfig config;
+    config.label = "Seeded files";
+    config.accountLabel = accountLabel();
+    config.stateDir = stateDir;
+    fs::create_directories(config.stateDir);
+    return router.openTorrents(config, bazarish::i2p::Keys::fromBlob(keys));
 }
 
 void Session::sendSeedAsks()
@@ -4589,7 +4734,7 @@ void Session::shareDownload(const std::string& peerFingerprint, const std::strin
         {"name", shared->name},
         {"size", shared->size},
         {"mime", shared->files.empty() ? guessMime(pathFromUtf8(shared->name)) : std::string(kFolderMime)},
-        {"torrent", torrentTicketToJson(shared->ticket)},
+        {"torrent", torrentTicketToJson(withSeeders(shared->ticket, peerFingerprint))},
     };
     if (!shared->sha256.empty()) {
         file["sha256"] = shared->sha256;
@@ -4597,8 +4742,10 @@ void Session::shareDownload(const std::string& peerFingerprint, const std::strin
     if (!shared->files.empty()) {
         file["files"] = folderFilesToJson(shared->files);
     }
+    const std::string mime = file.at("mime").get<std::string>();
     nlohmann::json inner = envelope(kTypeFile, e2eId.empty() ? newMessageId() : e2eId, {{"file", file}});
     sendContent(peerFingerprint, std::move(inner), watch, /*establishOnFirstReply=*/true, userAct());
+    handToSeeders(*shared, peerFingerprint, shared->name, mime);
 }
 
 void Session::cancelTransfer(const std::string& e2eId)
@@ -5417,6 +5564,21 @@ std::vector<IncomingMessage> Session::takeIn(
                         message.timerSeconds = body.at("seconds").get<std::int64_t>();
                     } else if (type == "contact.accept") {
                         message.contentType = type;
+                    } else if (type == kTypeSeed) {
+                        message.contentType = type;
+                        message.seedJson = body.at("seed").dump();
+                    } else if (type == kTypeSeedStop) {
+                        message.contentType = type;
+                        message.refId = body.value("infohash", std::string());
+                    } else if (type == kTypeSeederAck) {
+                        message.contentType = type;
+                        message.refId = body.at("ref").get<std::string>();
+                    } else if (type == kTypeSeederState) {
+                        message.contentType = type;
+                        if (!fromOurselves && !message.sentByUs && sender != contacts_.end()
+                            && sender->second.kind == AccountKind::eSeeder) {
+                            takeSeederState(message, body);
+                        }
                     } else if (type == kTypeFileSeed) {
                         message.contentType = type;
                         message.refId = body.at("infohash").get<std::string>();

@@ -775,6 +775,26 @@ bool TranscriptStore::markOutgoingReadUpTo(const std::string& peer, const std::i
     return query.exec() || failed();
 }
 
+std::int64_t TranscriptStore::seedRowId(const std::string& peer, const std::string& infoHash) const
+{
+    Query query(db_);
+    query.prepare("SELECT id FROM messages WHERE peer = ? AND type = ? AND attRef = ? AND outgoing = 1"
+                  " ORDER BY id DESC LIMIT 1");
+    query.bind(peer);
+    query.bind(kTypeSeed);
+    query.bind(infoHash);
+    return readNumber(query);
+}
+
+bool TranscriptStore::setText(const std::int64_t id, const std::string& text)
+{
+    Query query(db_);
+    query.prepare("UPDATE messages SET text = ? WHERE id = ?");
+    query.bind(text);
+    query.bind(id);
+    return query.exec() || failed();
+}
+
 bool TranscriptStore::setSavedPath(const std::int64_t id, const std::string& path)
 {
     Query query(db_);
@@ -1329,7 +1349,7 @@ LastMessage TranscriptReader::lastMessage(const std::string& peer) const
         return {};
     }
     const std::string text = query.text(0);
-    if (!text.empty()) {
+    if (!text.empty() && query.text(1) != kTypeSeed) {
         return {text, query.text(1), {}, query.text(3), {}};
     }
     return {{}, query.text(1), query.text(2), query.text(3), query.text(4)};

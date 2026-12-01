@@ -54,7 +54,7 @@ try {
             {"revocation", revocation.toJson()}};
     };
 
-    for (const AccountKind kind : {AccountKind::eUser, AccountKind::eBot, AccountKind::eChat}) {
+    for (const AccountKind kind : {AccountKind::eUser, AccountKind::eBot, AccountKind::eChat, AccountKind::eSeeder}) {
         const ContactCard contact = ContactCard::verify(cardOf(kind).issue(signer));
         CHECK(contact.kind == kind);
         CHECK(contact.fingerprint() == user.fingerprint());

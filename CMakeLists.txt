@@ -235,6 +235,7 @@ if(BAZARISH_WITH_CLIENT)
         client/AudioCodec.cpp
         client/Authorship.cpp
         client/BotMenu.cpp
+        client/Seeder.cpp
         client/LoginSigner.cpp
         client/CallMedia.cpp
         client/PlayoutBuffer.cpp

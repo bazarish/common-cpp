@@ -217,6 +217,8 @@ public:
     [[nodiscard]] bool markOutgoingReadUpTo(const std::string& peer, std::int64_t uptoId,
         int readStatus, int minStatus, int maxStatus);
     [[nodiscard]] bool setSavedPath(std::int64_t id, const std::string& path);
+    std::int64_t seedRowId(const std::string& peer, const std::string& infoHash) const;
+    [[nodiscard]] bool setText(std::int64_t id, const std::string& text);
     [[nodiscard]] bool setHasPicture(std::int64_t id, bool has);
     // Kept with the message it belongs to, so a retry finds it however the first try ended.
     [[nodiscard]] bool keepMedia(const std::string& key, const Bytes& bytes);

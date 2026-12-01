@@ -1,0 +1,56 @@
+// Bazarish project (c) 2026
+#pragma once
+
+#include <bazarish/Bytes.hpp>
+
+#include <nlohmann/json.hpp>
+
+#include <cstddef>
+#include <cstdint>
+#include <optional>
+#include <string>
+#include <vector>
+
+namespace bazarish::client {
+
+inline constexpr std::size_t kMaxSeedPeers = 8;
+inline constexpr std::size_t kMaxSeederFiles = 256;
+inline constexpr int kFullPercent = 100;
+
+enum class SeederService { ePending, eActive, eSuspended };
+
+enum class SeedPhase { eConnecting, eFetching, eSeeding, ePaused, eTooLarge, eRefused, eEvicted };
+
+struct SeedFileState {
+    std::string infoHash;
+    SeedPhase phase = SeedPhase::eConnecting;
+    int percent = 0;
+    int peers = 0;
+
+    friend bool operator==(const SeedFileState&, const SeedFileState&) = default;
+};
+
+struct SeederState {
+    SeederService service = SeederService::ePending;
+    std::string host;
+    std::uint64_t used = 0;
+    std::uint64_t quota = 0;
+    std::vector<SeedFileState> files;
+};
+
+struct SeedRequest {
+    Bytes torrentFile;
+    std::vector<std::string> peers;
+};
+
+std::string seederServiceName(SeederService service);
+SeederService seederServiceFromName(const std::string& name);
+std::string seedPhaseName(SeedPhase phase);
+SeedPhase seedPhaseFromName(const std::string& name);
+
+nlohmann::json seederStateToJson(const SeederState& state);
+SeederState seederStateFromJson(const nlohmann::json& json);
+nlohmann::json seedRequestToJson(const SeedRequest& request);
+SeedRequest seedRequestFromJson(const nlohmann::json& json);
+
+}  // namespace bazarish::client

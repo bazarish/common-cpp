@@ -12,6 +12,7 @@
 #include "FailureCause.hpp"
 #include "EpochRing.hpp"
 #include "FileTransfer.hpp"
+#include "Seeder.hpp"
 #include "TorrentShelf.hpp"
 #include "TransferEvents.hpp"
 #include "KeptMail.hpp"
@@ -247,6 +248,9 @@ struct IncomingMessage {
     std::string fileOfferJson;
     std::optional<MemberListLetter> memberList;
     std::int64_t timerSeconds = kChatTimerOff;
+    std::string seedJson;
+    bool seedEncrypted = false;
+    bool seederServiceChanged = false;
 };
 
 using RelayFitter = std::function<std::size_t(const std::vector<RelayedPost>&)>;
@@ -777,10 +781,17 @@ public:
 
     std::string deliveryIdFor(const std::string& e2eId, const std::string& mailbox) const;
 
+    std::optional<SeederState> seederState(const std::string& peerFingerprint) const;
+    void stopSeeding(const std::string& seederFingerprint, const std::string& infoHash);
+    void sendSeederState(const std::string& peerFingerprint, const SeederState& state, const std::string& e2eId,
+        const DeliveryWatch& watch);
+    void onLocalEcho(std::function<void(const IncomingMessage&)> echo);
+
     // Asks peer to seed the torrent of infoHash; a group host passes it to the author.
     void askToSeed(const std::string& peerFingerprint, const std::string& infoHash);
     // A group host's DHT node for the files posted in the group, at the same b32 after a restart.
     std::shared_ptr<bazarish::i2p::TorrentHost> openGroupDht();
+    std::shared_ptr<bazarish::i2p::TorrentHost> openSeedHost(const Bytes& keys, const std::filesystem::path& stateDir);
 
     // Fetches a file or folder announced as a torrent into dest, a path on this device.
     void requestFile(const std::string& peerFingerprint, const std::string& e2eId,
@@ -1185,6 +1196,13 @@ private:
     void restoreTorrents();
     void loadOfferedFiles();
     void persistOfferedFiles() const;
+    void loadSeeders();
+    void persistSeeders() const;
+    bool isActiveSeeder(const std::string& peerFingerprint) const;
+    TorrentTicket withSeeders(TorrentTicket ticket, const std::string& chat) const;
+    void handToSeeders(const SharedFile& file, const std::string& chat, const std::string& name,
+        const std::string& mime);
+    void takeSeederState(IncomingMessage& message, const nlohmann::json& body);
 
     std::unique_ptr<Client> client_;
     ResolverCoordinate resolverCoordinate_ = defaultResolverCoordinate();
@@ -1248,6 +1266,8 @@ private:
         std::vector<FolderFile> files;
     };
     std::map<std::string, OfferedFile> offeredFiles_;
+    std::map<std::string, SeederState> seeders_;
+    std::function<void(const IncomingMessage&)> localEcho_;
     // Shared with the torrents' thread, which touches nothing of the Session but this.
     struct TransferRegistry {
         std::mutex mutex;

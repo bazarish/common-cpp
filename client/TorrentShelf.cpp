@@ -291,6 +291,7 @@ struct TorrentShelf::Entry {
     bool done = false;
     bool sending = false;
     bool stopped = false;
+    int toldPeers = 0;
     std::string error;
     std::int64_t seedUntilMs = 0;
     std::int64_t addedAtMs = 0;
@@ -577,6 +578,7 @@ std::optional<SharedFile> TorrentShelf::pass(const std::string& id)
     shared.size = size;
     shared.files = entry->files.empty() && entry->state.folder ? filesUnder(entry->state.root, entry->state.files)
                                                                : entry->files;
+    shared.torrentFile = entry->torrentFile;
     requireFitsMessage(shared.files);
     return shared;
 }
@@ -887,7 +889,8 @@ bool TorrentShelf::settle(const std::shared_ptr<Entry>& entry, const std::int64_
             entry->seedUntilMs = nowMs + kSeedForMs;
             open(*entry);
             if (!entry->listedOnly()) {
-                onShared_(entry->fileId, SharedFile{entry->ticket, entry->name, entry->sha256, entry->size, entry->files});
+                onShared_(entry->fileId,
+                    SharedFile{entry->ticket, entry->name, entry->sha256, entry->size, entry->files, entry->torrentFile});
             }
             report(*entry, TransferEvent{entry->fileId, entry->peer, TransferState::eDone, entry->size,
                                entry->size, {}, TransferStage::eNone});
@@ -955,6 +958,10 @@ bool TorrentShelf::settle(const std::shared_ptr<Entry>& entry, const std::int64_
             entry->sending = false;
             report(*entry, TransferEvent{entry->fileId, entry->peer, TransferState::eDone, entry->size,
                                entry->size, {}, TransferStage::eNone});
+            entry->toldPeers = state.connections;
+            reportSeeding(*entry);
+        } else if (entry->toldPeers != state.connections) {
+            entry->toldPeers = state.connections;
             reportSeeding(*entry);
         }
         return false;
@@ -1021,7 +1028,9 @@ void TorrentShelf::reportSeeding(const Entry& entry) const
     const TransferStage stage = !entry.stopped ? TransferStage::eSeeding
         : entry.dataPresent()                  ? TransferStage::eNotSeeded
                                                : TransferStage::eFileMissing;
-    report(entry, TransferEvent{entry.fileId, entry.peer, TransferState::eRequested, 0, entry.size, {}, stage});
+    TransferEvent event{entry.fileId, entry.peer, TransferState::eRequested, 0, entry.size, {}, stage};
+    event.peers = entry.stopped ? 0 : entry.state.connections;
+    report(entry, event);
 }
 
 void TorrentShelf::save()

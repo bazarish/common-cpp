@@ -98,6 +98,7 @@ public:
     virtual std::vector<TorrentState> states() const = 0;
     // Empty until the torrent's info is in.
     virtual Bytes torrentFile(const TorrentHash& infoHash) const = 0;
+    virtual void remove(const TorrentHash& infoHash, bool deleteData) = 0;
     virtual void stop() = 0;
 };
 

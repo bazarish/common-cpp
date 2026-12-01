@@ -235,6 +235,12 @@ bool TranscriptIngest::takeIn(const IncomingMessage& message)
         return true;
     }
 
+    if (type == kTypeSeedStop || type == kTypeSeederAck || (type == kTypeSeed && !message.sentByUs)) {
+        return true;
+    }
+    if (type == kTypeSeederState) {
+        return applySeederState(message);
+    }
     if (type == kTypeReceipt) {
         const std::int64_t localId = store_.idForKey(peer, message.refId, true);
         if (localId == 0) {
@@ -373,6 +379,10 @@ bool TranscriptIngest::takeIn(const IncomingMessage& message)
     m.attRef = message.attachmentRef;
     m.keyboard = message.keyboardJson;
     m.partOf = message.partOf;
+    if (type == kTypeSeed) {
+        m.text = nlohmann::json{{kSeedEncryptedField, message.seedEncrypted}}.dump();
+        m.attRef = message.refId;
+    }
     if (!m.partOf.empty()) {
         const std::int64_t head = store_.idForKey(peer, m.partOf, message.sentByUs);
         if (head != 0 && store_.messageById(head).type == kTypeAudio) {
@@ -422,6 +432,42 @@ bool TranscriptIngest::takeIn(const IncomingMessage& message)
     if (!m.outgoing) {
         listener_.messageArrived(peer);
     }
+    return true;
+}
+
+bool TranscriptIngest::applySeederState(const IncomingMessage& message)
+{
+    const std::string& peer = message.fromFingerprint;
+    if (message.seedJson.empty()) {
+        return true;
+    }
+    const SeederState state = seederStateFromJson(nlohmann::json::parse(message.seedJson));
+    for (const SeedFileState& file : state.files) {
+        const std::int64_t id = store_.seedRowId(peer, file.infoHash);
+        if (id == 0) {
+            continue;
+        }
+        nlohmann::json text = nlohmann::json::parse(store_.messageById(id).text, nullptr, false);
+        if (!text.is_object()) {
+            text = nlohmann::json::object();
+        }
+        text["state"] = seedPhaseName(file.phase);
+        text["percent"] = file.percent;
+        text["peers"] = file.peers;
+        if (!store_.setText(id, text.dump())) {
+            return false;
+        }
+        listener_.rowChanged(peer, id);
+    }
+    if (message.seederServiceChanged) {
+        const std::int64_t id
+            = appendNote(message, notes_.seederService(state.service == SeederService::eActive), true);
+        if (id == 0) {
+            return false;
+        }
+        listener_.rowAdded(peer, id, false);
+    }
+    listener_.contactsRevised();
     return true;
 }
 

@@ -9,6 +9,7 @@ namespace {
 constexpr std::string_view kUserName = "user";
 constexpr std::string_view kBotName = "bot";
 constexpr std::string_view kChatName = "chat";
+constexpr std::string_view kSeederName = "seeder";
 
 }  // namespace
 
@@ -23,6 +24,8 @@ std::string_view accountKindName(const AccountKind kind)
         return kBotName;
     case AccountKind::eChat:
         return kChatName;
+    case AccountKind::eSeeder:
+        return kSeederName;
     }
     throw std::logic_error("unknown account kind");
 }
@@ -37,6 +40,9 @@ AccountKind accountKindFromName(const std::string_view name)
     }
     if (name == kChatName) {
         return AccountKind::eChat;
+    }
+    if (name == kSeederName) {
+        return AccountKind::eSeeder;
     }
     throw std::runtime_error("unknown account kind: " + std::string(name));
 }

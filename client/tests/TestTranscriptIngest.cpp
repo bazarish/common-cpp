@@ -6,6 +6,7 @@
 
 #include "TestUtil.hpp"
 
+#include <algorithm>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
@@ -38,6 +39,10 @@ public:
     {
         return std::string(incoming ? "incoming call " : "outgoing call ") + outcome;
     }
+    std::string seederService(const bool accepting) const override
+    {
+        return accepting ? "accepting" : "not accepting";
+    }
 };
 
 std::int64_t millisNow()
@@ -60,6 +65,9 @@ IncomingMessage incoming(const std::string& type, const std::string& e2eId, cons
 constexpr const char* kHost = "host";
 constexpr std::int64_t kBlockAt = 1000;
 constexpr std::size_t kTwoCandidates = 2;
+constexpr std::size_t kInfoHashHexChars = 40;
+constexpr std::uint64_t kSeedBytes = 4096;
+constexpr int kSeedRowsRead = 10;
 
 class GroupHeard final : public IngestListener {
 public:
@@ -324,6 +332,48 @@ void checkGroupIngest(const fs::path& file)
 
 }  // namespace
 
+void checkSeedRows(const fs::path& file)
+{
+    const AccountDb account(file, "secret");
+    TranscriptStore store;
+    CHECK(store.open(file, "secret"));
+    const Notes notes;
+    IngestListener listener;
+    TranscriptIngest ingest(store, []() { return std::string(kOwn); }, notes, listener);
+    const std::string infoHash(kInfoHashHexChars, 'a');
+
+    IncomingMessage handed = incoming(kTypeSeed, "seed-1", millisNow());
+    handed.sentByUs = true;
+    handed.refId = infoHash;
+    handed.attachmentName = "report.pdf";
+    handed.attachmentSize = kSeedBytes;
+    handed.seedEncrypted = true;
+    CHECK(ingest.takeIn(handed));
+    const std::int64_t row = store.seedRowId(kPeer, infoHash);
+    CHECK(row != 0);
+    CHECK(store.messageById(row).attName == "report.pdf");
+    CHECK(nlohmann::json::parse(store.messageById(row).text).at(kSeedEncryptedField) == true);
+
+    SeederState told;
+    told.service = SeederService::eActive;
+    told.files.push_back({infoHash, SeedPhase::eSeeding, kFullPercent, kTwoCandidates});
+    IncomingMessage state = incoming(kTypeSeederState, "state-1", millisNow());
+    state.seedJson = seederStateToJson(told).dump();
+    state.seederServiceChanged = true;
+    CHECK(ingest.takeIn(state));
+    const nlohmann::json text = nlohmann::json::parse(store.messageById(row).text);
+    CHECK(text.at("state") == "seeding");
+    CHECK(text.at("peers") == kTwoCandidates);
+    CHECK(text.at(kSeedEncryptedField) == true);
+    const std::vector<StoredMessage> rows = store.latestMessages(kPeer, kSeedRowsRead);
+    CHECK(std::count_if(rows.begin(), rows.end(), [](const StoredMessage& m) { return m.text == "accepting"; }) == 1);
+
+    IncomingMessage again = incoming(kTypeSeederState, "state-2", millisNow());
+    again.seedJson = seederStateToJson(told).dump();
+    CHECK(ingest.takeIn(again));
+    CHECK(store.latestMessages(kPeer, kSeedRowsRead).size() == 2);
+}
+
 int main()
 try {
     const testutil::ScratchDir scratch("ingest");
@@ -416,6 +466,7 @@ try {
     checkMentionRules();
     checkLetterBounds();
     checkGroupIngest(file);
+    checkSeedRows(root / "seed.db");
     std::fprintf(stderr, "TestTranscriptIngest passed\n");
     return 0;
 } catch (...) {

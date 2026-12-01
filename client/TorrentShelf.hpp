@@ -52,6 +52,7 @@ struct SharedFile {
     std::uint64_t size = 0;
     // A folder's files; empty for a single file.
     std::vector<FolderFile> files;
+    Bytes torrentFile;
 };
 
 struct TorrentItem {

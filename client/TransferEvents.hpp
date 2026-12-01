@@ -43,6 +43,7 @@ struct TransferEvent {
     TransferStage stage = TransferStage::eNone;
     FailureCause cause = {};
     std::filesystem::path savedTo = {};
+    int peers = 0;
 };
 
 using TransferEventFn = std::function<void(const TransferEvent&)>;
