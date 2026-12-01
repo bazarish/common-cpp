@@ -96,6 +96,8 @@ public:
     // This host's DHT tells anyone asking that peer holds the torrent.
     virtual void addDhtPeer(const TorrentHash& infoHash, const std::string& peer) = 0;
     virtual std::vector<TorrentState> states() const = 0;
+    // Empty until the torrent's info is in.
+    virtual Bytes torrentFile(const TorrentHash& infoHash) const = 0;
     virtual void stop() = 0;
 };
 

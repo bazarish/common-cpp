@@ -551,6 +551,19 @@ try {
         const BuiltTorrent built = buildTorrent(album, albumFiles, "album");
         CHECK(bazarish::i2p::torrentHashText(built.infoHash) == passed.ticket.infoHash);
         CHECK(plainShelf.drop("s2"));
+        {
+            i2p::TorrentHostConfig config;
+            config.stateDir = dir.path() / "info";
+            const std::shared_ptr<i2p::TorrentHost> host = router.openTorrents(config, i2p::Keys::generate());
+            i2p::TorrentAdd add;
+            add.torrentFile = built.content;
+            add.infoHash = built.infoHash;
+            add.dataDir = album.parent_path();
+            host->add(add);
+            CHECK(i2p::readTorrentFile(host->torrentFile(built.infoHash)).infoHash == built.infoHash);
+            CHECK(host->torrentFile(i2p::TorrentHash{}).empty());
+            host->stop();
+        }
 
         const std::filesystem::path folder = dir.path() / "plain-downloads";
         std::filesystem::create_directories(folder);

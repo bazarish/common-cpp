@@ -922,6 +922,10 @@ bool TorrentShelf::settle(const std::shared_ptr<Entry>& entry, const std::int64_
         reportSeeding(*entry);
         return true;
     }
+    if (entry->torrentFile.empty() && state.length > 0) {
+        entry->torrentFile = entry->host->torrentFile(state.infoHash);
+        save();
+    }
     // Moved a whole term at a time, so it is saved seldom and survives a restart.
     if (state.uploadRate > 0 && entry->seedsAWhile() && entry->seedUntilMs < nowMs + kSeedPastUploadMs) {
         entry->seedUntilMs = nowMs + kSeedForMs;

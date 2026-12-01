@@ -36,6 +36,9 @@ constexpr std::string_view kMagnetPrefix = "magnet:?";
 constexpr std::string_view kMagnetHash = "xt=urn:btih:";
 constexpr std::string_view kMagnetName = "dn=";
 constexpr std::string_view kMagnetTracker = "tr=";
+// BEP 3: a metainfo file is a dictionary, its info under the key "info".
+constexpr std::string_view kTorrentInfoHead = "d4:info";
+constexpr std::uint8_t kBencodeEnd = 'e';
 
 i2pd::torrents::Torrent::InfoHash toI2pd(const TorrentHash& hash)
 {
@@ -288,6 +291,22 @@ public:
                 states.push_back(std::move(state));
             }
             return states;
+        });
+    }
+
+    Bytes torrentFile(const TorrentHash& infoHash) const override
+    {
+        requireRunning();
+        return onService<Bytes>(*tunnel_, [tunnel = tunnel_, hash = toI2pd(infoHash)]() {
+            const std::shared_ptr<i2pd::torrents::Torrent> torrent = tunnel->FindTorrent(hash);
+            if (torrent == nullptr || !torrent->IsValid()) {
+                return Bytes{};
+            }
+            const std::vector<std::uint8_t> info = torrent->GetInfo();
+            Bytes file(kTorrentInfoHead.begin(), kTorrentInfoHead.end());
+            file.insert(file.end(), info.begin(), info.end());
+            file.push_back(kBencodeEnd);
+            return file;
         });
     }
 
