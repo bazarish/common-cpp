@@ -390,7 +390,6 @@ nlohmann::json keyboardToJson(const InlineKeyboard& keyboard)
 
 constexpr std::size_t kHashChunkBytes = 64 * 1024;
 constexpr int kPublishWaitSeconds = 180;
-constexpr std::int64_t kSharedFileTtlMs = 3LL * 24 * 60 * 60 * 1000;
 constexpr char kTorrentsRow[] = "torrents";
 constexpr char kOfferedFilesRow[] = "offered-files";
 
@@ -4080,7 +4079,7 @@ void Session::announceTransfer(const std::string& type, const std::string& peerF
     pendingShares_[id] = PendingShare{peerFingerprint, type, name,
         fs::is_directory(file) ? std::string(kFolderMime) : guessMime(file), watch, replyTo, forwarded, after,
         extras};
-    shelf.share(id, peerFingerprint, file, name, nowMillis() + kSharedFileTtlMs);
+    shelf.share(id, peerFingerprint, file, name);
 }
 
 void Session::sendSharedFiles()
@@ -4159,16 +4158,12 @@ void Session::loadOfferedFiles()
     if (!db_->has(kOfferedFilesRow)) {
         return;
     }
-    const std::int64_t nowMs = nowMillis();
     const nlohmann::json stored = parseJson(db_->text(kOfferedFilesRow));
     for (const auto& [id, entry] : stored.items()) {
-        OfferedFile offered{entry.at("peer").get<std::string>(), torrentTicketFromJson(entry.at("ticket")),
+        offeredFiles_[id] = OfferedFile{entry.at("peer").get<std::string>(), torrentTicketFromJson(entry.at("ticket")),
             entry.at("name").get<std::string>(), entry.at("sha256").get<std::string>(),
             entry.at("size").get<std::uint64_t>(),
             entry.at("files").empty() ? std::vector<FolderFile>() : folderFilesFromJson(entry.at("files"))};
-        if (offered.ticket.untilMs >= nowMs) {
-            offeredFiles_[id] = std::move(offered);
-        }
     }
 }
 
@@ -4472,24 +4467,13 @@ void Session::setTransferHandler(TransferEventFn handler)
         const std::lock_guard<std::mutex> lock(transfers_->mutex);
         transfers_->onEvent = std::move(handler);
     }
-    const std::lock_guard<std::mutex> waited(transfers_->calling);
+    {
+        const std::lock_guard<std::mutex> waited(transfers_->calling);
+    }
+    if (torrents_ != nullptr) {
+        torrents_->tellSeeding();
+    }
 }
-
-namespace {
-
-TransferEvent transferFailed(const std::string& fileId, const std::string& peer,
-    const FailureCause& cause, const std::string& detail)
-{
-    TransferEvent event;
-    event.e2eId = fileId;
-    event.peer = peer;
-    event.state = TransferState::eFailed;
-    event.error = detail;
-    event.cause = cause;
-    return event;
-}
-
-}  // namespace
 
 void Session::emitTransferTo(TransferRegistry& registry, const TransferEvent& event)
 {
@@ -4512,9 +4496,8 @@ void Session::requestFile(const std::string& peerFingerprint, const std::string&
         || found->second.sha256 != announcedSha256) {
         throw LocalError(LocalFailure::eFileGone, "this file was not offered by this contact");
     }
-    if (nowMillis() > found->second.ticket.untilMs) {
-        throw LocalError(LocalFailure::eFileGone, "the file is no longer shared");
-    }
+    sendContent(peerFingerprint,
+        envelope(kTypeFileSeed, newMessageId(), {{"infohash", found->second.ticket.infoHash}}));
     torrentShelf().fetch(e2eId, peerFingerprint, found->second.ticket, found->second.name,
         found->second.sha256, found->second.size, found->second.files, dest);
 }
@@ -4548,7 +4531,7 @@ void Session::shareDownload(const std::string& peerFingerprint, const std::strin
     if (isGroupHost(peerFingerprint) || isSavedChat(peerFingerprint)) {
         throw std::invalid_argument("a torrent goes only to a contact");
     }
-    const std::optional<SharedFile> shared = torrentShelf().pass(id, nowMillis() + kSharedFileTtlMs);
+    const std::optional<SharedFile> shared = torrentShelf().pass(id);
     if (!shared.has_value()) {
         throw LocalError(LocalFailure::eFileGone, "this download cannot be shared now");
     }
@@ -4573,8 +4556,14 @@ void Session::cancelTransfer(const std::string& e2eId)
     pendingShares_.erase(e2eId);
     if (const std::optional<std::string> chat = torrents_ != nullptr ? torrents_->drop(e2eId) : std::nullopt;
         chat.has_value() && !chat->empty()) {
-        emitTransferTo(*transfers_, transferFailed(e2eId, {}, localCause(LocalFailure::eStopped),
-            "you stopped this transfer"));
+        emitTransferTo(*transfers_, TransferEvent{e2eId, *chat, TransferState::eStopped, 0, 0, {}});
+    }
+}
+
+void Session::seedAgain(const std::string& e2eId)
+{
+    if (torrents_ != nullptr) {
+        torrents_->seedAgain(e2eId);
     }
 }
 
@@ -5377,6 +5366,11 @@ std::vector<IncomingMessage> Session::takeIn(
                         message.timerSeconds = body.at("seconds").get<std::int64_t>();
                     } else if (type == "contact.accept") {
                         message.contentType = type;
+                    } else if (type == kTypeFileSeed) {
+                        message.contentType = type;
+                        if (!fromOurselves && !message.sentByUs && torrents_ != nullptr) {
+                            torrents_->seedAsked(body.at("infohash").get<std::string>());
+                        }
                     } else if (type == kTypePresenceSchedule) {
                         message.contentType = type;
                         if (!fromOurselves && !message.sentByUs) {

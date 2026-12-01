@@ -15,6 +15,7 @@ enum class TransferState {
     eRunning,
     eDone,
     eFailed,
+    eStopped,
 };
 
 enum class TransferStage {
@@ -24,10 +25,12 @@ enum class TransferStage {
     eEncrypting,
     eMakingAddress,
     ePublishing,
-    eWaiting,
     eSending,
     eConnecting,
     eReceiving,
+    eSeeding,
+    eNotSeeded,
+    eFileMissing,
 };
 
 struct TransferEvent {

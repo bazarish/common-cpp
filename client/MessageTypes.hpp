@@ -7,6 +7,7 @@ inline constexpr char kTypeText[] = "text";
 inline constexpr char kTypeImage[] = "image";
 inline constexpr char kTypeAudio[] = "audio";
 inline constexpr char kTypeFile[] = "file";
+inline constexpr char kTypeFileSeed[] = "file.seed";
 inline constexpr char kTypeEdit[] = "edit";
 inline constexpr char kTypeDelete[] = "delete";
 inline constexpr char kTypeReaction[] = "reaction";

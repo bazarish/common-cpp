@@ -33,8 +33,9 @@ namespace {
 constexpr std::chrono::seconds kPollEvery{2};
 constexpr std::chrono::milliseconds kProgressEvery{500};
 constexpr std::size_t kCheckChunkBytes = 1024 * 1024;
-// A fetched file is seeded this long after it is whole, and on while someone still takes it.
+constexpr std::int64_t kSeedForMs = 60 * 60 * 1000;
 constexpr std::int64_t kAfterFetchSeedMs = 5 * 60 * 1000;
+constexpr std::int64_t kSeedPastUploadMs = 5 * 60 * 1000;
 // i2pd dials a ticket's peers once, as it would a tracker's answer; the ticket is asked again this often.
 constexpr std::int64_t kRedialMs = 30 * 1000;
 constexpr std::size_t kInfoHashHexChars = 2 * bazarish::i2p::kInfoHashBytes;
@@ -218,7 +219,6 @@ nlohmann::json torrentTicketToJson(const TorrentTicket& ticket)
     nlohmann::json json{
         {"infohash", ticket.infoHash},
         {"peers", ticket.peers},
-        {"until", ticket.untilMs},
     };
     if (!ticket.key.empty()) {
         json["key"] = ticket.key;
@@ -232,7 +232,6 @@ TorrentTicket torrentTicketFromJson(const nlohmann::json& json)
     ticket.infoHash = json.at("infohash").get<std::string>();
     ticket.key = json.value("key", std::string());
     ticket.peers = json.at("peers").get<std::vector<std::string>>();
-    ticket.untilMs = json.at("until").get<std::int64_t>();
     if (!isHex(ticket.infoHash, kInfoHashHexChars)
         || (!ticket.key.empty() && !isHex(ticket.key, kKeyHexChars))) {
         throw std::invalid_argument("a torrent's info hash or key is malformed");
@@ -268,6 +267,7 @@ struct TorrentShelf::Entry {
     std::vector<std::string> trackers;
     Bytes torrentFile;
     bool done = false;
+    bool sending = false;
     bool stopped = false;
     std::string error;
     std::int64_t seedUntilMs = 0;
@@ -286,6 +286,22 @@ struct TorrentShelf::Entry {
     bool listedOnly() const
     {
         return peer.empty();
+    }
+
+    bool seedsAWhile() const
+    {
+        return !listedOnly() && (kind == kKindShare || done);
+    }
+
+    bool dataPresent() const
+    {
+        std::error_code ignored;
+        if (files.empty()) {
+            return std::filesystem::is_regular_file(path, ignored);
+        }
+        return std::all_of(files.begin(), files.end(), [&](const FolderFile& file) {
+            return std::filesystem::is_regular_file(folderFilePath(path, file), ignored);
+        });
     }
 };
 
@@ -328,7 +344,6 @@ void TorrentShelf::restore(const std::string& saved)
         entry->ticket.infoHash = ticket.at("infohash").get<std::string>();
         entry->ticket.key = ticket.value("key", std::string());
         entry->ticket.peers = ticket.at("peers").get<std::vector<std::string>>();
-        entry->ticket.untilMs = ticket.at("until").get<std::int64_t>();
         entry->name = item.at("name").get<std::string>();
         entry->sha256 = item.at("sha256").get<std::string>();
         entry->size = item.at("size").get<std::uint64_t>();
@@ -351,7 +366,7 @@ void TorrentShelf::restore(const std::string& saved)
 }
 
 void TorrentShelf::share(const std::string& fileId, const std::string& peer,
-    const std::filesystem::path& path, const std::string& name, const std::int64_t untilMs)
+    const std::filesystem::path& path, const std::string& name)
 {
     std::vector<FolderFile> files = filesToShare(path);
     const std::lock_guard<std::mutex> busy(busy_);
@@ -366,8 +381,6 @@ void TorrentShelf::share(const std::string& fileId, const std::string& peer,
     entry->files = std::move(files);
     entry->cipher = std::make_shared<const TorrentCipher>(key);
     entry->ticket.key = toHex(key.bytes());
-    entry->ticket.untilMs = untilMs;
-    entry->seedUntilMs = untilMs;
     build(entry, encryptedTorrentName(key, name));
 }
 
@@ -499,7 +512,7 @@ void TorrentShelf::list(std::shared_ptr<Entry> entry)
     entries_[entry->fileId] = std::move(entry);
 }
 
-std::optional<SharedFile> TorrentShelf::pass(const std::string& id, const std::int64_t untilMs)
+std::optional<SharedFile> TorrentShelf::pass(const std::string& id)
 {
     const std::lock_guard<std::mutex> busy(busy_);
     std::shared_ptr<Entry> entry;
@@ -523,12 +536,12 @@ std::optional<SharedFile> TorrentShelf::pass(const std::string& id, const std::i
         open(*entry);
     }
     if (!entry->listedOnly()) {
-        entry->seedUntilMs = std::max(entry->seedUntilMs, untilMs);
+        entry->seedUntilMs = std::max(entry->seedUntilMs, nowMillis() + kSeedForMs);
     }
     save();
+    reportSeeding(*entry);
     SharedFile shared;
     shared.ticket = entry->ticket;
-    shared.ticket.untilMs = untilMs;
     shared.ticket.peers = {entry->host->host()};
     for (const std::string& peer : entry->ticket.peers) {
         if (shared.ticket.peers.size() < kMaxTicketPeers
@@ -544,6 +557,65 @@ std::optional<SharedFile> TorrentShelf::pass(const std::string& id, const std::i
                                                                : entry->files;
     requireFitsMessage(shared.files);
     return shared;
+}
+
+void TorrentShelf::seedAgain(const std::string& fileId)
+{
+    const std::lock_guard<std::mutex> busy(busy_);
+    std::shared_ptr<Entry> entry;
+    {
+        const std::lock_guard<std::mutex> lock(mutex_);
+        const auto found = entries_.find(fileId);
+        if (found == entries_.end()) {
+            return;
+        }
+        entry = found->second;
+    }
+    reseed(*entry, nowMillis());
+}
+
+void TorrentShelf::seedAsked(const std::string& infoHash)
+{
+    const std::lock_guard<std::mutex> busy(busy_);
+    std::shared_ptr<Entry> entry;
+    {
+        const std::lock_guard<std::mutex> lock(mutex_);
+        const auto found = std::find_if(entries_.begin(), entries_.end(),
+            [&](const auto& listed) { return listed.second->ticket.infoHash == infoHash; });
+        if (found == entries_.end()) {
+            return;
+        }
+        entry = found->second;
+    }
+    reseed(*entry, nowMillis());
+}
+
+void TorrentShelf::reseed(Entry& entry, const std::int64_t nowMs)
+{
+    if (!entry.seedsAWhile() || entry.work != nullptr) {
+        return;
+    }
+    if (!entry.dataPresent()) {
+        if (!entry.stopped) {
+            halt(entry, {});
+            save();
+        }
+        reportSeeding(entry);
+        return;
+    }
+    entry.seedUntilMs = std::max(entry.seedUntilMs, nowMs + kSeedForMs);
+    entry.stopped = false;
+    entry.error.clear();
+    save();
+    reportSeeding(entry);
+}
+
+void TorrentShelf::tellSeeding()
+{
+    const std::lock_guard<std::mutex> busy(busy_);
+    for (const std::shared_ptr<Entry>& entry : listed()) {
+        reportSeeding(*entry);
+    }
 }
 
 std::vector<TorrentItem> TorrentShelf::items()
@@ -725,18 +797,21 @@ void TorrentShelf::run(const std::stop_token& stop)
     }
 }
 
+std::vector<std::shared_ptr<TorrentShelf::Entry>> TorrentShelf::listed()
+{
+    const std::lock_guard<std::mutex> lock(mutex_);
+    std::vector<std::shared_ptr<Entry>> entries;
+    for (const auto& [id, entry] : entries_) {
+        entries.push_back(entry);
+    }
+    return entries;
+}
+
 void TorrentShelf::poll(const std::int64_t nowMs)
 {
     const std::lock_guard<std::mutex> busy(busy_);
-    std::vector<std::shared_ptr<Entry>> entries;
-    {
-        const std::lock_guard<std::mutex> lock(mutex_);
-        for (const auto& [id, entry] : entries_) {
-            entries.push_back(entry);
-        }
-    }
     bool changed = false;
-    for (const std::shared_ptr<Entry>& entry : entries) {
+    for (const std::shared_ptr<Entry>& entry : listed()) {
         changed = settle(entry, nowMs) || changed;
     }
     if (changed) {
@@ -770,12 +845,14 @@ bool TorrentShelf::settle(const std::shared_ptr<Entry>& entry, const std::int64_
             entry->sha256 = work->built->sha256;
             entry->torrentFile = work->built->content;
             entry->ticket.infoHash = bazarish::i2p::torrentHashText(work->built->infoHash);
+            entry->seedUntilMs = nowMs + kSeedForMs;
             open(*entry);
             if (!entry->listedOnly()) {
                 onShared_(entry->fileId, SharedFile{entry->ticket, entry->name, entry->sha256, entry->size, entry->files});
             }
-            report(*entry, TransferEvent{entry->fileId, entry->peer, TransferState::eRequested, 0,
-                               entry->size, {}, TransferStage::eWaiting});
+            report(*entry, TransferEvent{entry->fileId, entry->peer, TransferState::eDone, entry->size,
+                               entry->size, {}, TransferStage::eNone});
+            reportSeeding(*entry);
             return true;
         }
         if (!work->matched) {
@@ -795,8 +872,9 @@ bool TorrentShelf::settle(const std::shared_ptr<Entry>& entry, const std::int64_
     if (entry->stopped) {
         return false;
     }
-    if (!entry->listedOnly() && nowMs > entry->seedUntilMs && (entry->kind == kKindShare || entry->done)) {
+    if (entry->seedsAWhile() && (nowMs > entry->seedUntilMs || (entry->host == nullptr && !entry->dataPresent()))) {
         halt(*entry, {});
+        reportSeeding(*entry);
         return true;
     }
     if (entry->host == nullptr) {
@@ -815,26 +893,30 @@ bool TorrentShelf::settle(const std::shared_ptr<Entry>& entry, const std::int64_
         report(*entry, TransferEvent{entry->fileId, entry->peer, TransferState::eFailed, 0, entry->size,
                            state.error, TransferStage::eNone, localCause(LocalFailure::eFileUnwritable)});
         halt(*entry, state.error);
+        reportSeeding(*entry);
         return true;
     }
+    // Moved a whole term at a time, so it is saved seldom and survives a restart.
+    if (state.uploadRate > 0 && entry->seedsAWhile() && entry->seedUntilMs < nowMs + kSeedPastUploadMs) {
+        entry->seedUntilMs = nowMs + kSeedForMs;
+        save();
+    }
     if (entry->kind == kKindShare) {
-        if (!entry->done && state.uploadRate > 0) {
+        // The bytes counted are this run's only: the end of a burst is when nobody takes any more.
+        if (state.uploadRate > 0) {
+            entry->sending = true;
             report(*entry, TransferEvent{entry->fileId, entry->peer, TransferState::eRunning,
                                std::min<std::uint64_t>(state.uploaded, entry->size), entry->size, {},
                                TransferStage::eSending});
-        }
-        if (!entry->done && state.uploaded >= entry->size) {
-            entry->done = true;
+        } else if (entry->sending) {
+            entry->sending = false;
             report(*entry, TransferEvent{entry->fileId, entry->peer, TransferState::eDone, entry->size,
                                entry->size, {}, TransferStage::eNone});
-            return true;
+            reportSeeding(*entry);
         }
         return false;
     }
     if (entry->done) {
-        if (state.uploadRate > 0) {
-            entry->seedUntilMs = std::max(entry->seedUntilMs, nowMs + kAfterFetchSeedMs);
-        }
         return false;
     }
     if (state.connections == 0 && !entry->ticket.peers.empty() && nowMs - entry->dialedAtMs >= kRedialMs) {
@@ -876,6 +958,17 @@ void TorrentShelf::report(const Entry& entry, const TransferEvent& event) const
     if (!entry.listedOnly()) {
         onEvent_(event);
     }
+}
+
+void TorrentShelf::reportSeeding(const Entry& entry) const
+{
+    if (entry.kind != kKindShare || entry.work != nullptr) {
+        return;
+    }
+    const TransferStage stage = !entry.stopped ? TransferStage::eSeeding
+        : entry.dataPresent()                  ? TransferStage::eNotSeeded
+                                               : TransferStage::eFileMissing;
+    report(entry, TransferEvent{entry.fileId, entry.peer, TransferState::eRequested, 0, entry.size, {}, stage});
 }
 
 void TorrentShelf::save()

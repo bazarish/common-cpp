@@ -778,6 +778,8 @@ public:
         const std::string& announcedSha256, const std::filesystem::path& dest);
 
     void cancelTransfer(const std::string& e2eId);
+    // A file this account shared in a chat, seeded again for a while when it is still there.
+    void seedAgain(const std::string& e2eId);
 
     std::vector<TorrentItem> downloads();
     void addDownloadMagnet(const std::string& magnet, const std::filesystem::path& folder);

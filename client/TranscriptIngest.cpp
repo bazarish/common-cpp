@@ -149,7 +149,8 @@ bool TranscriptIngest::takeIn(const IncomingMessage& message)
         && listAsked_.count(peer) == 0) {
         askMemberList(peer);
     }
-    if (type == kTypeGroupState || type == kTypePresenceSchedule || type == kTypeGroupMembersAsk) {
+    if (type == kTypeGroupState || type == kTypePresenceSchedule || type == kTypeGroupMembersAsk
+        || type == kTypeFileSeed) {
         return true;
     }
     if (type == kTypeGroupMembers) {

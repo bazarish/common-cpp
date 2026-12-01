@@ -3,7 +3,6 @@
 #include "TorrentShelf.hpp"
 
 #include <bazarish/Bytes.hpp>
-#include <bazarish/Clock.hpp>
 #include <bazarish/I2p.hpp>
 #include <bazarish/I2pTorrents.hpp>
 #include <bazarish/SecretBytes.hpp>
@@ -26,7 +25,6 @@ namespace {
 
 constexpr seconds kRouterWait{600};
 constexpr seconds kReportEvery{10};
-constexpr std::int64_t kShareMs = 60 * 60 * 1000;
 
 const char* phaseName(const i2p::TorrentPhase phase)
 {
@@ -126,7 +124,7 @@ int main(int argc, char** argv)
                     static_cast<unsigned long long>(shared->size));
             });
         const std::filesystem::path path = argv[4];
-        shelf.share("s", "peer", path, path.filename().string(), nowMillis() + kShareMs);
+        shelf.share("s", "peer", path, path.filename().string());
         for (;;) {
             reportShelf(shelf, start);
             std::this_thread::sleep_for(kReportEvery);
@@ -169,7 +167,7 @@ int main(int argc, char** argv)
         bool told = false;
         for (;;) {
             if (!told) {
-                if (const auto shared = shelf.pass("s", 0)) {
+                if (const auto shared = shelf.pass("s")) {
                     std::printf("[torrent] magnet=magnet:?xt=urn:btih:%s peer=%s\n",
                         shared->ticket.infoHash.c_str(), shared->ticket.peers.front().c_str());
                     told = true;

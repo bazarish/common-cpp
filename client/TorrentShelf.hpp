@@ -29,7 +29,6 @@ struct TorrentTicket {
     std::string infoHash;
     std::string key;
     std::vector<std::string> peers;
-    std::int64_t untilMs = 0;
 };
 
 nlohmann::json torrentTicketToJson(const TorrentTicket& ticket);
@@ -88,7 +87,7 @@ public:
 
     // An encrypted torrent of the file or folder, for the chat with peer.
     void share(const std::string& fileId, const std::string& peer,
-        const std::filesystem::path& path, const std::string& name, std::int64_t untilMs);
+        const std::filesystem::path& path, const std::string& name);
     // A plain torrent of the file or folder, seeded while listed.
     void seed(const std::string& id, const std::filesystem::path& path);
     // dest is the file, or with files the folder they are saved in.
@@ -98,8 +97,12 @@ public:
     // A plain torrent by a magnet link or a .torrent file, saved into the folder under its own name.
     void addMagnet(const std::string& id, const std::string& magnet, const std::filesystem::path& folder);
     void addTorrentFile(const std::string& id, const Bytes& torrentFile, const std::filesystem::path& folder);
-    // The torrent as it is, seeded on from this account at least until untilMs.
-    std::optional<SharedFile> pass(const std::string& id, std::int64_t untilMs);
+    // The torrent as it is, seeded on from this account for a while.
+    std::optional<SharedFile> pass(const std::string& id);
+    // A torrent shared in a chat is seeded again for a while when its data is still there.
+    void seedAgain(const std::string& fileId);
+    void seedAsked(const std::string& infoHash);
+    void tellSeeding();
     std::vector<TorrentItem> items();
     // Stops it and takes it off the list; a part not yet whole is deleted, the rest stays. Gives its chat.
     std::optional<std::string> drop(const std::string& fileId);
@@ -112,6 +115,7 @@ private:
     static void runWork(const std::shared_ptr<Work>& work,
         const std::function<void(const std::stop_token&)>& job, const std::stop_token& stop);
 
+    std::vector<std::shared_ptr<Entry>> listed();
     void run(const std::stop_token& stop);
     void build(const std::shared_ptr<Entry>& entry, const std::string& torrentName);
     void list(std::shared_ptr<Entry> entry);
@@ -124,6 +128,8 @@ private:
     // True when the saved state changed.
     bool settle(const std::shared_ptr<Entry>& entry, std::int64_t nowMs);
     void report(const Entry& entry, const TransferEvent& event) const;
+    void reseed(Entry& entry, std::int64_t nowMs);
+    void reportSeeding(const Entry& entry) const;
     void save();
 
     bazarish::i2p::Router& router_;
