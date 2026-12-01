@@ -61,6 +61,8 @@ std::unique_ptr<i2p::Router> startRouter(const std::string& dir)
     return router;
 }
 
+const client::TorrentShelf::AskSeedFn noAsk = [](const std::string&, const std::string&) {};
+
 void report(const i2p::TorrentHost& host, const steady_clock::time_point start)
 {
     for (const i2p::TorrentState& state : host.states()) {
@@ -122,7 +124,8 @@ int main(int argc, char** argv)
                 std::ofstream(out) << ticket.dump();
                 std::printf("[torrent] shared files=%zu size=%llu\n", shared->files.size(),
                     static_cast<unsigned long long>(shared->size));
-            });
+            },
+            noAsk);
         const std::filesystem::path path = argv[4];
         shelf.share("s", "peer", path, path.filename().string());
         for (;;) {
@@ -144,7 +147,7 @@ int main(int argc, char** argv)
                     ended = 2;
                 }
             },
-            [](const std::string&) {}, [](const std::string&, const std::optional<client::SharedFile>&) {});
+            [](const std::string&) {}, [](const std::string&, const std::optional<client::SharedFile>&) {}, noAsk);
         shelf.fetch("f", "peer", client::torrentTicketFromJson(ticket.at("ticket")),
             ticket.at("name").get<std::string>(), ticket.at("sha256").get<std::string>(),
             ticket.at("size").get<std::uint64_t>(),
@@ -162,7 +165,7 @@ int main(int argc, char** argv)
     if (mode == "seed-plain" && argc == 5) {
         const auto router = startRouter(argv[2]);
         client::TorrentShelf shelf(*router, argv[3], "torrent smoke", [](const client::TransferEvent&) {},
-            [](const std::string&) {}, [](const std::string&, const std::optional<client::SharedFile>&) {});
+            [](const std::string&) {}, [](const std::string&, const std::optional<client::SharedFile>&) {}, noAsk);
         shelf.seed("s", argv[4]);
         bool told = false;
         for (;;) {
@@ -180,7 +183,7 @@ int main(int argc, char** argv)
     if (mode == "magnet" && argc == 6) {
         const auto router = startRouter(argv[2]);
         client::TorrentShelf shelf(*router, argv[3], "torrent smoke", [](const client::TransferEvent&) {},
-            [](const std::string&) {}, [](const std::string&, const std::optional<client::SharedFile>&) {});
+            [](const std::string&) {}, [](const std::string&, const std::optional<client::SharedFile>&) {}, noAsk);
         shelf.addMagnet("m", argv[4], argv[5]);
         for (;;) {
             reportShelf(shelf, start);

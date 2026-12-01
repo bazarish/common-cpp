@@ -38,6 +38,8 @@ constexpr std::int64_t kAfterFetchSeedMs = 5 * 60 * 1000;
 constexpr std::int64_t kSeedPastUploadMs = 5 * 60 * 1000;
 // i2pd dials a ticket's peers once, as it would a tracker's answer; the ticket is asked again this often.
 constexpr std::int64_t kRedialMs = 30 * 1000;
+constexpr std::int64_t kAskSeedEveryMs = 10 * 60 * 1000;
+constexpr std::uint16_t kNoPort = 0;
 constexpr std::size_t kInfoHashHexChars = 2 * bazarish::i2p::kInfoHashBytes;
 constexpr std::size_t kKeyHexChars = 2 * kTorrentKeyBytes;
 constexpr std::size_t kMaxTicketPeers = 8;
@@ -160,6 +162,20 @@ void removeEmptyFolders(const std::filesystem::path& root)
     }
 }
 
+nlohmann::json dhtNodeToJson(const bazarish::i2p::DhtNode& node)
+{
+    return {{"host", node.host}, {"port", node.port}};
+}
+
+bazarish::i2p::DhtNode dhtNodeFromJson(const nlohmann::json& json)
+{
+    bazarish::i2p::DhtNode node{json.at("host").get<std::string>(), json.at("port").get<std::uint16_t>()};
+    if (!isPlainB32(node.host) || node.port == kNoPort) {
+        throw std::invalid_argument("a DHT node is a plain b32 and a port");
+    }
+    return node;
+}
+
 std::shared_ptr<const TorrentCipher> cipherOf(const std::string& key)
 {
     return key.empty() ? nullptr : std::make_shared<const TorrentCipher>(SecretBytes(fromHex(key)));
@@ -223,6 +239,9 @@ nlohmann::json torrentTicketToJson(const TorrentTicket& ticket)
     if (!ticket.key.empty()) {
         json["key"] = ticket.key;
     }
+    if (ticket.dht.has_value()) {
+        json["dht"] = dhtNodeToJson(*ticket.dht);
+    }
     return json;
 }
 
@@ -232,13 +251,16 @@ TorrentTicket torrentTicketFromJson(const nlohmann::json& json)
     ticket.infoHash = json.at("infohash").get<std::string>();
     ticket.key = json.value("key", std::string());
     ticket.peers = json.at("peers").get<std::vector<std::string>>();
+    if (json.contains("dht")) {
+        ticket.dht = dhtNodeFromJson(json.at("dht"));
+    }
     if (!isHex(ticket.infoHash, kInfoHashHexChars)
         || (!ticket.key.empty() && !isHex(ticket.key, kKeyHexChars))) {
         throw std::invalid_argument("a torrent's info hash or key is malformed");
     }
-    if (ticket.peers.empty() || ticket.peers.size() > kMaxTicketPeers
+    if ((ticket.peers.empty() && !ticket.dht.has_value()) || ticket.peers.size() > kMaxTicketPeers
         || !std::all_of(ticket.peers.begin(), ticket.peers.end(), isPlainB32)) {
-        throw std::invalid_argument("a torrent names one to eight plain b32 peers");
+        throw std::invalid_argument("a torrent names a DHT node or one to eight plain b32 peers");
     }
     return ticket;
 }
@@ -273,6 +295,7 @@ struct TorrentShelf::Entry {
     std::int64_t seedUntilMs = 0;
     std::int64_t addedAtMs = 0;
     std::int64_t dialedAtMs = 0;
+    std::int64_t askedAtMs = 0;
     bazarish::i2p::TorrentState state;
     std::shared_ptr<const TorrentCipher> cipher;
     // Kept with the torrent: a ticket names its b32 until the ticket ends.
@@ -306,13 +329,14 @@ struct TorrentShelf::Entry {
 };
 
 TorrentShelf::TorrentShelf(bazarish::i2p::Router& router, std::filesystem::path stateRoot,
-    std::string accountLabel, TransferEventFn onEvent, PersistFn persist, SharedFn onShared)
+    std::string accountLabel, TransferEventFn onEvent, PersistFn persist, SharedFn onShared, AskSeedFn askSeed)
     : router_(router)
     , stateRoot_(std::move(stateRoot))
     , accountLabel_(std::move(accountLabel))
     , onEvent_(std::move(onEvent))
     , persist_(std::move(persist))
     , onShared_(std::move(onShared))
+    , askSeed_(std::move(askSeed))
     , poller_([this](const std::stop_token& stop) { run(stop); })
 {
 }
@@ -344,6 +368,9 @@ void TorrentShelf::restore(const std::string& saved)
         entry->ticket.infoHash = ticket.at("infohash").get<std::string>();
         entry->ticket.key = ticket.value("key", std::string());
         entry->ticket.peers = ticket.at("peers").get<std::vector<std::string>>();
+        if (ticket.contains("dht")) {
+            entry->ticket.dht = dhtNodeFromJson(ticket.at("dht"));
+        }
         entry->name = item.at("name").get<std::string>();
         entry->sha256 = item.at("sha256").get<std::string>();
         entry->size = item.at("size").get<std::uint64_t>();
@@ -583,6 +610,7 @@ void TorrentShelf::seedAsked(const std::string& infoHash)
         const auto found = std::find_if(entries_.begin(), entries_.end(),
             [&](const auto& listed) { return listed.second->ticket.infoHash == infoHash; });
         if (found == entries_.end()) {
+            bazarish::log::info("torrents: asked to seed a torrent this device does not hold");
             return;
         }
         entry = found->second;
@@ -596,6 +624,7 @@ void TorrentShelf::reseed(Entry& entry, const std::int64_t nowMs)
         return;
     }
     if (!entry.dataPresent()) {
+        bazarish::log::info("torrents: not seeding {} again: its data is gone", entry.fileId);
         if (!entry.stopped) {
             halt(entry, {});
             save();
@@ -704,9 +733,9 @@ void TorrentShelf::open(Entry& entry)
     config.label = entry.kind == kKindShare ? "Shared file" : "Fetched file";
     config.accountLabel = accountLabel_;
     config.stateDir = stateRoot_ / entry.fileId;
-    // An encrypted torrent is never announced: its peers come with its ticket.
+    // An encrypted torrent is announced only at its group's node: its peers come with its ticket.
+    config.dht = entry.cipher == nullptr || entry.ticket.dht.has_value();
     if (entry.cipher == nullptr) {
-        config.dht = true;
         config.trackers.assign(kPublicTrackers.begin(), kPublicTrackers.end());
         config.trackers.insert(config.trackers.end(), entry.trackers.begin(), entry.trackers.end());
     }
@@ -736,6 +765,9 @@ void TorrentShelf::open(Entry& entry)
         entry.dialedAtMs = nowMillis();
     }
     entry.host->add(add);
+    if (entry.kind == kKindFetch && entry.ticket.dht.has_value()) {
+        entry.host->findPeers(add.infoHash, *entry.ticket.dht);
+    }
     if (entry.kind == kKindShare) {
         entry.ticket.peers = {entry.host->host()};
     }
@@ -919,9 +951,19 @@ bool TorrentShelf::settle(const std::shared_ptr<Entry>& entry, const std::int64_
     if (entry->done) {
         return false;
     }
-    if (state.connections == 0 && !entry->ticket.peers.empty() && nowMs - entry->dialedAtMs >= kRedialMs) {
-        entry->host->connect(bazarish::i2p::torrentHashFromText(entry->ticket.infoHash), entry->ticket.peers);
+    if (state.connections == 0 && nowMs - entry->dialedAtMs >= kRedialMs) {
+        const bazarish::i2p::TorrentHash infoHash = bazarish::i2p::torrentHashFromText(entry->ticket.infoHash);
+        if (!entry->ticket.peers.empty()) {
+            entry->host->connect(infoHash, entry->ticket.peers);
+        }
+        if (entry->ticket.dht.has_value()) {
+            entry->host->findPeers(infoHash, *entry->ticket.dht);
+        }
         entry->dialedAtMs = nowMs;
+    }
+    if (state.connections == 0 && !entry->listedOnly() && nowMs - entry->askedAtMs >= kAskSeedEveryMs) {
+        askSeed_(entry->peer, entry->ticket.infoHash);
+        entry->askedAtMs = nowMs;
     }
     if (entry->cipher == nullptr && entry->size == 0 && state.length > 0) {
         entry->size = state.length;

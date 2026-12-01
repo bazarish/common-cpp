@@ -13,6 +13,7 @@
 #include "HTTP.h"
 #include "Identity.h"
 #include "Torrents.h"
+#include "TorrentsDHT.h"
 #include "TorrentsTunnel.h"
 
 #include <algorithm>
@@ -208,6 +209,48 @@ public:
                     });
             });
         }
+    }
+
+    void findPeers(const TorrentHash& infoHash, const DhtNode& node) override
+    {
+        requireRunning();
+        const i2pd::data::IdentHash ident = *identsOf({node.host}).begin();
+        const std::shared_ptr<i2pd::torrents::TorrentsTunnel> tunnel = tunnel_;
+        boost::asio::post(tunnel->GetService(), [tunnel, ident, port = node.port, hash = toI2pd(infoHash)]() {
+            const std::unique_ptr<i2pd::torrents::TorrentsDHT>& dht = tunnel->GetDHT();
+            const std::shared_ptr<i2pd::torrents::Torrent> torrent = tunnel->FindTorrent(hash);
+            if (dht == nullptr || torrent == nullptr) {
+                return;
+            }
+            // The node joins the table once it answers; until then the lookup finds no one to ask.
+            dht->SendPingQuery(ident, port);
+            dht->GetPeersAndAnnounce(torrent);
+        });
+    }
+
+    std::optional<DhtNode> dhtNode() const override
+    {
+        requireRunning();
+        return onService<std::optional<DhtNode>>(*tunnel_, [tunnel = tunnel_, host = host_]() -> std::optional<DhtNode> {
+            const std::unique_ptr<i2pd::torrents::TorrentsDHT>& dht = tunnel->GetDHT();
+            if (dht == nullptr) {
+                return std::nullopt;
+            }
+            dht->Persist();
+            return DhtNode{host, dht->GetPort()};
+        });
+    }
+
+    void addDhtPeer(const TorrentHash& infoHash, const std::string& peer) override
+    {
+        requireRunning();
+        const i2pd::data::IdentHash ident = *identsOf({peer}).begin();
+        const std::shared_ptr<i2pd::torrents::TorrentsTunnel> tunnel = tunnel_;
+        boost::asio::post(tunnel->GetService(), [tunnel, ident, hash = toI2pd(infoHash)]() {
+            if (const std::unique_ptr<i2pd::torrents::TorrentsDHT>& dht = tunnel->GetDHT(); dht != nullptr) {
+                dht->AddPeer(hash, ident);
+            }
+        });
     }
 
     std::vector<TorrentState> states() const override

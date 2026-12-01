@@ -1247,6 +1247,8 @@ private:
         TransferEventFn onEvent;
         // Files read and seeded, their messages not yet sent.
         std::vector<std::pair<std::string, std::optional<SharedFile>>> shared;
+        // Chats and the info hashes they are asked to seed, the asks not yet sent.
+        std::vector<std::pair<std::string, std::string>> seedAsks;
     };
     // A file message waiting for its torrent to be made.
     struct PendingShare {
@@ -1262,6 +1264,7 @@ private:
     };
     std::map<std::string, PendingShare> pendingShares_;
     void sendSharedFiles();
+    void sendSeedAsks();
     static void emitTransferTo(TransferRegistry& registry, const TransferEvent& event);
     std::shared_ptr<TransferRegistry> transfers_ = std::make_shared<TransferRegistry>();
     // After transfers_: its thread reports there until it stops.

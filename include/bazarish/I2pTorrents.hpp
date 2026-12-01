@@ -9,6 +9,7 @@
 #include <filesystem>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -48,6 +49,12 @@ struct TorrentAdd {
     std::vector<std::string> peers;
 };
 
+// A torrent DHT node: a b32 and the port its DHT answers at.
+struct DhtNode {
+    std::string host;
+    std::uint16_t port = 0;
+};
+
 enum class TorrentPhase { eFetchingInfo, eChecking, eDownloading, eSeeding, eStopped, eFailed };
 
 struct TorrentDataFile {
@@ -82,6 +89,12 @@ public:
     virtual bool ready() const = 0;
     virtual void add(const TorrentAdd& torrent) = 0;
     virtual void connect(const TorrentHash& infoHash, const std::vector<std::string>& peers) = 0;
+    // Asks node for the torrent's peers and announces this host there.
+    virtual void findPeers(const TorrentHash& infoHash, const DhtNode& node) = 0;
+    // This host's own DHT node, saved so its port outlives a restart; nothing without a DHT.
+    virtual std::optional<DhtNode> dhtNode() const = 0;
+    // This host's DHT tells anyone asking that peer holds the torrent.
+    virtual void addDhtPeer(const TorrentHash& infoHash, const std::string& peer) = 0;
     virtual std::vector<TorrentState> states() const = 0;
     virtual void stop() = 0;
 };

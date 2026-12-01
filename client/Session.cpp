@@ -3945,10 +3945,6 @@ void Session::sendFile(const std::string& peerFingerprint, const std::string& lo
             return;
         }
     }
-    if (isGroupHost(peerFingerprint)) {
-        throw std::invalid_argument("a group takes no folder and a file of at most "
-            + std::to_string(kMaxMediaBytes) + " bytes: its bytes travel inside the message");
-    }
     if (isSavedChat(peerFingerprint)) {
         throw std::runtime_error("a file cannot be kept in Saved messages: its bytes travel"
             " between the two devices in a conversation, so there would be nothing to open"
@@ -4116,6 +4112,23 @@ void Session::sendSharedFiles()
     }
 }
 
+void Session::sendSeedAsks()
+{
+    std::vector<std::pair<std::string, std::string>> asks;
+    {
+        const std::lock_guard<std::mutex> lock(transfers_->mutex);
+        asks.swap(transfers_->seedAsks);
+    }
+    for (const auto& [peer, infoHash] : asks) {
+        try {
+            sendContent(peer, envelope(kTypeFileSeed, newMessageId(), {{"infohash", infoHash}}));
+        } catch (const std::exception& error) {
+            bazarish::log::warn("the ask to seed a file was not sent to {}: {}", bazarish::log::redact(peer),
+                error.what());
+        }
+    }
+}
+
 TorrentShelf& Session::torrentShelf()
 {
     if (torrents_ == nullptr) {
@@ -4138,6 +4151,16 @@ TorrentShelf& Session::torrentShelf()
                     {
                         const std::lock_guard<std::mutex> lock(held->mutex);
                         held->shared.emplace_back(fileId, shared);
+                    }
+                    (*news)();
+                }
+            },
+            [registry = std::weak_ptr<TransferRegistry>(transfers_), news = courierNews_](
+                const std::string& peer, const std::string& infoHash) {
+                if (const std::shared_ptr<TransferRegistry> held = registry.lock()) {
+                    {
+                        const std::lock_guard<std::mutex> lock(held->mutex);
+                        held->seedAsks.emplace_back(peer, infoHash);
                     }
                     (*news)();
                 }
@@ -4496,8 +4519,6 @@ void Session::requestFile(const std::string& peerFingerprint, const std::string&
         || found->second.sha256 != announcedSha256) {
         throw LocalError(LocalFailure::eFileGone, "this file was not offered by this contact");
     }
-    sendContent(peerFingerprint,
-        envelope(kTypeFileSeed, newMessageId(), {{"infohash", found->second.ticket.infoHash}}));
     torrentShelf().fetch(e2eId, peerFingerprint, found->second.ticket, found->second.name,
         found->second.sha256, found->second.size, found->second.files, dest);
 }
@@ -4528,8 +4549,8 @@ void Session::seedDownload(const std::filesystem::path& path)
 void Session::shareDownload(const std::string& peerFingerprint, const std::string& id,
     const std::string& e2eId, const DeliveryWatch& watch)
 {
-    if (isGroupHost(peerFingerprint) || isSavedChat(peerFingerprint)) {
-        throw std::invalid_argument("a torrent goes only to a contact");
+    if (isSavedChat(peerFingerprint)) {
+        throw std::invalid_argument("a torrent goes to a contact or a group");
     }
     const std::optional<SharedFile> shared = torrentShelf().pass(id);
     if (!shared.has_value()) {
@@ -5763,6 +5784,7 @@ void Session::flushPendingEchoes()
 {
     takeDeviceListIfMoved();
     sendSharedFiles();
+    sendSeedAsks();
     if (!switchedOff_ && !outbox_.empty()) {
         resumeDeliveries();
     }

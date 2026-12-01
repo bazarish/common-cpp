@@ -29,6 +29,8 @@ struct TorrentTicket {
     std::string infoHash;
     std::string key;
     std::vector<std::string> peers;
+    // A group host's node, where the peers of a file posted in the group are found.
+    std::optional<bazarish::i2p::DhtNode> dht;
 };
 
 nlohmann::json torrentTicketToJson(const TorrentTicket& ticket);
@@ -75,10 +77,12 @@ class TorrentShelf {
 public:
     using PersistFn = std::function<void(const std::string&)>;
     using SharedFn = std::function<void(const std::string& fileId, const std::optional<SharedFile>& shared)>;
+    using AskSeedFn = std::function<void(const std::string& peer, const std::string& infoHash)>;
 
-    // onShared is told on the shelf's thread once a shared file is seeded, or with nothing when it cannot be.
-    TorrentShelf(bazarish::i2p::Router& router, std::filesystem::path stateRoot,
-        std::string accountLabel, TransferEventFn onEvent, PersistFn persist, SharedFn onShared);
+    // onShared is told on the shelf's thread once a shared file is seeded, or with nothing when it cannot be;
+    // askSeed, when a file fetched from a chat has no peers, to ask that chat to seed it.
+    TorrentShelf(bazarish::i2p::Router& router, std::filesystem::path stateRoot, std::string accountLabel,
+        TransferEventFn onEvent, PersistFn persist, SharedFn onShared, AskSeedFn askSeed);
     ~TorrentShelf();
     TorrentShelf(const TorrentShelf&) = delete;
     TorrentShelf& operator=(const TorrentShelf&) = delete;
@@ -138,6 +142,7 @@ private:
     const TransferEventFn onEvent_;
     const PersistFn persist_;
     const SharedFn onShared_;
+    const AskSeedFn askSeed_;
     // Held through every change and every poll, so a torrent never stops under a poll.
     std::mutex busy_;
     std::mutex mutex_;
