@@ -570,13 +570,7 @@ std::optional<SharedFile> TorrentShelf::pass(const std::string& id)
     SharedFile shared;
     shared.ticket = entry->ticket;
     shared.ticket.peers = {entry->host->host()};
-    for (const std::string& peer : entry->ticket.peers) {
-        if (shared.ticket.peers.size() < kMaxTicketPeers
-            && std::find(shared.ticket.peers.begin(), shared.ticket.peers.end(), peer)
-                == shared.ticket.peers.end()) {
-            shared.ticket.peers.push_back(peer);
-        }
-    }
+    shared.ticket.dht.reset();
     shared.name = entry->name.empty() ? entry->state.name : entry->name;
     shared.sha256 = entry->sha256;
     shared.size = size;

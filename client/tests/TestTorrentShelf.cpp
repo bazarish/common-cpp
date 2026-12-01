@@ -36,6 +36,7 @@ constexpr std::size_t kLongNameBytes = 230;
 // Longer than one poll of the shelf.
 constexpr std::chrono::seconds kPollWindow{3};
 constexpr std::uint16_t kDhtPort = 6881;
+constexpr std::size_t kB32Chars = 52;
 constexpr char kTrackerB32[] = "http://w7tpbzncbcocrqtwwm3nezhnnsw4ozadvi2hmvzdhrqzfxfum7wa.b32.i2p/a";
 constexpr char kTrackerByName[] = "http://tracker.example.i2p/a";
 
@@ -514,6 +515,9 @@ try {
             fetched[0]["fileId"] = "g9";
             fetched[0]["path"] = copy.string();
             fetched[0]["done"] = false;
+            const std::string source = std::string(kB32Chars, 'a') + ".b32.i2p";
+            fetched[0]["ticket"]["peers"] = {source};
+            fetched[0]["ticket"]["dht"] = {{"host", source}, {"port", kDhtPort}};
             Recorder fetchEvents;
             Saved fetchSaved;
             SharedSeen none;
@@ -527,6 +531,9 @@ try {
                 CHECK(fetchedItem.folder && fetchedItem.path == copy);
                 CHECK(fetchedItem.state.files.size() == albumFiles.size());
                 CHECK(fetchedItem.state.files.back().length == kFileBytes);
+                const SharedFile forwarded = *checking.pass("g9");
+                CHECK(forwarded.ticket.peers.size() == 1 && forwarded.ticket.peers.front() != source);
+                CHECK(!forwarded.ticket.dht.has_value());
             }
         }
     }
