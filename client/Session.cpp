@@ -392,6 +392,7 @@ constexpr std::size_t kHashChunkBytes = 64 * 1024;
 constexpr int kPublishWaitSeconds = 180;
 constexpr char kTorrentsRow[] = "torrents";
 constexpr char kOfferedFilesRow[] = "offered-files";
+constexpr char kGroupDhtKeysRow[] = "group-dht-keys";
 
 std::string guessMime(const fs::path& path)
 {
@@ -740,8 +741,8 @@ nlohmann::json relayedEnvelopeFrom(const std::string& from, const RelayedPost& p
         inner = envelopeFrom(
             from, kTypeAudio, post.id, {{"audio", audioBody(post.durationMs, post.media)}});
     } else if (post.type == kTypeFile) {
-        inner = envelopeFrom(
-            from, kTypeFile, post.id, {{"file", fileBody(post.mediaName, post.mime, post.media)}});
+        inner = envelopeFrom(from, kTypeFile, post.id,
+            {{"file", post.fileOffer.is_null() ? fileBody(post.mediaName, post.mime, post.media) : post.fileOffer}});
         putMediaExtras(inner, MediaExtras{post.text, post.partOf});
     } else if (post.type == "text") {
         inner = envelopeFrom(from, "text", post.id, {{"text", post.text}});
@@ -4112,6 +4113,30 @@ void Session::sendSharedFiles()
     }
 }
 
+void Session::askToSeed(const std::string& peerFingerprint, const std::string& infoHash)
+{
+    sendContent(peerFingerprint, envelope(kTypeFileSeed, newMessageId(), {{"infohash", infoHash}}));
+}
+
+std::shared_ptr<bazarish::i2p::TorrentHost> Session::openGroupDht()
+{
+    bazarish::i2p::Router& router = i2pRouter();
+    if (!router.capabilities().torrents) {
+        throw LocalError(LocalFailure::eNoTorrents,
+            "a group takes files over the message limit only with the built-in I2P router");
+    }
+    if (!db_->has(kGroupDhtKeysRow)) {
+        db_->putText(kGroupDhtKeysRow, toBase64(bazarish::i2p::Keys::generate().blob()));
+    }
+    bazarish::i2p::TorrentHostConfig config;
+    config.label = "Group files";
+    config.accountLabel = accountLabel();
+    config.stateDir = accountPath_.parent_path() / ".torrents" / accountPath_.stem() / "group-dht";
+    config.dht = true;
+    fs::create_directories(config.stateDir);
+    return router.openTorrents(config, bazarish::i2p::Keys::fromBlob(fromBase64(db_->text(kGroupDhtKeysRow))));
+}
+
 void Session::sendSeedAsks()
 {
     std::vector<std::pair<std::string, std::string>> asks;
@@ -4121,7 +4146,7 @@ void Session::sendSeedAsks()
     }
     for (const auto& [peer, infoHash] : asks) {
         try {
-            sendContent(peer, envelope(kTypeFileSeed, newMessageId(), {{"infohash", infoHash}}));
+            askToSeed(peer, infoHash);
         } catch (const std::exception& error) {
             bazarish::log::warn("the ask to seed a file was not sent to {}: {}", bazarish::log::redact(peer),
                 error.what());
@@ -5076,6 +5101,7 @@ std::vector<IncomingMessage> Session::takeIn(
                             if (!files.empty() || message.attachmentMime == kFolderMime) {
                                 message.attachmentMime = files.empty() ? std::string() : std::string(kFolderMime);
                             }
+                            message.fileOfferJson = file.dump();
                             offeredFiles_[message.e2eId] = OfferedFile{message.fromFingerprint,
                                 torrentTicketFromJson(file.at("torrent")), message.attachmentName,
                                 message.attachmentRef, message.attachmentSize, std::move(files)};
@@ -5389,8 +5415,9 @@ std::vector<IncomingMessage> Session::takeIn(
                         message.contentType = type;
                     } else if (type == kTypeFileSeed) {
                         message.contentType = type;
+                        message.refId = body.at("infohash").get<std::string>();
                         if (!fromOurselves && !message.sentByUs && torrents_ != nullptr) {
-                            torrents_->seedAsked(body.at("infohash").get<std::string>());
+                            torrents_->seedAsked(message.refId);
                         }
                     } else if (type == kTypePresenceSchedule) {
                         message.contentType = type;

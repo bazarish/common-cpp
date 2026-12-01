@@ -172,6 +172,8 @@ struct RelayedPost {
     std::string author;
     bool contactable = false;
     bool fromHost = false;
+    // A file announced as a torrent: the `file` body to relay in place of one carrying media.
+    nlohmann::json fileOffer;
     MemberListLetter members;
 };
 
@@ -241,6 +243,8 @@ struct IncomingMessage {
     bool contactable = false;
     bool fromHost = false;
     std::string groupReactionsJson;
+    // A file announced as a torrent: its `file` body as it came.
+    std::string fileOfferJson;
     std::optional<MemberListLetter> memberList;
     std::int64_t timerSeconds = kChatTimerOff;
 };
@@ -772,6 +776,11 @@ public:
     bool canWriteTo(const std::string& peerFingerprint) const;
 
     std::string deliveryIdFor(const std::string& e2eId, const std::string& mailbox) const;
+
+    // Asks peer to seed the torrent of infoHash; a group host passes it to the author.
+    void askToSeed(const std::string& peerFingerprint, const std::string& infoHash);
+    // A group host's DHT node for the files posted in the group, at the same b32 after a restart.
+    std::shared_ptr<bazarish::i2p::TorrentHost> openGroupDht();
 
     // Fetches a file or folder announced as a torrent into dest, a path on this device.
     void requestFile(const std::string& peerFingerprint, const std::string& e2eId,
