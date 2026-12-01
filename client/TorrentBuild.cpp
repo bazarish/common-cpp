@@ -288,7 +288,10 @@ std::vector<FolderFile> listFolder(const std::filesystem::path& folder)
         }
         std::string path;
         for (const std::filesystem::path& part : entry.path().lexically_relative(folder)) {
-            path += (path.empty() ? "" : "/") + utf8OfPath(part);
+            if (!path.empty()) {
+                path += '/';
+            }
+            path += utf8OfPath(part);
         }
         files.push_back(FolderFile{std::move(path), entry.file_size()});
     }
