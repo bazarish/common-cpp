@@ -793,6 +793,12 @@ public:
     std::shared_ptr<bazarish::i2p::TorrentHost> openGroupDht();
     std::shared_ptr<bazarish::i2p::TorrentHost> openSeedHost(const Bytes& keys, const std::filesystem::path& stateDir);
 
+    void sendMedia(const std::string& peerFingerprint, const std::string& location, const std::string& type,
+        const SecretBytes& key, const std::string& e2eId, const DeliveryWatch& watch, const std::string& replyTo = {},
+        bool forwarded = false, const std::string& after = {});
+    void requestMedia(const std::string& peerFingerprint, const std::string& e2eId);
+    std::filesystem::path mediaDir() const;
+
     // Fetches a file or folder announced as a torrent into dest, a path on this device.
     void requestFile(const std::string& peerFingerprint, const std::string& e2eId,
         const std::string& announcedSha256, const std::filesystem::path& dest);

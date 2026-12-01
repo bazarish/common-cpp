@@ -1,6 +1,8 @@
 // Bazarish project (c) 2026
 #include "Session.hpp"
+
 #include "MediaKeys.hpp"
+#include "MediaStore.hpp"
 #include "MessageTypes.hpp"
 
 #include "LoginSigner.hpp"
@@ -489,7 +491,7 @@ bool echoesToOwnDevices(const nlohmann::json& inner)
     static const std::set<std::string> kEchoed{
         "text", "image", "audio", "edit", "delete", "reaction", "chat.clear", "chat.timer"};
     const std::string type = inner.value("type", std::string());
-    if (type == kTypeFile) {
+    if (type == kTypeFile || type == kTypeVideo || type == kTypeMusic) {
         return inner.at("file").contains("data");
     }
     return kEchoed.find(type) != kEchoed.end();
@@ -741,8 +743,8 @@ nlohmann::json relayedEnvelopeFrom(const std::string& from, const RelayedPost& p
     } else if (post.type == kTypeAudio) {
         inner = envelopeFrom(
             from, kTypeAudio, post.id, {{"audio", audioBody(post.durationMs, post.media)}});
-    } else if (post.type == kTypeFile) {
-        inner = envelopeFrom(from, kTypeFile, post.id,
+    } else if (post.type == kTypeFile || post.type == kTypeVideo || post.type == kTypeMusic) {
+        inner = envelopeFrom(from, post.type, post.id,
             {{"file", post.fileOffer.is_null() ? fileBody(post.mediaName, post.mime, post.media) : post.fileOffer}});
         putMediaExtras(inner, MediaExtras{post.text, post.partOf});
     } else if (post.type == "text") {
@@ -4681,6 +4683,55 @@ void Session::emitTransferTo(TransferRegistry& registry, const TransferEvent& ev
     }
 }
 
+void Session::sendMedia(const std::string& peerFingerprint, const std::string& location, const std::string& type,
+    const SecretBytes& key, const std::string& e2eId, const DeliveryWatch& watch, const std::string& replyTo,
+    const bool forwarded, const std::string& after)
+{
+    if (type != kTypeVideo && type != kTypeMusic) {
+        throw std::invalid_argument("media is a video or music");
+    }
+    if (isSavedChat(peerFingerprint)) {
+        throw std::runtime_error("media cannot be kept in Saved messages");
+    }
+    const fs::path file = pathFromUtf8(location);
+    if (!fs::is_regular_file(file)) {
+        throw LocalError(LocalFailure::eFileUnreadable, "media is sent from a file on this device");
+    }
+    const std::string id = e2eId.empty() ? newMessageId() : e2eId;
+    const std::string name = files_->name(location);
+    const std::string mime = guessMime(file);
+    if (fs::file_size(file) <= kMaxMediaBytes && name.size() <= kMaxMediaNameBytes) {
+        const std::unique_ptr<FileInput> input = files_->open(location);
+        Bytes whole;
+        std::array<unsigned char, kHashChunkBytes> buffer{};
+        for (std::size_t got = input->read(buffer); got > 0; got = input->read(buffer)) {
+            whole.insert(whole.end(), buffer.begin(), buffer.begin() + static_cast<std::ptrdiff_t>(got));
+        }
+        nlohmann::json inner = envelope(type, id, {{"file", fileBody(name, mime, whole)}});
+        addReferences(inner, replyTo, forwarded, after);
+        putFile(id, whole);
+        sendContent(peerFingerprint, std::move(inner), watch, /*establishOnFirstReply=*/true, userAct());
+        return;
+    }
+    pendingShares_[id] = PendingShare{peerFingerprint, type, name, mime, watch, replyTo, forwarded, after, {}};
+    torrentShelf().shareMedia(id, peerFingerprint, file, name, type == kTypeVideo, key, mediaPathOf(mediaDir(), id));
+}
+
+void Session::requestMedia(const std::string& peerFingerprint, const std::string& e2eId)
+{
+    const auto found = offeredFiles_.find(e2eId);
+    if (found == offeredFiles_.end() || found->second.peer != peerFingerprint || found->second.ticket.key.empty()) {
+        throw LocalError(LocalFailure::eFileGone, "this media was not offered by this contact");
+    }
+    torrentShelf().fetchMedia(e2eId, peerFingerprint, found->second.ticket, found->second.name,
+        found->second.sha256, found->second.size, mediaPathOf(mediaDir(), e2eId));
+}
+
+fs::path Session::mediaDir() const
+{
+    return mediaDirOf(accountPath_);
+}
+
 void Session::requestFile(const std::string& peerFingerprint, const std::string& e2eId,
     const std::string& announcedSha256, const std::filesystem::path& dest)
 {
@@ -5224,9 +5275,12 @@ std::vector<IncomingMessage> Session::takeIn(
                         message.attachmentDurationMs = audio.value("durationMs", std::int64_t{0});
                         const nlohmann::json::binary_t& data = audio.at("data").get_binary();
                         putVoice(message.e2eId, Bytes(data.begin(), data.end()));
-                    } else if (type == kTypeFile) {
+                    } else if (type == kTypeFile || type == kTypeVideo || type == kTypeMusic) {
                         message.contentType = type;
                         const nlohmann::json& file = body.at("file");
+                        if (type != kTypeFile && file.contains("files")) {
+                            throw std::runtime_error("media is one file, not a folder");
+                        }
                         message.attachmentRef = file.value("sha256", std::string());
                         message.attachmentName = offeredName(file.value("name", std::string()));
                         message.attachmentMime = file.value("mime", std::string());

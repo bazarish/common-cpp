@@ -184,6 +184,7 @@ public:
             torrent->SetCipher(wanted.cipher);
         }
         torrent->SetDataPath(wanted.dataPath);
+        torrent->SetSequential(wanted.sequential);
         torrent->SetDataDir(wanted.dataDir);
         if (!wanted.layout.empty()) {
             std::vector<std::pair<std::filesystem::path, std::size_t>> layout;
@@ -283,6 +284,7 @@ public:
                 }
                 state.uploaded = torrent->GetUploaded();
                 state.downloaded = torrent->GetDownloaded();
+                state.prefix = torrent->GetCompletePrefix();
                 state.downloadRate = torrent->GetDownloadRate();
                 state.uploadRate = torrent->GetUploadRate();
                 state.connections = static_cast<int>(torrent->GetConnections().size());

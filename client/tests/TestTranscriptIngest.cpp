@@ -1,6 +1,7 @@
 // Bazarish project (c) 2026
 #include "AccountDb.hpp"
 #include "Mentions.hpp"
+#include "MediaStore.hpp"
 #include "MessageTypes.hpp"
 #include "TranscriptIngest.hpp"
 
@@ -12,6 +13,7 @@
 #include <cstdio>
 #include <exception>
 #include <filesystem>
+#include <fstream>
 #include <string>
 #include <vector>
 
@@ -68,6 +70,7 @@ constexpr std::size_t kTwoCandidates = 2;
 constexpr std::size_t kInfoHashHexChars = 40;
 constexpr std::uint64_t kSeedBytes = 4096;
 constexpr int kSeedRowsRead = 10;
+constexpr std::size_t kKeyHexChars = 64;
 
 class GroupHeard final : public IngestListener {
 public:
@@ -374,6 +377,35 @@ void checkSeedRows(const fs::path& file)
     CHECK(store.latestMessages(kPeer, kSeedRowsRead).size() == 2);
 }
 
+void checkMediaRows(const fs::path& file)
+{
+    const AccountDb account(file, "secret");
+    TranscriptStore store;
+    CHECK(store.open(file, "secret"));
+    const Notes notes;
+    IngestListener listener;
+    TranscriptIngest ingest(store, []() { return std::string(kOwn); }, notes, listener);
+    const std::string key(kKeyHexChars, 'b');
+
+    IncomingMessage video = incoming(kTypeVideo, "video-1", millisNow());
+    video.attachmentName = "clip.mp4";
+    video.attachmentSize = kSeedBytes;
+    video.fileOfferJson = nlohmann::json{{"torrent", {{"infohash", std::string(kInfoHashHexChars, 'c')},
+        {"key", key}, {"peers", nlohmann::json::array()}}}}.dump();
+    CHECK(ingest.takeIn(video));
+    CHECK(store.mediaKey("video-1") == key);
+    const fs::path stored = store.mediaPath("video-1");
+    fs::create_directories(stored.parent_path());
+    std::ofstream(stored) << "ciphertext";
+    std::ofstream(fs::path(stored).concat(kHaveSuffix)) << kSeedBytes;
+    CHECK(store.footprint().fileBytes > 0);
+
+    CHECK(store.removeById(store.idForKey(kPeer, "video-1", false)));
+    CHECK(!fs::exists(stored));
+    CHECK(!fs::exists(fs::path(stored).concat(kHaveSuffix)));
+    CHECK(store.mediaKey("video-1").empty());
+}
+
 int main()
 try {
     const testutil::ScratchDir scratch("ingest");
@@ -467,6 +499,7 @@ try {
     checkLetterBounds();
     checkGroupIngest(file);
     checkSeedRows(root / "seed.db");
+    checkMediaRows(root / "media.db");
     std::fprintf(stderr, "TestTranscriptIngest passed\n");
     return 0;
 } catch (...) {

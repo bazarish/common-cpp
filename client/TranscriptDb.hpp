@@ -172,6 +172,8 @@ public:
     std::int64_t firstUnreadId(const std::string& peer) const;
     std::vector<Reaction> reactionsFor(const std::string& peer, const std::string& target) const;
     std::optional<GroupState> groupState(const std::string& peer) const;
+    std::string mediaKey(const std::string& e2eId) const;
+    std::filesystem::path mediaPath(const std::string& e2eId) const;
     std::map<std::string, std::int64_t> groupReactionCounts(
         const std::string& peer, const std::string& target) const;
     // In the byte order of the names; the window sorts them for its language.
@@ -219,6 +221,7 @@ public:
     [[nodiscard]] bool setSavedPath(std::int64_t id, const std::string& path);
     std::int64_t seedRowId(const std::string& peer, const std::string& infoHash) const;
     [[nodiscard]] bool setText(std::int64_t id, const std::string& text);
+    [[nodiscard]] bool setMediaKey(const std::string& e2eId, const std::string& key);
     [[nodiscard]] bool setHasPicture(std::int64_t id, bool has);
     // Kept with the message it belongs to, so a retry finds it however the first try ended.
     [[nodiscard]] bool keepMedia(const std::string& key, const Bytes& bytes);
@@ -272,6 +275,7 @@ private:
     std::nullopt_t failedRow();
     // Old versions of deleted rows stay in the write-ahead log until it is emptied.
     bool dropDeletedFromLog();
+    bool sweepMedia();
     bool removeMediaOfMessage(const std::string& e2eId);
     bool removeMediaOfPeer(const std::string& peer);
     bool removeMediaOfTrimmed(const std::string& peer, int keep);

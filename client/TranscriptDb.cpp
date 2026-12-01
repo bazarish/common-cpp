@@ -4,6 +4,7 @@
 #include "AccountKey.hpp"
 #include "KeyedDatabase.hpp"
 #include "MediaKeys.hpp"
+#include "MediaStore.hpp"
 #include "MessageTypes.hpp"
 
 #include <bazarish/Clock.hpp>
@@ -30,7 +31,8 @@ namespace fs = std::filesystem;
 
 
 // What people wrote and sent; never a service note.
-constexpr std::array<const char*, 4> kExpiringTypes{kTypeText, kTypeImage, kTypeAudio, kTypeFile};
+constexpr std::array<const char*, 6> kExpiringTypes{
+    kTypeText, kTypeImage, kTypeAudio, kTypeFile, kTypeVideo, kTypeMusic};
 
 // SQLite reads every index entry for a DISTINCT; this seeks once per chat.
 const std::string kEachPeer
@@ -412,6 +414,7 @@ bool TranscriptStore::open(const fs::path& file, const std::string& passphrase)
              "CREATE TABLE IF NOT EXISTS chat_timers ("
              "peer TEXT PRIMARY KEY, seconds INTEGER NOT NULL)",
              "CREATE TABLE IF NOT EXISTS bot_menus (peer TEXT PRIMARY KEY, items TEXT NOT NULL)",
+             "CREATE TABLE IF NOT EXISTS media_keys (e2eId TEXT PRIMARY KEY, key TEXT NOT NULL)",
              "CREATE TABLE IF NOT EXISTS expiries ("
              "id INTEGER PRIMARY KEY, peer TEXT NOT NULL, at INTEGER NOT NULL)",
              "CREATE INDEX IF NOT EXISTS expiries_by_at ON expiries (at)",
@@ -924,8 +927,44 @@ std::optional<std::vector<RemovedRow>> TranscriptStore::removeExpired(const std:
     return removed;
 }
 
+bool TranscriptStore::setMediaKey(const std::string& e2eId, const std::string& key)
+{
+    Query query(db_);
+    query.prepare("INSERT OR REPLACE INTO media_keys (e2eId, key) VALUES (?, ?)");
+    query.bind(e2eId);
+    query.bind(key);
+    return query.exec() || failed();
+}
+
+bool TranscriptStore::sweepMedia()
+{
+    Query gone(db_);
+    gone.prepare("SELECT e2eId FROM media_keys k WHERE NOT EXISTS"
+                 " (SELECT 1 FROM messages m WHERE m.e2eId = k.e2eId)");
+    if (!gone.exec()) {
+        return failed();
+    }
+    std::vector<std::string> ids;
+    while (gone.next()) {
+        ids.push_back(gone.text(0));
+    }
+    for (const std::string& id : ids) {
+        removeStoredMedia(mediaPath(id));
+        Query drop(db_);
+        drop.prepare("DELETE FROM media_keys WHERE e2eId = ?");
+        drop.bind(id);
+        if (!drop.exec()) {
+            return failed();
+        }
+    }
+    return true;
+}
+
 bool TranscriptStore::dropDeletedFromLog()
 {
+    if (!sweepMedia()) {
+        return false;
+    }
     Query checkpoint(db_);
     if (!checkpoint.exec("PRAGMA wal_checkpoint(TRUNCATE)")) {
         return failed();
@@ -1339,12 +1378,14 @@ LastMessage TranscriptReader::lastMessage(const std::string& peer) const
     query.prepare("SELECT text, type, attName, (SELECT author FROM group_posts g"
                   " WHERE g.peer = messages.peer AND g.e2eId = messages.e2eId), attMime"
                   " FROM messages WHERE peer = ?"
-                  " AND (text != '' OR type IN (?, ?, ?))"
+                  " AND (text != '' OR type IN (?, ?, ?, ?, ?))"
                   " ORDER BY orderKey DESC, id DESC LIMIT 1");
     query.bind(peer);
     query.bind(kTypeFile);
     query.bind(kTypeImage);
     query.bind(kTypeAudio);
+    query.bind(kTypeVideo);
+    query.bind(kTypeMusic);
     if (!query.exec() || !query.next()) {
         return {};
     }
@@ -1791,7 +1832,21 @@ DatabaseFootprint TranscriptReader::footprint() const
     if (bytesPerPage > 0 && allPages.exec("PRAGMA page_count") && freePages.exec("PRAGMA freelist_count")) {
         out.freeBytes = out.fileBytes - bytesPerPage * (allPages.number(0) - freePages.number(0));
     }
+    out.fileBytes += static_cast<std::int64_t>(mediaDirBytes(mediaDirOf(path_)));
     return out;
+}
+
+std::string TranscriptReader::mediaKey(const std::string& e2eId) const
+{
+    Query query(db_);
+    query.prepare("SELECT key FROM media_keys WHERE e2eId = ?");
+    query.bind(e2eId);
+    return query.exec() && query.next() ? query.text(0) : std::string();
+}
+
+std::filesystem::path TranscriptReader::mediaPath(const std::string& e2eId) const
+{
+    return mediaPathOf(mediaDirOf(path_), e2eId);
 }
 
 std::int64_t TranscriptStore::pruneRowsOf(const std::string& peer, const int keep)

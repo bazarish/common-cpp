@@ -96,3 +96,7 @@ file here.
   is known, so a magnet is saved where the user chose; and
   `TorrentsTunnel::AddTorrent(std::shared_ptr<Torrent>)`, so all of them are set before
   the files open. Offer upstream.
+- `0010-libi2pd_client-torrent-sequential.patch` - `Torrent::SetSequential`: pieces are
+  requested in order from the first, a peer's suggested piece aside, so a media file can
+  be read while it arrives; and `Torrent::GetCompletePrefix`, the bytes from the start
+  whose pieces are all in. Offer upstream.

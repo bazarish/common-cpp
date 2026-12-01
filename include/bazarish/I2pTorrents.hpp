@@ -47,6 +47,7 @@ struct TorrentAdd {
     std::vector<std::pair<std::filesystem::path, std::uint64_t>> layout;
     TorrentCipherFn cipher;
     std::vector<std::string> peers;
+    bool sequential = false;
 };
 
 // A torrent DHT node: a b32 and the port its DHT answers at.
@@ -68,6 +69,7 @@ struct TorrentState {
     std::string name;
     std::uint64_t length = 0;
     std::uint64_t left = 0;
+    std::uint64_t prefix = 0;
     std::uint64_t uploaded = 0;
     std::uint64_t downloaded = 0;
     std::uint64_t downloadRate = 0;

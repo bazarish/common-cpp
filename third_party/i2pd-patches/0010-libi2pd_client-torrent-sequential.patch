@@ -1,0 +1,76 @@
+--- a/libi2pd_client/Torrents.h
++++ b/libi2pd_client/Torrents.h
+@@ -312,6 +312,11 @@
+ 			void SetComplete ();
+ 			bool IsStopped () const { return m_IsStopped; }
+ 			void SetStopped (bool stopped) { m_IsStopped = stopped; }
++			// pieces are requested in order from the first, so the data can be read while it comes
++			bool IsSequential () const { return m_IsSequential; }
++			void SetSequential (bool sequential) { m_IsSequential = sequential; }
++			// bytes from the start whose pieces are all complete
++			uint64_t GetCompletePrefix () const;
+ 			bool IsActive () const { return !m_Connections.empty (); }
+ 			TorrentStatus GetStatus () const;
+ 			bool IsSingleFile () const { return m_IsSingleFile; }
+@@ -436,6 +441,7 @@
+ 			std::vector<TrackerStats> m_TrackerStats;
+ 			std::unordered_map<i2p::data::IdentHash, std::weak_ptr<PeerConnection> > m_Connections; // remote ident hash -> connection
+ 			bool m_IsComplete, m_IsStopped, m_IsSingleFile, m_HasPaddings, m_IsVerifying;
++			bool m_IsSequential = false;
+ 			std::list<std::shared_ptr<TorrentFile> > m_Files;
+ 			size_t m_Uploaded, m_Downloaded;
+ 			uint64_t m_NextUpdateStatusTime, m_NextUpdateResumeFileTime, m_NextReconnectTime,
+--- a/libi2pd_client/Torrents.cpp
++++ b/libi2pd_client/Torrents.cpp
+@@ -1121,7 +1121,7 @@
+ 			}
+ 			// try suggested piece
+ 			int suggestedIndex = conn->ResetSuggestedPieceIndex ();
+-			if (suggestedIndex >= 0)
++			if (suggestedIndex >= 0 && !m_IsSequential)
+ 			{
+ 				Piece& piece = m_Pieces[suggestedIndex];
+ 				if (!piece.IsComplete () && !piece.IsRequested ())
+@@ -1131,6 +1131,23 @@
+ 						return { (uint32_t)suggestedIndex, offset, len };
+ 				}
+ 			}
++			if (m_IsSequential)
++			{
++				size_t numIncompletedPieces = 0;
++				for (const auto& it: m_Pieces)
++					if (!it.IsComplete ()) numIncompletedPieces++;
++				bool isEndOfGame = !skipRequested && numIncompletedPieces == 1;
++				for (uint32_t ind = 0; ind < m_Pieces.size (); ind++)
++				{
++					Piece& piece = m_Pieces[ind];
++					if (piece.IsComplete () || !conn->IsPieceAvailable (ind) || (skipRequested && piece.IsRequested ()))
++						continue;
++					auto [offset, len] = piece.GetNextBlockToRequest (isEndOfGame);
++					if (len > 0)
++						return { ind, offset, len };
++				}
++				return { 0, 0, 0 };
++			}
+ 			// try another piece if not current piece or no more blocks in current piece
+ 			using PieceNumPeers = std::tuple<uint32_t, size_t, uint_fast32_t>; // (index, num peers, random value)
+ 			std::set<PieceNumPeers, std::function<bool(const PieceNumPeers&, const PieceNumPeers&)> >
+@@ -1166,6 +1183,18 @@
+ 		return { 0, 0, 0 };
+ 	}
+ 
++	uint64_t Torrent::GetCompletePrefix () const
++	{
++		if (m_IsComplete) return (uint64_t)m_Length;
++		uint64_t prefix = 0;
++		for (const auto& it: m_Pieces)
++		{
++			if (!it.IsComplete ()) break;
++			prefix += m_PieceLength;
++		}
++		return std::min (prefix, (uint64_t)m_Length);
++	}
++
+ 	bool Torrent::UpdateStatus (uint64_t ts)
+ 	{
+ 		auto conns = GetConnections (); // cleanup expired connections

@@ -79,7 +79,7 @@ nlohmann::json botMenuItemsJson(const std::vector<BotMenuItem>& items)
 bool carriesMenuId(const std::string& type)
 {
     static const std::set<std::string> kAnswered{
-        kTypeText, kTypeImage, kTypeAudio, kTypeFile, kTypeBotCommand, kTypeBotCallback};
+        kTypeText, kTypeImage, kTypeAudio, kTypeFile, kTypeVideo, kTypeMusic, kTypeBotCommand, kTypeBotCallback};
     return kAnswered.find(type) != kAnswered.end();
 }
 

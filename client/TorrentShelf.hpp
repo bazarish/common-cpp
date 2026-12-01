@@ -93,6 +93,10 @@ public:
     // An encrypted torrent of the file or folder, for the chat with peer.
     void share(const std::string& fileId, const std::string& peer,
         const std::filesystem::path& path, const std::string& name);
+    void shareMedia(const std::string& fileId, const std::string& peer, const std::filesystem::path& source,
+        const std::string& name, bool faststart, const SecretBytes& key, const std::filesystem::path& stored);
+    void fetchMedia(const std::string& fileId, const std::string& peer, const TorrentTicket& ticket,
+        const std::string& name, const std::string& sha256, std::uint64_t size, const std::filesystem::path& stored);
     // A plain torrent of the file or folder, seeded while listed.
     void seed(const std::string& id, const std::filesystem::path& path);
     // dest is the file, or with files the folder they are saved in.
