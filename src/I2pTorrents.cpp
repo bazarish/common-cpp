@@ -189,14 +189,25 @@ public:
     void connect(const TorrentHash& infoHash, const std::vector<std::string>& peers) override
     {
         requireRunning();
-        auto idents = identsOf(peers);
         const std::shared_ptr<i2pd::torrents::TorrentsTunnel> tunnel = tunnel_;
-        boost::asio::post(tunnel->GetService(), [tunnel, idents, hash = toI2pd(infoHash)]() mutable {
-            const std::shared_ptr<i2pd::torrents::Torrent> torrent = tunnel->FindTorrent(hash);
-            if (torrent != nullptr) {
-                tunnel->ConnectToNewPeers(torrent, idents, i2pd::torrents::ePeerConnectionOriginTracker);
-            }
-        });
+        for (const i2pd::data::IdentHash& ident : identsOf(peers)) {
+            // A cached lease set may name a peer's previous run: its tunnels are gone until it expires.
+            boost::asio::post(tunnel->GetService(), [tunnel, ident, hash = toI2pd(infoHash)]() {
+                (void)tunnel->GetLocalDestination()->RequestDestination(ident,
+                    [tunnel, ident, hash](const std::shared_ptr<i2pd::data::LeaseSet>& found) {
+                        if (found == nullptr) {
+                            return;
+                        }
+                        boost::asio::post(tunnel->GetService(), [tunnel, ident, hash]() {
+                            const std::shared_ptr<i2pd::torrents::Torrent> torrent = tunnel->FindTorrent(hash);
+                            if (torrent != nullptr) {
+                                std::unordered_set<i2pd::data::IdentHash> peer{ident};
+                                tunnel->ConnectToNewPeers(torrent, peer, i2pd::torrents::ePeerConnectionOriginTracker);
+                            }
+                        });
+                    });
+            });
+        }
     }
 
     std::vector<TorrentState> states() const override
