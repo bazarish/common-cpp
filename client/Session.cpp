@@ -4577,6 +4577,10 @@ void Session::shareDownload(const std::string& peerFingerprint, const std::strin
     if (isSavedChat(peerFingerprint)) {
         throw std::invalid_argument("a torrent goes to a contact or a group");
     }
+    if (const std::optional<fs::path> file = torrentShelf().received(id)) {
+        sendFile(peerFingerprint, utf8OfPath(*file), e2eId, watch);
+        return;
+    }
     const std::optional<SharedFile> shared = torrentShelf().pass(id);
     if (!shared.has_value()) {
         throw LocalError(LocalFailure::eFileGone, "this download cannot be shared now");

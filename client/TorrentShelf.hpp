@@ -101,8 +101,10 @@ public:
     // A plain torrent by a magnet link or a .torrent file, saved into the folder under its own name.
     void addMagnet(const std::string& id, const std::string& magnet, const std::filesystem::path& folder);
     void addTorrentFile(const std::string& id, const Bytes& torrentFile, const std::filesystem::path& folder);
-    // The torrent as it is, seeded on from this account for a while.
+    // The torrent as it is, seeded on from this account for a while; not a chat's encrypted one.
     std::optional<SharedFile> pass(const std::string& id);
+    // A chat's encrypted torrent fetched whole: passed on, its file makes a torrent of its own.
+    std::optional<std::filesystem::path> received(const std::string& id);
     // A torrent shared in a chat is seeded again for a while when its data is still there.
     void seedAgain(const std::string& fileId);
     void seedAsked(const std::string& infoHash);

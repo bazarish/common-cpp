@@ -515,9 +515,6 @@ try {
             fetched[0]["fileId"] = "g9";
             fetched[0]["path"] = copy.string();
             fetched[0]["done"] = false;
-            const std::string source = std::string(kB32Chars, 'a') + ".b32.i2p";
-            fetched[0]["ticket"]["peers"] = {source};
-            fetched[0]["ticket"]["dht"] = {{"host", source}, {"port", kDhtPort}};
             Recorder fetchEvents;
             Saved fetchSaved;
             SharedSeen none;
@@ -531,9 +528,10 @@ try {
                 CHECK(fetchedItem.folder && fetchedItem.path == copy);
                 CHECK(fetchedItem.state.files.size() == albumFiles.size());
                 CHECK(fetchedItem.state.files.back().length == kFileBytes);
-                const SharedFile forwarded = *checking.pass("g9");
-                CHECK(forwarded.ticket.peers.size() == 1 && forwarded.ticket.peers.front() != source);
-                CHECK(!forwarded.ticket.dht.has_value());
+                CHECK(checking.received("g9") == std::optional<std::filesystem::path>(copy));
+                CHECK(!checking.pass("g9").has_value());
+            } else {
+                CHECK(!checking.received("g9").has_value());
             }
         }
     }
@@ -575,6 +573,22 @@ try {
         }));
         const TorrentItem item = *itemOf(plainShelf, "t3");
         CHECK(item.folder && item.path == folder / "album" && !item.encrypted);
+        CHECK(!plainShelf.received("t3").has_value());
+
+        nlohmann::json chatFetched = nlohmann::json::parse(saved.text());
+        CHECK(chatFetched.size() == 1);
+        const std::string source = std::string(kB32Chars, 'a') + ".b32.i2p";
+        chatFetched[0]["fileId"] = "t4";
+        chatFetched[0]["ticket"]["peers"] = {source};
+        chatFetched[0]["ticket"]["dht"] = {{"host", source}, {"port", kDhtPort}};
+        CHECK(plainShelf.drop("t3"));
+        Saved passedSaved;
+        TorrentShelf passing(router, dir.path() / "r", "r", events.sink(), passedSaved.sink(), seen.sink(), asked.sink());
+        passing.restore(chatFetched.dump());
+        CHECK(testutil::waitFor([&]() { return passing.pass("t4").has_value(); }));
+        const SharedFile passedOn = *passing.pass("t4");
+        CHECK(passedOn.ticket.peers.size() == 1 && passedOn.ticket.peers.front() != source);
+        CHECK(!passedOn.ticket.dht.has_value());
 
         const std::filesystem::path weird = dir.path() / "weird";
         std::filesystem::create_directories(weird);

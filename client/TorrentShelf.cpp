@@ -552,7 +552,8 @@ std::optional<SharedFile> TorrentShelf::pass(const std::string& id)
         entry = found->second;
     }
     const std::uint64_t size = entry->size > 0 ? entry->size : entry->state.length;
-    if (entry->work != nullptr || entry->ticket.infoHash.empty() || !entry->error.empty() || size == 0) {
+    if (entry->work != nullptr || entry->ticket.infoHash.empty() || !entry->error.empty() || size == 0
+        || (entry->kind == kKindFetch && entry->cipher != nullptr)) {
         return std::nullopt;
     }
     if (entry->host == nullptr) {
@@ -578,6 +579,18 @@ std::optional<SharedFile> TorrentShelf::pass(const std::string& id)
                                                                : entry->files;
     requireFitsMessage(shared.files);
     return shared;
+}
+
+std::optional<std::filesystem::path> TorrentShelf::received(const std::string& id)
+{
+    const std::lock_guard<std::mutex> busy(busy_);
+    const std::lock_guard<std::mutex> lock(mutex_);
+    const auto found = entries_.find(id);
+    if (found == entries_.end() || found->second->kind != kKindFetch || found->second->cipher == nullptr
+        || !found->second->done) {
+        return std::nullopt;
+    }
+    return found->second->path;
 }
 
 void TorrentShelf::seedAgain(const std::string& fileId)
