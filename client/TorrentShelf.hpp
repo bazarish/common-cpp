@@ -144,7 +144,7 @@ private:
     void poll(std::int64_t nowMs);
     // True when the saved state changed.
     bool settle(const std::shared_ptr<Entry>& entry, std::int64_t nowMs);
-    void report(const Entry& entry, const TransferEvent& event) const;
+    void report(const Entry& entry, TransferEvent event) const;
     void reseed(Entry& entry, std::int64_t nowMs);
     void reportSeeding(const Entry& entry) const;
     void finishFetch(Entry& entry, std::int64_t nowMs);

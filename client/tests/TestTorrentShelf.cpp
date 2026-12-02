@@ -83,6 +83,18 @@ public:
         };
     }
 
+    // Whether the first event of id in state was told as this device taking the bytes.
+    bool fetchingIn(const std::string& id, const TransferState state)
+    {
+        const std::lock_guard<std::mutex> lock(mutex_);
+        for (const TransferEvent& event : events_) {
+            if (event.e2eId == id && event.state == state) {
+                return event.fetching;
+            }
+        }
+        return false;
+    }
+
     bool saw(const std::string& id, const TransferStage stage)
     {
         const std::lock_guard<std::mutex> lock(mutex_);
@@ -333,6 +345,7 @@ try {
             CHECK(testutil::waitFor([&]() { return saved.text().find("\"done\":true") != std::string::npos; }));
             CHECK(events.savedTo("f9") == copy);
             CHECK(events.saw("f9", TransferStage::eSeeding) == mine);
+            CHECK(events.fetchingIn("f9", TransferState::eDone));
             CHECK((itemOf(checking, "f9")->seedUntilMs > nowMillis() + kAfterFetchSeedReach) == mine);
         } else {
             CHECK(testutil::waitFor([&]() {
@@ -428,6 +441,7 @@ try {
         TorrentShelf sharing(router, dir.path() / "m", "m", events.sink(), saved.sink(), seen.sink(), asked.sink());
         sharing.share("m1", "bob", moved, "report.bin");
         CHECK(testutil::waitFor([&]() { return events.saw("m1", TransferStage::eSeeding); }));
+        CHECK(!events.fetchingIn("m1", TransferState::eDone));
         std::filesystem::rename(moved, placed);
         CHECK(testutil::waitFor([&]() { return events.saw("m1", TransferStage::eFileMissing); }));
         CHECK(itemOf(sharing, "m1")->lost == DataLoss::eMissing);

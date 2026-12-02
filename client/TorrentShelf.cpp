@@ -1259,17 +1259,18 @@ bool TorrentShelf::settle(const std::shared_ptr<Entry>& entry, const std::int64_
 
 void TorrentShelf::finishFetch(Entry& entry, const std::int64_t nowMs)
 {
+    report(entry, TransferEvent{entry.fileId, entry.peer, TransferState::eDone, entry.size, entry.size, {},
+                      TransferStage::eNone, {}, entry.path});
     entry.done = true;
     entry.stamp = entry.newestWrite();
     entry.seedUntilMs = nowMs + (entry.mine ? kSeedForMs : kAfterFetchSeedMs);
-    report(entry, TransferEvent{entry.fileId, entry.peer, TransferState::eDone, entry.size, entry.size, {},
-                      TransferStage::eNone, {}, entry.path});
     reportSeeding(entry);
 }
 
-void TorrentShelf::report(const Entry& entry, const TransferEvent& event) const
+void TorrentShelf::report(const Entry& entry, TransferEvent event) const
 {
     if (!entry.listedOnly()) {
+        event.fetching = entry.kind == kKindFetch && !entry.done;
         onEvent_(event);
     }
 }

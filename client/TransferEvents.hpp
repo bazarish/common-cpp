@@ -45,6 +45,8 @@ struct TransferEvent {
     FailureCause cause = {};
     std::filesystem::path savedTo = {};
     int peers = 0;
+    // This device takes the bytes rather than gives them, whoever sent the message.
+    bool fetching = false;
 };
 
 using TransferEventFn = std::function<void(const TransferEvent&)>;
