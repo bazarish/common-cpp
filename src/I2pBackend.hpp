@@ -160,7 +160,7 @@ public:
     virtual std::shared_ptr<EndpointBackend> createEndpoint(const EndpointConfig& config) = 0;
     virtual std::shared_ptr<TorrentHost> openTorrents(const TorrentHostConfig&, const Keys&)
     {
-        throw std::logic_error("bazarish::i2p: torrents run on the embedded router only");
+        throw std::logic_error("bazarish::i2p: this router runs no torrents");
     }
     virtual void retagEndpoint(
         const EndpointBackend& endpoint, std::string label, std::string accountLabel)

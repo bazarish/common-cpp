@@ -20,7 +20,10 @@ const std::vector<FrameType> kAllTypes = {FrameType::eHello, FrameType::eReady, 
     FrameType::eStreamOpen,
     FrameType::eStreamOpened, FrameType::eStreamInbound, FrameType::eStreamData,
     FrameType::eStreamCredit, FrameType::eStreamClose, FrameType::eStreamReset,
-    FrameType::eRawSend, FrameType::eRawRecv};
+    FrameType::eRawSend, FrameType::eRawRecv, FrameType::eTorrentsOpen, FrameType::eTorrentsStop,
+    FrameType::eTorrentAdd, FrameType::eTorrentConnect, FrameType::eTorrentFindPeers, FrameType::eTorrentDhtPeer,
+    FrameType::eTorrentRemove, FrameType::eTorrentStates, FrameType::eStorageRead, FrameType::eStorageData,
+    FrameType::eStorageWrite, FrameType::eStorageDone};
 
 const std::vector<Fault> kAllFaults = {Fault::eVersion, Fault::eBadFrame, Fault::eUnknownId,
     Fault::eNoEndpoint, Fault::eUnsupported, Fault::eRefused, Fault::eUnreachable, Fault::eTimeout,
@@ -48,7 +51,46 @@ try {
     }
     CHECK(!frameTypeFromByte(0x00).has_value());
     CHECK(!frameTypeFromByte(0x17).has_value());
-    CHECK(!frameTypeFromByte(0x40).has_value());
+    CHECK(!frameTypeFromByte(0x4C).has_value());
+
+    {
+        StorageWrite write;
+        write.host = 6;
+        write.infoHash.fill(0xAB);
+        write.offset = 0x0102030405060708ULL;
+        write.data = Bytes(kStorageChunkBytes, 'w');
+        const Bytes wire = encodeStorageWrite(9, write);
+        CHECK(wire.size() == kMaxFrameBytes);
+        const StorageWrite back = decodeStorageWrite(roundTrip(wire));
+        CHECK(back.host == write.host && back.infoHash == write.infoHash && back.offset == write.offset
+            && back.data == write.data);
+        write.data.push_back('x');
+        CHECK_THROWS(encodeStorageWrite(9, write));
+    }
+    {
+        i2p::TorrentState state;
+        state.infoHash.fill(0x5C);
+        state.name = "report.bin";
+        state.length = 1000;
+        state.left = 250;
+        state.prefix = 500;
+        state.uploaded = 7;
+        state.downloaded = 750;
+        state.downloadRate = 3;
+        state.uploadRate = 4;
+        state.connections = 2;
+        state.phase = i2p::TorrentPhase::eDownloading;
+        state.error = "none";
+        const i2p::TorrentState back = torrentStateFromJson(torrentStateJson(state));
+        CHECK(back.infoHash == state.infoHash && back.name == state.name && back.length == state.length
+            && back.left == state.left && back.prefix == state.prefix && back.uploaded == state.uploaded
+            && back.downloaded == state.downloaded && back.downloadRate == state.downloadRate
+            && back.uploadRate == state.uploadRate && back.connections == state.connections
+            && back.phase == state.phase && back.error == state.error);
+        nlohmann::json odd = torrentStateJson(state);
+        odd["phase"] = "dancing";
+        CHECK_THROWS(torrentStateFromJson(odd));
+    }
     CHECK(!frameTypeFromByte(0xFF).has_value());
 
     std::set<std::string> faultNames;

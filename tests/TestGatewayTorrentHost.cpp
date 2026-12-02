@@ -1,0 +1,244 @@
+// Bazarish project (c) 2026
+#include "GatewayTorrentHost.hpp"
+
+#include "TestUtil.hpp"
+
+#include <bazarish/GatewayProtocol.hpp>
+
+#include <openssl/evp.h>
+
+#include <algorithm>
+#include <condition_variable>
+#include <cstdio>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <mutex>
+#include <string>
+#include <vector>
+
+using namespace bazarish;
+using namespace bazarish::gateway;
+
+namespace {
+
+// i2pd takes no piece shorter than its 16 KiB request block.
+constexpr std::size_t kPieceBytes = 16 * 1024;
+constexpr std::size_t kFirstBytes = 20000;
+constexpr std::size_t kSecondBytes = 10000;
+// The torrent is longer than its files: past the last one it reads as zeros.
+constexpr std::size_t kTorrentBytes = 40000;
+constexpr std::uint32_t kHostId = 2;
+constexpr std::uint32_t kReadRef = 7;
+constexpr std::uint32_t kWriteRef = 9;
+constexpr std::size_t kReadAt = 19000;
+constexpr std::size_t kReadLength = 12000;
+
+void shuffle(const std::uint64_t offset, std::uint8_t* const data, const std::size_t size)
+{
+    for (std::size_t i = 0; i < size; ++i) {
+        data[i] ^= static_cast<std::uint8_t>((offset + i) * 7 + 3);
+    }
+}
+
+std::string sha1(const unsigned char* data, const std::size_t size)
+{
+    unsigned char digest[EVP_MAX_MD_SIZE];
+    unsigned int length = 0;
+    CHECK(EVP_Digest(data, size, digest, &length, EVP_sha1(), nullptr) == 1);
+    return std::string(reinterpret_cast<const char*>(digest), length);
+}
+
+// BEP 3: a single-file torrent of these bytes.
+Bytes torrentOf(const std::string& name, const Bytes& content)
+{
+    std::string pieces;
+    for (std::size_t at = 0; at < content.size(); at += kPieceBytes) {
+        pieces += sha1(content.data() + at, std::min(kPieceBytes, content.size() - at));
+    }
+    const std::string info = "d6:lengthi" + std::to_string(content.size()) + "e4:name" + std::to_string(name.size())
+        + ":" + name + "12:piece lengthi" + std::to_string(kPieceBytes) + "e6:pieces"
+        + std::to_string(pieces.size()) + ":" + pieces + "e";
+    const std::string torrent = "d4:info" + info + "e";
+    return Bytes(torrent.begin(), torrent.end());
+}
+
+Bytes filled(const std::size_t size, const unsigned char seed)
+{
+    Bytes bytes(size);
+    for (std::size_t i = 0; i < size; ++i) {
+        bytes[i] = static_cast<unsigned char>(seed + i * 13);
+    }
+    return bytes;
+}
+
+void write(const std::filesystem::path& path, const Bytes& bytes)
+{
+    std::filesystem::create_directories(path.parent_path());
+    std::ofstream(path, std::ios::binary)
+        .write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+}
+
+Bytes read(const std::filesystem::path& path)
+{
+    std::ifstream in(path, std::ios::binary);
+    return Bytes(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+}
+
+// The gateway's side of the channel: answers the host's calls and keeps what it sends.
+class FakeGateway {
+public:
+    i2p::GatewayCalls calls()
+    {
+        i2p::GatewayCalls made;
+        made.nextId = [this]() { return next_ += 2; };
+        made.call = [this](const Bytes& wire, const std::uint32_t ref) {
+            const Frame frame = decode(wire);
+            const std::lock_guard<std::mutex> lock(mutex_);
+            asked_.push_back(frame);
+            nlohmann::json body = nlohmann::json::object();
+            if (frame.type == FrameType::eTorrentsOpen) {
+                body["host"] = std::string(52, 'a') + ".b32.i2p";
+            }
+            return decode(encodeJson(FrameType::eOk, ref, body));
+        };
+        made.send = [this](const Bytes& wire) {
+            const std::lock_guard<std::mutex> lock(mutex_);
+            sent_.push_back(decode(wire));
+            changed_.notify_all();
+        };
+        return made;
+    }
+
+    Frame answerTo(const std::uint32_t ref)
+    {
+        std::unique_lock<std::mutex> lock(mutex_);
+        Frame found;
+        CHECK(changed_.wait_for(lock, testutil::kWaitLimit, [&]() {
+            for (const Frame& frame : sent_) {
+                if (frame.ref == ref) {
+                    found = frame;
+                    return true;
+                }
+            }
+            return false;
+        }));
+        return found;
+    }
+
+    nlohmann::json lastAdd()
+    {
+        const std::lock_guard<std::mutex> lock(mutex_);
+        for (auto at = asked_.rbegin(); at != asked_.rend(); ++at) {
+            if (at->type == FrameType::eTorrentAdd) {
+                return bodyJson(*at);
+            }
+        }
+        CHECK(false);
+        return {};
+    }
+
+private:
+    std::mutex mutex_;
+    std::condition_variable changed_;
+    std::uint32_t next_ = 0;
+    std::vector<Frame> asked_;
+    std::vector<Frame> sent_;
+};
+
+}  // namespace
+
+int main()
+try {
+    const testutil::ScratchDir scratch("gateway-torrent-host-test");
+    const std::filesystem::path& root = scratch.path();
+
+    const Bytes first = filled(kFirstBytes, 1);
+    const Bytes second = filled(kSecondBytes, 2);
+    Bytes stream = first;
+    stream.insert(stream.end(), second.begin(), second.end());
+    stream.resize(kTorrentBytes, 0);
+    Bytes sealed = stream;
+    shuffle(0, sealed.data(), sealed.size());
+    const Bytes torrent = torrentOf("sealed", sealed);
+    const i2p::TorrentHash hash = i2p::readTorrentFile(torrent).infoHash;
+
+    FakeGateway gateway;
+    i2p::GatewayTorrentHost host(gateway.calls(), i2p::TorrentHostConfig{}, i2p::Keys::generate());
+    CHECK(host.open() == kHostId);
+
+    const std::filesystem::path kept = root / "kept";
+    write(kept / "a.bin", first);
+    write(kept / "b.bin", second);
+    i2p::TorrentAdd share;
+    share.torrentFile = torrent;
+    share.infoHash = hash;
+    share.dataPath = kept;
+    share.layout = {{"a.bin", kFirstBytes}, {"b.bin", kSecondBytes}};
+    share.cipher = shuffle;
+    host.add(share);
+    CHECK(gateway.lastAdd().at("whole").get<bool>());
+
+    host.tookStorageRead(decode(encodeJson(FrameType::eStorageRead, kReadRef,
+        {{"host", kHostId}, {"infohash", i2p::torrentHashText(hash)}, {"offset", kReadAt},
+            {"length", kReadLength}})));
+    const Frame data = gateway.answerTo(kReadRef);
+    CHECK(data.type == FrameType::eStorageData);
+    CHECK(data.body == Bytes(sealed.begin() + kReadAt, sealed.begin() + kReadAt + kReadLength));
+    std::printf("TestGatewayTorrentHost: a read across laid-out files and past them is ciphered here\n");
+
+    const std::filesystem::path wanted = root / "wanted";
+    i2p::GatewayTorrentHost fetching(gateway.calls(), i2p::TorrentHostConfig{}, i2p::Keys::generate());
+    const std::uint32_t fetchingId = fetching.open();
+    i2p::TorrentAdd fetch = share;
+    fetch.dataPath = wanted;
+    fetching.add(fetch);
+    CHECK(!gateway.lastAdd().at("whole").get<bool>());
+    CHECK(std::filesystem::file_size(wanted / "a.bin.part") == kFirstBytes);
+    CHECK(std::filesystem::file_size(wanted / "b.bin.part") == kSecondBytes);
+
+    std::uint32_t writeRef = kWriteRef;
+    for (std::size_t at = 0; at < kFirstBytes + kSecondBytes; at += kStorageChunkBytes) {
+        const std::size_t end = std::min(at + kStorageChunkBytes, kFirstBytes + kSecondBytes);
+        StorageWrite chunk;
+        chunk.host = fetchingId;
+        chunk.infoHash = hash;
+        chunk.offset = at;
+        chunk.data = Bytes(sealed.begin() + static_cast<std::ptrdiff_t>(at),
+            sealed.begin() + static_cast<std::ptrdiff_t>(end));
+        writeRef += 2;
+        fetching.tookStorageWrite(decode(encodeStorageWrite(writeRef, chunk)));
+        const Frame done = gateway.answerTo(writeRef);
+        CHECK(done.type == FrameType::eStorageDone && !bodyJson(done).contains("fault"));
+    }
+    CHECK(read(wanted / "a.bin.part") == first);
+    CHECK(read(wanted / "b.bin.part") == second);
+
+    i2p::TorrentState state;
+    state.infoHash = hash;
+    state.name = "sealed";
+    state.length = kTorrentBytes;
+    state.phase = i2p::TorrentPhase::eSeeding;
+    fetching.tookStates({{"ready", true}, {"torrents", nlohmann::json::array({torrentStateJson(state)})}});
+    CHECK(testutil::waitFor([&]() { return std::filesystem::exists(wanted / "b.bin"); }));
+    CHECK(read(wanted / "a.bin") == first && read(wanted / "b.bin") == second);
+    CHECK(fetching.ready());
+    const std::vector<i2p::TorrentState> states = fetching.states();
+    CHECK(states.size() == 1 && states.front().files.size() == 2 && states.front().folder);
+    std::printf("TestGatewayTorrentHost: a write is deciphered into the parts, which become the files once whole\n");
+
+    std::filesystem::remove(kept / "b.bin");
+    host.tookStorageRead(decode(encodeJson(FrameType::eStorageRead, writeRef + 2,
+        {{"host", kHostId}, {"infohash", i2p::torrentHashText(hash)}, {"offset", kReadAt},
+            {"length", kReadLength}})));
+    const Frame missing = gateway.answerTo(writeRef + 2);
+    CHECK(missing.type == FrameType::eStorageDone
+        && bodyJson(missing).value("fault", std::string()) == kStorageFaultMissing);
+    std::printf("TestGatewayTorrentHost: a read of a file that is gone says so\n");
+
+    std::printf("TestGatewayTorrentHost passed\n");
+    return 0;
+} catch (const std::exception& e) {
+    std::fprintf(stderr, "TestGatewayTorrentHost threw: %s\n", e.what());
+    return 1;
+}
