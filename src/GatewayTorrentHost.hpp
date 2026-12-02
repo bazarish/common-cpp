@@ -15,6 +15,7 @@
 #include <optional>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 namespace bazarish::i2p {
@@ -75,10 +76,15 @@ private:
     };
 
     void ask(gateway::FrameType type, const nlohmann::json& body);
-    void sendAdd(const Held& held, bool whole);
+    void sendAdd(const Held& held, bool whole, const Bytes& have);
+    // Adds a torrent whose files may already hold pieces: those that match their hashes are not fetched again.
+    void sendResumed(const Held& held);
+    // The bitfield of the pieces the parts hold, and whether they hold every piece.
+    std::pair<Bytes, bool> checkParts(const Held& held) const;
     // False until the torrent's info is known.
     bool place(Held& held) const;
     static bool whole(const Held& held);
+    static bool anyPart(const Held& held);
     static void reserve(const Held& held);
     static void completeFiles(const Held& held);
     bool readStored(const Held& held, std::uint64_t offset, Bytes& out) const;

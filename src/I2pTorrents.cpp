@@ -187,6 +187,9 @@ public:
             torrent->SetStorage(std::make_shared<const i2pd::torrents::TorrentStorage>(
                                     i2pd::torrents::TorrentStorage{wanted.store->read, wanted.store->write}),
                 wanted.whole);
+            if (torrent->ApplyBitfield(std::vector<std::uint8_t>(wanted.have.begin(), wanted.have.end()))) {
+                torrent->SetComplete();
+            }
         }
         torrent->SetDataPath(wanted.dataPath);
         torrent->SetSequential(wanted.sequential);

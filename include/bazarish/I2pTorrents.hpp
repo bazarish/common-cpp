@@ -55,6 +55,8 @@ struct TorrentAdd {
     // Set, the host keeps no files: no path, layout or cipher applies, and whole says the store has every byte.
     std::shared_ptr<const TorrentStore> store;
     bool whole = false;
+    // With a store: the pieces it already holds, as a BitTorrent bitfield.
+    Bytes have;
     std::vector<std::string> peers;
     bool sequential = false;
 };

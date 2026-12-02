@@ -33,6 +33,10 @@ constexpr std::uint32_t kReadRef = 7;
 constexpr std::uint32_t kWriteRef = 9;
 constexpr std::size_t kReadAt = 19000;
 constexpr std::size_t kReadLength = 12000;
+// BEP 3 bitfield: the first piece is the high bit of the first byte.
+constexpr unsigned char kFirstPieceBit = 0x80;
+// The third piece lies past the files, so its zeros are there from the start.
+constexpr unsigned char kThirdPieceBit = 0x20;
 
 void shuffle(const std::uint64_t offset, std::uint8_t* const data, const std::size_t size)
 {
@@ -198,6 +202,27 @@ try {
     CHECK(std::filesystem::file_size(wanted / "b.bin.part") == kSecondBytes);
 
     std::uint32_t writeRef = kWriteRef;
+    {
+        for (std::size_t at = 0; at < kPieceBytes; at += kStorageChunkBytes) {
+            StorageWrite chunk;
+            chunk.host = fetchingId;
+            chunk.infoHash = hash;
+            chunk.offset = at;
+            chunk.data = Bytes(sealed.begin() + static_cast<std::ptrdiff_t>(at),
+                sealed.begin() + static_cast<std::ptrdiff_t>(std::min(at + kStorageChunkBytes, kPieceBytes)));
+            writeRef += 2;
+            fetching.tookStorageWrite(decode(encodeStorageWrite(writeRef, chunk)));
+            CHECK(!bodyJson(gateway.answerTo(writeRef)).contains("fault"));
+        }
+        i2p::GatewayTorrentHost restarted(gateway.calls(), i2p::TorrentHostConfig{}, i2p::Keys::generate());
+        CHECK(restarted.open() != 0);
+        restarted.add(fetch);
+        const nlohmann::json resumed = gateway.lastAdd();
+        CHECK(!resumed.at("whole").get<bool>());
+        CHECK(fromBase64(resumed.at("have").get<std::string>()) == Bytes{kFirstPieceBit | kThirdPieceBit});
+    }
+    std::printf("TestGatewayTorrentHost: a fetch added again names the pieces its parts already hold\n");
+
     for (std::size_t at = 0; at < kFirstBytes + kSecondBytes; at += kStorageChunkBytes) {
         const std::size_t end = std::min(at + kStorageChunkBytes, kFirstBytes + kSecondBytes);
         StorageWrite chunk;
@@ -213,6 +238,21 @@ try {
     }
     CHECK(read(wanted / "a.bin.part") == first);
     CHECK(read(wanted / "b.bin.part") == second);
+    {
+        const std::filesystem::path again = root / "again";
+        std::filesystem::create_directories(again);
+        std::filesystem::copy(wanted / "a.bin.part", again / "a.bin.part");
+        std::filesystem::copy(wanted / "b.bin.part", again / "b.bin.part");
+        i2p::GatewayTorrentHost restarted(gateway.calls(), i2p::TorrentHostConfig{}, i2p::Keys::generate());
+        CHECK(restarted.open() != 0);
+        i2p::TorrentAdd fetched = fetch;
+        fetched.dataPath = again;
+        restarted.add(fetched);
+        const nlohmann::json resumed = gateway.lastAdd();
+        CHECK(resumed.at("whole").get<bool>() && !resumed.contains("have"));
+        CHECK(read(again / "a.bin") == first && read(again / "b.bin") == second);
+    }
+    std::printf("TestGatewayTorrentHost: parts that hold every piece become the files and are seeded\n");
 
     i2p::TorrentState state;
     state.infoHash = hash;

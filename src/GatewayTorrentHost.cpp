@@ -82,7 +82,7 @@ std::uint32_t GatewayTorrentHost::open()
         }
     }
     for (const Held& held : known) {
-        sendAdd(held, whole(held));
+        sendResumed(held);
     }
     return id;
 }
@@ -116,7 +116,7 @@ void GatewayTorrentHost::ask(const gateway::FrameType type, const nlohmann::json
     }
 }
 
-void GatewayTorrentHost::sendAdd(const Held& held, const bool whole)
+void GatewayTorrentHost::sendAdd(const Held& held, const bool whole, const Bytes& have)
 {
     nlohmann::json body = {
         {"infohash", torrentHashText(held.add.infoHash)},
@@ -128,7 +128,67 @@ void GatewayTorrentHost::sendAdd(const Held& held, const bool whole)
     if (!held.torrentFile.empty()) {
         body["torrent"] = toBase64(held.torrentFile);
     }
+    if (!have.empty()) {
+        body["have"] = toBase64(have);
+    }
     ask(gateway::FrameType::eTorrentAdd, body);
+}
+
+void GatewayTorrentHost::sendResumed(const Held& held)
+{
+    if (whole(held)) {
+        sendAdd(held, true, {});
+        return;
+    }
+    if (held.files.empty()) {
+        sendAdd(held, false, {});
+        return;
+    }
+    reserve(held);
+    const auto [have, all] = checkParts(held);
+    if (all) {
+        completeFiles(held);
+    }
+    sendAdd(held, all, all ? Bytes() : have);
+}
+
+std::pair<Bytes, bool> GatewayTorrentHost::checkParts(const Held& held) const
+{
+    i2pd::torrents::Torrent parsed(
+        std::string_view(reinterpret_cast<const char*>(held.torrentFile.data()), held.torrentFile.size()));
+    if (!held.add.layout.empty()) {
+        std::vector<std::pair<std::filesystem::path, std::size_t>> layout;
+        for (const auto& [path, length] : held.add.layout) {
+            layout.emplace_back(path, static_cast<std::size_t>(length));
+        }
+        parsed.SetLayout(layout);
+    }
+    parsed.SetStorage(std::make_shared<const i2pd::torrents::TorrentStorage>(i2pd::torrents::TorrentStorage{
+                          [this, &held](const std::uint64_t offset, std::uint8_t* const data, const std::size_t size) {
+                              Bytes out(size);
+                              if (!readStored(held, offset, out)) {
+                                  return false;
+                              }
+                              std::copy(out.begin(), out.end(), data);
+                              return true;
+                          },
+                          [](std::uint64_t, const std::uint8_t*, std::size_t) { return false; }}),
+        false);
+    for (std::size_t index = 0; index < parsed.GetNumPieces(); ++index) {
+        i2pd::torrents::Piece& piece = parsed.GetPiece(static_cast<int>(index));
+        bool loaded = true;
+        for (i2pd::torrents::PieceFileFragment& fragment : parsed.GetPieceFileFragments(static_cast<int>(index))) {
+            loaded = piece.Load(std::move(fragment)) && loaded;
+        }
+        if (loaded && piece.VerifyHash()) {
+            piece.Complete();
+            piece.Reset();
+        } else {
+            piece.InvalidateAllBlocks();
+        }
+    }
+    auto [bitfield, all] = parsed.CreateBitfield();
+    return {Bytes(bitfield.begin(), bitfield.end()), static_cast<bool>(all)};
 }
 
 bool GatewayTorrentHost::place(Held& held) const
@@ -179,6 +239,14 @@ bool GatewayTorrentHost::whole(const Held& held)
     });
 }
 
+bool GatewayTorrentHost::anyPart(const Held& held)
+{
+    std::error_code ignored;
+    return std::any_of(held.files.begin(), held.files.end(), [&](const Placed& file) {
+        return !file.padding && std::filesystem::exists(partOf(file.path), ignored);
+    });
+}
+
 void GatewayTorrentHost::reserve(const Held& held)
 {
     for (const Placed& file : held.files) {
@@ -211,12 +279,12 @@ void GatewayTorrentHost::add(const TorrentAdd& torrent)
     Held held;
     held.add = torrent;
     held.torrentFile = torrent.torrentFile;
-    const bool placed = place(held);
-    const bool isWhole = placed && whole(held);
-    if (placed && !isWhole) {
+    if (place(held) && (whole(held) || anyPart(held))) {
+        sendResumed(held);
+    } else {
         reserve(held);
+        sendAdd(held, false, {});
     }
-    sendAdd(held, isWhole);
     const std::lock_guard<std::mutex> lock(mutex_);
     torrents_[torrent.infoHash] = std::move(held);
 }
