@@ -85,22 +85,16 @@ file here.
   A destination is ready when it has both, and nothing told an embedder when that
   happened, so a wait for readiness could only ask again and again. Drop this patch
   if/when such hooks are merged upstream.
-- `0008-libi2pd_client-torrent-cipher-and-data-path.patch` - adds
-  `TorrentFile::Cipher`, a transform applied at the torrent offset on every write and
-  read, so a torrent keeps plaintext on disk while peers get ciphertext;
-  `Torrent::SetDataPath`, data kept apart from the tunnel's directory, so a file is
+- `0008-libi2pd_client-torrents.patch` - bazarish's needs of the torrents:
+  `TorrentFile::Cipher`, a transform at the torrent offset on every write and read, so
+  plaintext stays on disk while peers get ciphertext; `Torrent::SetDataPath`, data
   seeded from where it is; `Torrent::SetLayout`, a single-file torrent kept on disk as
-  several files one after another, the last one shorter than the rest of the torrent and
-  read as zeros past its end, so a folder travels as one padded stream;
-  `Torrent::SetDataDir`, a folder the data goes into under the torrent's name once it
-  is known, so a magnet is saved where the user chose; and
-  `TorrentsTunnel::AddTorrent(std::shared_ptr<Torrent>)`, so all of them are set before
-  the files open. Offer upstream.
-- `0010-libi2pd_client-torrent-sequential.patch` - `Torrent::SetSequential`: pieces are
-  requested in order from the first, a peer's suggested piece aside, so a media file can
-  be read while it arrives; and `Torrent::GetCompletePrefix`, the bytes from the start
-  whose pieces are all in. Offer upstream.
-- `0011-libi2pd-reseed-exchange-deadline.patch` - every step of a reseed exchange after
-  the connection (proxy connect, HTTP CONNECT, SOCKS, TLS handshake, request, response)
-  ends at `RESEED_EXCHANGE_TIMEOUT`. A reseed host that accepted TCP and then stayed
-  silent held `NetDb::Start` inside `StartI2P` forever. Offer upstream.
+  several files, the last one read as zeros past its end, so a folder travels as one
+  padded stream; `Torrent::SetDataDir`, where a magnet's data goes under the torrent's
+  name; `TorrentsTunnel::AddTorrent(std::shared_ptr<Torrent>)`, so all of them are set
+  before the files open; `Torrent::SetSequential` and `Torrent::GetCompletePrefix`, so
+  a media file is read while it arrives; `TorrentsDHT::AddPeer`, a peer known without
+  its announce; `TorrentsDHT::Persist`, the port and nodes saved before `Stop`.
+- `0009-libi2pd-reseed-exchange-deadline.patch` - every step of a reseed exchange after
+  the connection ends at `RESEED_EXCHANGE_TIMEOUT`: a reseed host that accepted TCP and
+  then stayed silent held `NetDb::Start` inside `StartI2P` forever. Offer upstream.

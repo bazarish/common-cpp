@@ -1,57 +1,45 @@
 diff --git a/libi2pd/Reseed.cpp b/libi2pd/Reseed.cpp
-index 8b9430c6..4c603b4e 100644
+index 8b9430c6..a82e1abe 100644
 --- a/libi2pd/Reseed.cpp
 +++ b/libi2pd/Reseed.cpp
-@@ -613,6 +613,27 @@ namespace data
+@@ -613,6 +613,22 @@ namespace data
  		LogPrint (eLogInfo, "Reseed: ", numCertificates, " certificates loaded");
  	}
  
-+	// a silent peer must not hold the reseed: each step that waits on it ends at the deadline
-+	template<typename Socket, typename Step>
-+	static boost::system::error_code RunReseedStep (boost::asio::io_context& service, Socket& socket, Step step)
++	template<typename Socket, typename Start>
++	static boost::system::error_code RunWithTimeout (boost::asio::io_context& service, Socket& socket, Start start)
 +	{
 +		boost::system::error_code ecode;
-+		bool done = false;
 +		service.restart ();
-+		step ([&ecode, &done](const boost::system::error_code& ec)
-+			{
-+				ecode = ec;
-+				done = true;
-+			});
++		start ([&ecode](const boost::system::error_code& ec, auto...) { ecode = ec; });
 +		service.run_for (std::chrono::seconds (RESEED_EXCHANGE_TIMEOUT));
-+		if (done)
-+			return ecode;
-+		socket.close ();
-+		service.restart ();
-+		service.run ();
-+		return boost::asio::error::timed_out;
++		if (!service.stopped ())
++		{
++			socket.close ();
++			service.run ();
++			ecode = boost::asio::error::timed_out;
++		}
++		return ecode;
 +	}
 +
  	std::string Reseeder::HttpsRequest (const std::string& address)
  	{
  		i2p::http::URL proxyUrl;
-@@ -658,7 +679,10 @@ namespace data
+@@ -658,7 +674,7 @@ namespace data
  			auto it = boost::asio::ip::tcp::resolver(service).resolve (proxyUrl.host, std::to_string(proxyUrl.port), ecode);
  			if(!ecode)
  			{
 -				s.lowest_layer().connect(*it.begin (), ecode);
-+				ecode = RunReseedStep (service, s.lowest_layer (), [&s, &it](auto done)
-+					{
-+						s.lowest_layer ().async_connect (it.begin ()->endpoint (), done);
-+					});
++				ecode = RunWithTimeout (service, s.lowest_layer (), [&](auto h) { s.lowest_layer ().async_connect (*it.begin (), h); });
  				if(!ecode)
  				{
  					auto & sock = s.next_layer();
-@@ -677,14 +701,22 @@ namespace data
+@@ -677,14 +693,14 @@ namespace data
  						std::ostream out(&writebuf);
  						out << proxyReq.to_string();
  
 -						boost::asio::write(sock, writebuf.data(), boost::asio::transfer_all(), ecode);
-+						ecode = RunReseedStep (service, sock, [&sock, &writebuf](auto done)
-+							{
-+								boost::asio::async_write (sock, writebuf.data (), boost::asio::transfer_all (),
-+									[done](const boost::system::error_code& ec, std::size_t) { done (ec); });
-+							});
++						ecode = RunWithTimeout (service, sock, [&](auto h) { boost::asio::async_write (sock, writebuf.data (), h); });
  						if (ecode)
  						{
  							sock.close();
@@ -59,15 +47,11 @@ index 8b9430c6..4c603b4e 100644
  							return "";
  						}
 -						boost::asio::read_until(sock, readbuf, "\r\n\r\n", ecode);
-+						ecode = RunReseedStep (service, sock, [&sock, &readbuf](auto done)
-+							{
-+								boost::asio::async_read_until (sock, readbuf, "\r\n\r\n",
-+									[done](const boost::system::error_code& ec, std::size_t) { done (ec); });
-+							});
++						ecode = RunWithTimeout (service, sock, [&](auto h) { boost::asio::async_read_until (sock, readbuf, "\r\n\r\n", h); });
  						if (ecode)
  						{
  							sock.close();
-@@ -708,18 +740,13 @@ namespace data
+@@ -708,18 +724,10 @@ namespace data
  					{
  						// assume socks if not http, is checked before this for other types
  						// TODO: support username/password auth etc
@@ -79,27 +63,22 @@ index 8b9430c6..4c603b4e 100644
 -									success = true;
 -								else
 -									LogPrint (eLogError, "Reseed: SOCKS handshake failed: ", ec.message());
-+						ecode = RunReseedStep (service, sock, [&sock, &url](auto done)
-+							{
-+								i2p::transport::Socks5Handshake (sock, std::make_pair(url.host, url.port), done);
- 							});
+-							});
 -						service.run (); // execute all async operations
 -						if (!success)
++						ecode = RunWithTimeout (service, sock, [&](auto h) { i2p::transport::Socks5Handshake (sock, std::make_pair(url.host, url.port), h); });
 +						if (ecode)
  						{
 +							LogPrint (eLogError, "Reseed: SOCKS handshake failed: ", ecode.message());
  							sock.close();
  							return "";
  						}
-@@ -781,11 +808,14 @@ namespace data
+@@ -781,11 +789,11 @@ namespace data
  		if (!ecode)
  		{
  			SSL_set_tlsext_host_name(s.native_handle(), url.host.c_str ());
 -			s.handshake (boost::asio::ssl::stream_base::client, ecode);
-+			ecode = RunReseedStep (service, s.lowest_layer (), [&s](auto done)
-+				{
-+					s.async_handshake (boost::asio::ssl::stream_base::client, done);
-+				});
++			ecode = RunWithTimeout (service, s.lowest_layer (), [&](auto h) { s.async_handshake (boost::asio::ssl::stream_base::client, h); });
  			if (!ecode)
  			{
  				LogPrint (eLogDebug, "Reseed: Connected to ", url.host, ":", url.port);
@@ -108,7 +87,7 @@ index 8b9430c6..4c603b4e 100644
  			}
  			else
  				LogPrint (eLogError, "Reseed: SSL handshake failed: ", ecode.message ());
-@@ -796,7 +826,7 @@ namespace data
+@@ -796,28 +804,23 @@ namespace data
  	}
  
  	template<typename Stream>
@@ -116,51 +95,33 @@ index 8b9430c6..4c603b4e 100644
 +	std::string Reseeder::ReseedRequest (boost::asio::io_context& service, Stream& s, const std::string& uri)
  	{
  		bool follow; i2p::config::GetOption("reseed.followredirect", follow);
- 		boost::system::error_code ecode;
-@@ -806,18 +836,33 @@ namespace data
+-		boost::system::error_code ecode;
+ 		i2p::http::HTTPReq req;
+ 		i2p::http::HTTPRes res;
+ 
  		req.uri = uri;
  		req.AddHeader("User-Agent", "Wget/1.11.4");
  		req.AddHeader("Connection", "close");
 -		s.write_some (boost::asio::buffer (req.to_string()));
 +		const std::string request = req.to_string ();
-+		ecode = RunReseedStep (service, s.lowest_layer (), [&s, &request](auto done)
-+			{
-+				boost::asio::async_write (s, boost::asio::buffer (request), boost::asio::transfer_all (),
-+					[done](const boost::system::error_code& ec, std::size_t) { done (ec); });
-+			});
-+		if (ecode)
-+		{
-+			LogPrint (eLogError, "Reseed: Request to ", uri, " failed: ", ecode.message ());
-+			return "";
-+		}
++		RunWithTimeout (service, s.lowest_layer (), [&](auto h) { boost::asio::async_write (s, boost::asio::buffer (request), h); });
  
--		// read response
+ 		// read response
 -		std::stringstream rs;
 -		char recv_buf[1024]; size_t l = 0;
 -		do {
 -			l = s.read_some (boost::asio::buffer (recv_buf, sizeof(recv_buf)), ecode);
 -			if (l) rs.write (recv_buf, l);
 -		} while (!ecode && l);
-+		// the response ends where the server closes the connection
-+		boost::asio::streambuf response;
-+		ecode = RunReseedStep (service, s.lowest_layer (), [&s, &response](auto done)
-+			{
-+				boost::asio::async_read (s, response, boost::asio::transfer_all (),
-+					[done](const boost::system::error_code& ec, std::size_t) { done (ec); });
-+			});
-+		if (ecode == boost::asio::error::timed_out)
-+		{
-+			LogPrint (eLogError, "Reseed: No complete response from ", uri, " in ", RESEED_EXCHANGE_TIMEOUT, " seconds");
-+			return "";
-+		}
++		std::string data;
++		RunWithTimeout (service, s.lowest_layer (), [&](auto h) { boost::asio::async_read (s, boost::asio::dynamic_buffer (data), h); });
  
  		// process response
 -		std::string data = rs.str();
-+		std::string data {boost::asio::buffers_begin (response.data ()), boost::asio::buffers_end (response.data ())};
  		int len = res.parse(data);
  		if (len <= 0) {
  			LogPrint(eLogWarning, "Reseed: Incomplete/broken response from ", uri);
-@@ -909,7 +954,7 @@ namespace data
+@@ -909,7 +912,7 @@ namespace data
  		if (!ecode)
  		{
  			LogPrint (eLogDebug, "Reseed: Yggdrasil: Connected to ", url.host, ":", url.port);
@@ -170,26 +131,18 @@ index 8b9430c6..4c603b4e 100644
  		else
  			LogPrint (eLogError, "Reseed: Yggdrasil: Couldn't connect to ", url.host, ": ", ecode.message ());
 diff --git a/libi2pd/Reseed.h b/libi2pd/Reseed.h
-index 0cb876a7..b30be7bb 100644
+index 0cb876a7..0f6ae27c 100644
 --- a/libi2pd/Reseed.h
 +++ b/libi2pd/Reseed.h
-@@ -13,6 +13,7 @@
- #include <string>
- #include <vector>
- #include <map>
-+#include <boost/asio/io_context.hpp>
- #include "Identity.h"
- #include "Crypto.h"
- 
-@@ -22,6 +23,7 @@ namespace data
+@@ -22,6 +22,7 @@ namespace data
  {
  	constexpr int MAX_NUM_RESEED_ATTEMPTS = 10;
  	constexpr int RESEED_CONNECT_TIMEOUT = 5; // in seconds
-+	constexpr int RESEED_EXCHANGE_TIMEOUT = 60; // in seconds, for each step after the connection
++	constexpr int RESEED_EXCHANGE_TIMEOUT = 60; // in seconds
  	constexpr int RESEED_WAITING_INTERVAL = 30; // in second
  	constexpr int RESEED_GIVEUP_TIMEOUT = 180; // in seconds
  
-@@ -53,7 +55,7 @@ namespace data
+@@ -53,7 +54,7 @@ namespace data
  			std::string HttpsRequest (const std::string& address);
  			std::string YggdrasilRequest (const std::string& address);
  			template<typename Stream>
