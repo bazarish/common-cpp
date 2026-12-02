@@ -100,3 +100,7 @@ file here.
   requested in order from the first, a peer's suggested piece aside, so a media file can
   be read while it arrives; and `Torrent::GetCompletePrefix`, the bytes from the start
   whose pieces are all in. Offer upstream.
+- `0011-libi2pd-reseed-exchange-deadline.patch` - every step of a reseed exchange after
+  the connection (proxy connect, HTTP CONNECT, SOCKS, TLS handshake, request, response)
+  ends at `RESEED_EXCHANGE_TIMEOUT`. A reseed host that accepted TCP and then stayed
+  silent held `NetDb::Start` inside `StartI2P` forever. Offer upstream.
