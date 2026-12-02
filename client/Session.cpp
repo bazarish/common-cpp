@@ -4267,7 +4267,7 @@ std::shared_ptr<bazarish::i2p::TorrentHost> Session::openGroupDht()
     bazarish::i2p::Router& router = i2pRouter();
     if (!router.capabilities().torrents) {
         throw LocalError(LocalFailure::eNoTorrents,
-            "a group takes files over the message limit only with the built-in I2P router");
+            "a group takes files over the message limit only with an I2P router that runs torrents");
     }
     if (!db_->has(kGroupDhtKeysRow)) {
         db_->putText(kGroupDhtKeysRow, toBase64(bazarish::i2p::Keys::generate().blob()));
@@ -4285,7 +4285,7 @@ std::shared_ptr<bazarish::i2p::TorrentHost> Session::openSeedHost(const Bytes& k
 {
     bazarish::i2p::Router& router = i2pRouter();
     if (!router.capabilities().torrents) {
-        throw LocalError(LocalFailure::eNoTorrents, "a seeder runs only with the built-in I2P router");
+        throw LocalError(LocalFailure::eNoTorrents, "a seeder runs only with an I2P router that runs torrents");
     }
     bazarish::i2p::TorrentHostConfig config;
     config.label = "Seeded files";
@@ -4318,7 +4318,7 @@ TorrentShelf& Session::torrentShelf()
         bazarish::i2p::Router& router = i2pRouter();
         if (!router.capabilities().torrents) {
             throw LocalError(LocalFailure::eNoTorrents,
-                "files over the message limit travel only with the built-in I2P router");
+                "files over the message limit travel only with an I2P router that runs torrents");
         }
         torrents_ = std::make_unique<TorrentShelf>(router, accountPath_.parent_path() / ".torrents" / accountPath_.stem(),
             accountLabel(),

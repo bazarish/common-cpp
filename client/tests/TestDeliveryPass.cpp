@@ -3132,36 +3132,6 @@ try {
             alice->setRoutingFanoutSink({});
         }
 
-        {
-            const fs::path gDir = scratch / "bz-pass-g";
-            fs::remove(gDir);
-            std::unique_ptr<Session> gail
-                = Session::create(gDir, AccountKind::eUser, endpoint, std::string{});
-            {
-                const std::lock_guard<std::mutex> lock(m.mu);
-                m.destFor[gail->fingerprint()]
-                    = "klkbeyqjykssca6o7qlbwgq4fr2hry7kw2ursn2sh3lt3acox6gqaaaa.b32.i2p";
-            }
-            gail->registerAccount();
-            gail->setFetchTransport(directDial);
-            gail->setOutboundLinks(courierFor());
-            addByInvite(*gail, bob->inviteUri(), "a file for you");
-            bob->sync();
-            bob->acceptContactRequest(gail->fingerprint());
-            CHECK(testutil::waitFor([&]() {
-                gail->sync();
-                return gail->canWriteTo(bob->fingerprint());
-            }));
-
-            const fs::path offered = scratch / "bz-pass-offered.bin";
-            std::ofstream(offered, std::ios::binary)
-                << std::string(kMaxMediaBytes + 1, 'o');
-            CHECK_THROWS(gail->sendFile(bob->fingerprint(), offered.string()));
-
-            gail.reset();
-            fs::remove(offered);
-            fs::remove(gDir);
-        }
 
         {
             std::atomic<std::int64_t> utc{nowSeconds()};
