@@ -485,13 +485,16 @@ std::string callRecordId(const std::string& callId)
     return toHex(sha256(Bytes(seed.begin(), seed.end()))).substr(0, 2 * kMessageIdBytes);
 }
 
-// DeviceSync.md: what carries its own bytes is echoed; a transferred file's stay on this device.
+// DeviceSync.md: a file goes with its bytes or its torrent; a video or music torrent stays on this device.
 bool echoesToOwnDevices(const nlohmann::json& inner)
 {
     static const std::set<std::string> kEchoed{
         "text", "image", "audio", "edit", "delete", "reaction", "chat.clear", "chat.timer"};
     const std::string type = inner.value("type", std::string());
-    if (type == kTypeFile || type == kTypeVideo || type == kTypeMusic) {
+    if (type == kTypeFile) {
+        return true;
+    }
+    if (type == kTypeVideo || type == kTypeMusic) {
         return inner.at("file").contains("data");
     }
     return kEchoed.find(type) != kEchoed.end();
@@ -4132,7 +4135,15 @@ void Session::sendSharedFiles()
 
 void Session::askToSeed(const std::string& peerFingerprint, const std::string& infoHash)
 {
-    sendContent(peerFingerprint, envelope(kTypeFileSeed, newMessageId(), {{"infohash", infoHash}}));
+    const nlohmann::json ask = envelope(kTypeFileSeed, newMessageId(), {{"infohash", infoHash}});
+    const bool own = std::any_of(offeredFiles_.begin(), offeredFiles_.end(), [&](const auto& offered) {
+        return offered.second.own && offered.second.ticket.infoHash == infoHash;
+    });
+    if (own) {
+        echoSentToSelf(peerFingerprint, ask);
+        return;
+    }
+    sendContent(peerFingerprint, ask);
 }
 
 std::optional<SeederState> Session::seederState(const std::string& peerFingerprint) const
@@ -4358,7 +4369,8 @@ void Session::loadOfferedFiles()
         offeredFiles_[id] = OfferedFile{entry.at("peer").get<std::string>(), torrentTicketFromJson(entry.at("ticket")),
             entry.at("name").get<std::string>(), entry.at("sha256").get<std::string>(),
             entry.at("size").get<std::uint64_t>(),
-            entry.at("files").empty() ? std::vector<FolderFile>() : folderFilesFromJson(entry.at("files"))};
+            entry.at("files").empty() ? std::vector<FolderFile>() : folderFilesFromJson(entry.at("files")),
+            entry.value("own", false)};
     }
 }
 
@@ -4373,6 +4385,7 @@ void Session::persistOfferedFiles() const
             {"sha256", offered.sha256},
             {"size", offered.size},
             {"files", folderFilesToJson(offered.files)},
+            {"own", offered.own},
         };
     }
     db_->putText(kOfferedFilesRow, stored.dump());
@@ -4741,7 +4754,7 @@ void Session::requestFile(const std::string& peerFingerprint, const std::string&
         throw LocalError(LocalFailure::eFileGone, "this file was not offered by this contact");
     }
     torrentShelf().fetch(e2eId, peerFingerprint, found->second.ticket, found->second.name,
-        found->second.sha256, found->second.size, found->second.files, dest);
+        found->second.sha256, found->second.size, found->second.files, dest, found->second.own);
 }
 
 std::vector<TorrentItem> Session::downloads()
@@ -4813,6 +4826,18 @@ void Session::seedAgain(const std::string& e2eId)
     if (torrents_ != nullptr) {
         torrents_->seedAgain(e2eId);
     }
+}
+
+void Session::stopSharing(const std::string& e2eId)
+{
+    if (torrents_ != nullptr) {
+        torrents_->stopSeeding(e2eId);
+    }
+}
+
+void Session::relocateDownload(const std::string& id, const std::filesystem::path& path)
+{
+    torrentShelf().relocate(id, path);
 }
 
 void Session::forgetSentFilesFor(const std::string& peerFingerprint)
@@ -5309,7 +5334,7 @@ std::vector<IncomingMessage> Session::takeIn(
                             message.fileOfferJson = file.dump();
                             offeredFiles_[message.e2eId] = OfferedFile{message.fromFingerprint,
                                 torrentTicketFromJson(file.at("torrent")), message.attachmentName,
-                                message.attachmentRef, message.attachmentSize, std::move(files)};
+                                message.attachmentRef, message.attachmentSize, std::move(files), message.sentByUs};
                             persistOfferedFiles();
                         }
                     } else if (type == "bot.command") {
@@ -5636,7 +5661,7 @@ std::vector<IncomingMessage> Session::takeIn(
                     } else if (type == kTypeFileSeed) {
                         message.contentType = type;
                         message.refId = body.at("infohash").get<std::string>();
-                        if (!fromOurselves && !message.sentByUs && torrents_ != nullptr) {
+                        if (!fromOurselves && torrents_ != nullptr) {
                             torrents_->seedAsked(message.refId);
                         }
                     } else if (type == kTypePresenceSchedule) {

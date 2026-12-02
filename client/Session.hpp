@@ -806,6 +806,8 @@ public:
     void cancelTransfer(const std::string& e2eId);
     // A file this account shared in a chat, seeded again for a while when it is still there.
     void seedAgain(const std::string& e2eId);
+    void stopSharing(const std::string& e2eId);
+    void relocateDownload(const std::string& id, const std::filesystem::path& path);
 
     std::vector<TorrentItem> downloads();
     void addDownloadMagnet(const std::string& magnet, const std::filesystem::path& folder);
@@ -1270,6 +1272,8 @@ private:
         std::string sha256;
         std::uint64_t size = 0;
         std::vector<FolderFile> files;
+        // Sent by another device of this account: the account's own devices are asked to seed it.
+        bool own = false;
     };
     std::map<std::string, OfferedFile> offeredFiles_;
     std::map<std::string, SeederState> seeders_;

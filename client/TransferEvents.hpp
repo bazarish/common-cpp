@@ -31,6 +31,7 @@ enum class TransferStage {
     eSeeding,
     eNotSeeded,
     eFileMissing,
+    eFileChanged,
 };
 
 struct TransferEvent {

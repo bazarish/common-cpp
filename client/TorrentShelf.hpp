@@ -55,6 +55,8 @@ struct SharedFile {
     Bytes torrentFile;
 };
 
+enum class DataLoss { eNone, eMissing, eChanged };
+
 struct TorrentItem {
     std::string id;
     // The chat the torrent came with, empty for one added in Downloads.
@@ -66,6 +68,7 @@ struct TorrentItem {
     bool encrypted = false;
     bool own = false;
     bool preparing = false;
+    DataLoss lost = DataLoss::eNone;
     std::uint64_t size = 0;
     // 0 while it is seeded for as long as it is listed.
     std::int64_t seedUntilMs = 0;
@@ -99,10 +102,10 @@ public:
         const std::string& name, const std::string& sha256, std::uint64_t size, const std::filesystem::path& stored);
     // A plain torrent of the file or folder, seeded while listed.
     void seed(const std::string& id, const std::filesystem::path& path);
-    // dest is the file, or with files the folder they are saved in.
+    // dest is the file, or with files the folder they are saved in; mine, the account's own file, seeds as sent.
     void fetch(const std::string& fileId, const std::string& peer, const TorrentTicket& ticket,
         const std::string& name, const std::string& sha256, std::uint64_t size,
-        const std::vector<FolderFile>& files, const std::filesystem::path& dest);
+        const std::vector<FolderFile>& files, const std::filesystem::path& dest, bool mine);
     // A plain torrent by a magnet link or a .torrent file, saved into the folder under its own name.
     void addMagnet(const std::string& id, const std::string& magnet, const std::filesystem::path& folder);
     void addTorrentFile(const std::string& id, const Bytes& torrentFile, const std::filesystem::path& folder);
@@ -113,6 +116,9 @@ public:
     // A torrent shared in a chat is seeded again for a while when its data is still there.
     void seedAgain(const std::string& fileId);
     void seedAsked(const std::string& infoHash);
+    void stopSeeding(const std::string& fileId);
+    // Seeds it on from path once path's bytes match the digest it was shared with.
+    void relocate(const std::string& fileId, const std::filesystem::path& path);
     void tellSeeding();
     std::vector<TorrentItem> items();
     // Stops it and takes it off the list; a part not yet whole is deleted, the rest stays. Gives its chat.
@@ -141,6 +147,7 @@ private:
     void report(const Entry& entry, const TransferEvent& event) const;
     void reseed(Entry& entry, std::int64_t nowMs);
     void reportSeeding(const Entry& entry) const;
+    void finishFetch(Entry& entry, std::int64_t nowMs);
     void save();
 
     bazarish::i2p::Router& router_;

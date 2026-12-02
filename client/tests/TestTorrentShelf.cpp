@@ -21,6 +21,7 @@
 #include <optional>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 using namespace bazarish;
@@ -35,6 +36,8 @@ constexpr std::size_t kCrowdedFiles = 2200;
 constexpr std::size_t kLongNameBytes = 230;
 // Longer than one poll of the shelf.
 constexpr std::chrono::seconds kPollWindow{3};
+// Past a plain fetch's few minutes of seeding and short of the sender's hour.
+constexpr std::int64_t kAfterFetchSeedReach = 30 * 60 * 1000;
 constexpr std::uint16_t kDhtPort = 6881;
 constexpr std::size_t kB32Chars = 52;
 constexpr char kTrackerB32[] = "http://w7tpbzncbcocrqtwwm3nezhnnsw4ozadvi2hmvzdhrqzfxfum7wa.b32.i2p/a";
@@ -247,15 +250,15 @@ try {
         const std::filesystem::path dest = dir.path() / "copy.bin";
         const std::filesystem::path part = std::filesystem::path(dest).concat(".part");
         CHECK(failsWith([&]() {
-            fetcher.fetch("f7", "alice", shared.ticket, "report.bin", shared.sha256, shared.size, {}, dir.path());
+            fetcher.fetch("f7", "alice", shared.ticket, "report.bin", shared.sha256, shared.size, {}, dir.path(), false);
         }, LocalFailure::eFileUnwritable));
         CHECK(failsWith([&]() {
             fetcher.fetch("f7", "alice", shared.ticket, "report", shared.sha256, shared.size,
-                {FolderFile{"report.bin", shared.size}}, dir.path());
+                {FolderFile{"report.bin", shared.size}}, dir.path(), false);
         }, LocalFailure::eFileUnwritable));
         CHECK(fetcher.items().empty());
         std::ofstream(dest, std::ios::binary) << "replaced by the download";
-        fetcher.fetch("f1", "alice", shared.ticket, "report.bin", shared.sha256, shared.size, {}, dest);
+        fetcher.fetch("f1", "alice", shared.ticket, "report.bin", shared.sha256, shared.size, {}, dest, false);
         CHECK(!std::filesystem::exists(dest));
         CHECK(events.saw("f1", TransferStage::eConnecting));
         CHECK(testutil::waitFor([&]() { return asked.count("alice", shared.ticket.infoHash) == 1; }));
@@ -264,7 +267,7 @@ try {
         std::ofstream(part, std::ios::binary) << "partial";
         CHECK(saved.text().find("\"fetch\"") != std::string::npos);
         CHECK(refusedAsListed([&]() {
-            fetcher.fetch("f8", "alice", shared.ticket, "report.bin", shared.sha256, shared.size, {}, dest);
+            fetcher.fetch("f8", "alice", shared.ticket, "report.bin", shared.sha256, shared.size, {}, dest, false);
         }));
         CHECK(fetcher.drop("f1") == std::optional<std::string>("alice"));
         CHECK(!std::filesystem::exists(part));
@@ -302,8 +305,8 @@ try {
         std::filesystem::permissions(locked, std::filesystem::perms::owner_all);
     }
 
-    for (const bool intact : {true, false}) {
-        const std::filesystem::path copy = dir.path() / (intact ? "whole.bin" : "spoilt.bin");
+    for (const auto& [intact, mine] : std::vector<std::pair<bool, bool>>{{true, false}, {false, false}, {true, true}}) {
+        const std::filesystem::path copy = dir.path() / (!intact ? "spoilt.bin" : mine ? "mine.bin" : "whole.bin");
         Bytes bytes = plain;
         if (!intact) {
             bytes.front() ^= 1;
@@ -315,6 +318,7 @@ try {
         fetched[0]["fileId"] = "f9";
         fetched[0]["path"] = copy.string();
         fetched[0]["done"] = false;
+        fetched[0]["mine"] = mine;
         Recorder events;
         Saved saved;
         SharedSeen none;
@@ -328,6 +332,8 @@ try {
         if (intact) {
             CHECK(testutil::waitFor([&]() { return saved.text().find("\"done\":true") != std::string::npos; }));
             CHECK(events.savedTo("f9") == copy);
+            CHECK(events.saw("f9", TransferStage::eSeeding) == mine);
+            CHECK((itemOf(checking, "f9")->seedUntilMs > nowMillis() + kAfterFetchSeedReach) == mine);
         } else {
             CHECK(testutil::waitFor([&]() {
                 const std::optional<TorrentItem> item = itemOf(checking, "f9");
@@ -408,6 +414,39 @@ try {
         CHECK(events.saw("f2", TransferStage::eFileMissing));
         const std::optional<TorrentItem> gone = itemOf(lapsing, "f2");
         CHECK(gone && gone->state.phase == i2p::TorrentPhase::eStopped);
+    }
+
+    {
+        const std::filesystem::path moved = dir.path() / "moved.bin";
+        const std::filesystem::path placed = dir.path() / "placed.bin";
+        const std::filesystem::path other = dir.path() / "other.bin";
+        std::filesystem::copy_file(file, moved);
+        std::ofstream(other, std::ios::binary) << std::string(std::filesystem::file_size(file), 'x');
+        Recorder events;
+        Saved saved;
+        SharedSeen seen;
+        TorrentShelf sharing(router, dir.path() / "m", "m", events.sink(), saved.sink(), seen.sink(), asked.sink());
+        sharing.share("m1", "bob", moved, "report.bin");
+        CHECK(testutil::waitFor([&]() { return events.saw("m1", TransferStage::eSeeding); }));
+        std::filesystem::rename(moved, placed);
+        CHECK(testutil::waitFor([&]() { return events.saw("m1", TransferStage::eFileMissing); }));
+        CHECK(itemOf(sharing, "m1")->lost == DataLoss::eMissing);
+        CHECK(failsWith([&]() { sharing.relocate("m1", dir.path()); }, LocalFailure::eFileUnreadable));
+        sharing.relocate("m1", other);
+        CHECK(testutil::waitFor([&]() { return events.saw("m1", TransferStage::eFileChanged); }));
+        CHECK(itemOf(sharing, "m1")->lost == DataLoss::eChanged);
+        sharing.relocate("m1", placed);
+        CHECK(testutil::waitFor([&]() {
+            const std::optional<TorrentItem> item = itemOf(sharing, "m1");
+            return item && item->lost == DataLoss::eNone && item->state.phase != i2p::TorrentPhase::eStopped;
+        }));
+        sharing.stopSeeding("m1");
+        CHECK(events.saw("m1", TransferStage::eNotSeeded));
+        CHECK(itemOf(sharing, "m1")->state.phase == i2p::TorrentPhase::eStopped);
+        sharing.seedAgain("m1");
+        CHECK(itemOf(sharing, "m1")->state.phase != i2p::TorrentPhase::eStopped);
+        std::ofstream(placed, std::ios::binary | std::ios::app) << "more";
+        CHECK(testutil::waitFor([&]() { return itemOf(sharing, "m1")->lost == DataLoss::eChanged; }));
     }
 
     {

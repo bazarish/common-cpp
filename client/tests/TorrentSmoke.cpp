@@ -153,7 +153,7 @@ int main(int argc, char** argv)
             ticket.at("size").get<std::uint64_t>(),
             ticket.at("files").empty() ? std::vector<client::FolderFile>()
                                        : client::folderFilesFromJson(ticket.at("files")),
-            argv[5]);
+            argv[5], false);
         while (ended == 0) {
             reportShelf(shelf, start);
             std::this_thread::sleep_for(kReportEvery);
