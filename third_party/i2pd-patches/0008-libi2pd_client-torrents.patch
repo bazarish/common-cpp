@@ -1,8 +1,16 @@
 diff --git a/libi2pd_client/Torrents.cpp b/libi2pd_client/Torrents.cpp
-index 1726f227..4c822307 100644
+index 1726f227..be781591 100644
 --- a/libi2pd_client/Torrents.cpp
 +++ b/libi2pd_client/Torrents.cpp
-@@ -229,8 +229,17 @@ namespace torrents
+@@ -219,6 +219,7 @@ namespace torrents
+ 	bool TorrentFile::Save (size_t offset, const uint8_t * buf, size_t len)
+ 	{
+ 		if (m_IsPadding) return true;
++		if (m_Storage) return m_Storage->write (m_TorrentOffset + offset, buf, len);
+ 		Open ();
+ 		if (!m_File)
+ 		{
+@@ -229,8 +230,17 @@ namespace torrents
  			m_File.clear ();
  			return false;
  		}
@@ -21,7 +29,15 @@ index 1726f227..4c822307 100644
  		if (!m_File)
  		{
  			LogPrint (eLogError, "Torrents: Can't write ", len, " bytes at ", offset, " to ",
-@@ -259,8 +268,10 @@ namespace torrents
+@@ -251,6 +261,7 @@ namespace torrents
+ 			memset (buf, 0, len);
+ 			return true;
+ 		}
++		if (m_Storage) return m_Storage->read (m_TorrentOffset + offset, buf, len);
+ 		Open ();
+ 		if (!m_File)
+ 		{
+@@ -259,8 +270,10 @@ namespace torrents
  			m_File.clear ();
  			return false;
  		}
@@ -34,7 +50,7 @@ index 1726f227..4c822307 100644
  		if (!m_File)
  		{
  			LogPrint (eLogError, "Torrents: Can't read ", len, " bytes at ", offset, " from ",
-@@ -269,6 +280,7 @@ namespace torrents
+@@ -269,6 +282,7 @@ namespace torrents
  			m_File.clear ();
  			return false;
  		}
@@ -42,7 +58,15 @@ index 1726f227..4c822307 100644
  		return true;
  	}
  
-@@ -755,7 +767,13 @@ namespace torrents
+@@ -280,6 +294,7 @@ namespace torrents
+ 
+ 	void TorrentFile::Open ()
+ 	{
++		if (m_Storage) return;
+ 		if (m_File.is_open () && !m_File)
+ 		{
+ 			// a failed read or write leaves the error flag set, and the stream stays
+@@ -755,7 +770,13 @@ namespace torrents
  			m_Error = eTorrentErrorNonSupportedVersion;
  		}
  		if (m_IsSingleFile && !m_Name.empty ()) // single file
@@ -53,11 +77,11 @@ index 1726f227..4c822307 100644
 +			else
 +				LayOutFiles ();
 +		}
-+		SetFilesCipher ();
++		SetFilesAccess ();
  		if (m_HasPaddings) SetPaddingBlocks ();
  		// save info
  		m_Info.resize (len);
-@@ -1103,7 +1121,7 @@ namespace torrents
+@@ -1103,7 +1124,7 @@ namespace torrents
  			}
  			// try suggested piece
  			int suggestedIndex = conn->ResetSuggestedPieceIndex ();
@@ -66,7 +90,7 @@ index 1726f227..4c822307 100644
  			{
  				Piece& piece = m_Pieces[suggestedIndex];
  				if (!piece.IsComplete () && !piece.IsRequested ())
-@@ -1113,6 +1131,23 @@ namespace torrents
+@@ -1113,6 +1134,23 @@ namespace torrents
  						return { (uint32_t)suggestedIndex, offset, len };
  				}
  			}
@@ -90,7 +114,7 @@ index 1726f227..4c822307 100644
  			// try another piece if not current piece or no more blocks in current piece
  			using PieceNumPeers = std::tuple<uint32_t, size_t, uint_fast32_t>; // (index, num peers, random value)
  			std::set<PieceNumPeers, std::function<bool(const PieceNumPeers&, const PieceNumPeers&)> >
-@@ -1148,6 +1183,18 @@ namespace torrents
+@@ -1148,6 +1186,18 @@ namespace torrents
  		return { 0, 0, 0 };
  	}
  
@@ -109,7 +133,7 @@ index 1726f227..4c822307 100644
  	bool Torrent::UpdateStatus (uint64_t ts)
  	{
  		auto conns = GetConnections (); // cleanup expired connections
-@@ -1175,6 +1222,55 @@ namespace torrents
+@@ -1175,8 +1225,66 @@ namespace torrents
  			it->Complete ();
  	}
  
@@ -120,7 +144,7 @@ index 1726f227..4c822307 100644
 +		{
 +			m_Files.clear ();
 +			LayOutFiles ();
-+			SetFilesCipher ();
++			SetFilesAccess ();
 +		}
 +	}
 +
@@ -148,25 +172,36 @@ index 1726f227..4c822307 100644
 +	void Torrent::SetCipher (const TorrentFile::Cipher& cipher)
 +	{
 +		m_Cipher = cipher;
-+		SetFilesCipher ();
++		SetFilesAccess ();
 +	}
 +
-+	void Torrent::SetFilesCipher ()
++	void Torrent::SetStorage (std::shared_ptr<const TorrentStorage> storage, bool whole)
 +	{
-+		if (!m_Cipher) return;
++		m_Storage = std::move (storage);
++		m_IsStoredWhole = whole;
++		SetFilesAccess ();
++	}
++
++	void Torrent::SetFilesAccess ()
++	{
++		if (!m_Cipher && !m_Storage) return;
 +		size_t offset = 0;
 +		for (auto& it: m_Files)
 +		{
-+			it->SetCipher (m_Cipher, offset);
++			if (m_Cipher) it->SetCipher (m_Cipher, offset);
++			if (m_Storage) it->SetStorage (m_Storage, offset);
 +			offset += it->GetFileLength ();
 +		}
 +	}
 +
  	void Torrent::SaveTorrentResumeFile ()
  	{
++		if (m_Storage) return;
  		auto [bitfield, have] = CreateBitfield ();
+ 		if (!have) return; // empty
+ 		std::filesystem::path resumeFilePath = m_FullPath; resumeFilePath += ".resume";
 diff --git a/libi2pd_client/Torrents.h b/libi2pd_client/Torrents.h
-index 22ebafb0..1b81a989 100644
+index 22ebafb0..c8e565e3 100644
 --- a/libi2pd_client/Torrents.h
 +++ b/libi2pd_client/Torrents.h
 @@ -28,6 +28,7 @@
@@ -177,7 +212,18 @@ index 22ebafb0..1b81a989 100644
  #include "util.h"
  #include "Streaming.h"
  #include "I2PService.h"
-@@ -135,8 +136,11 @@ namespace torrents
+@@ -131,12 +132,22 @@ namespace torrents
+ 		eMessageTypeExtended = 20
+ 	};
+ 
++	// a torrent's bytes kept somewhere other than files here, read and written at the torrent offset
++	struct TorrentStorage
++	{
++		std::function<bool (uint64_t offset, uint8_t * buf, size_t len)> read;
++		std::function<bool (uint64_t offset, const uint8_t * buf, size_t len)> write;
++	};
++
+ 	class TorrentFile
  	{
  		public:
  
@@ -190,11 +236,12 @@ index 22ebafb0..1b81a989 100644
  				m_LastAccessTime (0), m_LastFlushTime (0) {};
  
  			bool Save (size_t offset, const uint8_t * buf, size_t len);
-@@ -153,11 +157,16 @@ namespace torrents
+@@ -153,11 +164,18 @@ namespace torrents
  			bool IsPart () const { return m_IsPart; }
  			bool IsPadding () const { return m_IsPadding; }
  			void UpdateFullPath (const std::filesystem::path& rootDir);
 +			void SetCipher (const Cipher& cipher, size_t torrentOffset) { m_Cipher = cipher; m_TorrentOffset = torrentOffset; }
++			void SetStorage (std::shared_ptr<const TorrentStorage> storage, size_t torrentOffset) { m_Storage = std::move (storage); m_TorrentOffset = torrentOffset; }
 +			// bytes kept on disk; past them the file reads as zeros and writes are dropped
 +			size_t GetDataLength () const { return m_DataLength; }
 +			void SetDataLength (size_t dataLength) { m_DataLength = std::min (dataLength, m_FileLength); }
@@ -204,11 +251,12 @@ index 22ebafb0..1b81a989 100644
  			std::filesystem::path m_FullFilePath;
 -			size_t m_FileLength;
 +			Cipher m_Cipher;
++			std::shared_ptr<const TorrentStorage> m_Storage;
 +			size_t m_FileLength, m_DataLength, m_TorrentOffset = 0;
  			bool m_IsPart, m_IsPadding;
  			std::fstream m_File;
  			uint64_t m_LastAccessTime, m_LastFlushTime; // monotonic seconds
-@@ -303,6 +312,11 @@ namespace torrents
+@@ -303,6 +321,11 @@ namespace torrents
  			void SetComplete ();
  			bool IsStopped () const { return m_IsStopped; }
  			void SetStopped (bool stopped) { m_IsStopped = stopped; }
@@ -220,7 +268,7 @@ index 22ebafb0..1b81a989 100644
  			bool IsActive () const { return !m_Connections.empty (); }
  			TorrentStatus GetStatus () const;
  			bool IsSingleFile () const { return m_IsSingleFile; }
-@@ -321,6 +335,16 @@ namespace torrents
+@@ -321,6 +344,20 @@ namespace torrents
  			void SetError (TorrentError error) { m_Error = error; }
  			const std::filesystem::path& GetFullPath () const { return m_FullPath; }
  			void SetFullPath (const std::filesystem::path& fullPath) { m_FullPath = fullPath; }
@@ -232,17 +280,21 @@ index 22ebafb0..1b81a989 100644
 +			void SetDataDir (const std::filesystem::path& dataDir) { m_DataDir = dataDir; }
 +			// set before the torrent is added: the files keep plaintext, peers get the cipher's output
 +			void SetCipher (const TorrentFile::Cipher& cipher);
++			// whole: the storage holds every byte already, so nothing is fetched
++			void SetStorage (std::shared_ptr<const TorrentStorage> storage, bool whole);
++			const std::shared_ptr<const TorrentStorage>& GetStorage () const { return m_Storage; }
++			bool IsStoredWhole () const { return m_IsStoredWhole; }
 +			// a single-file torrent kept on disk as these files one after another, the rest padding
 +			void SetLayout (const std::vector<std::pair<std::filesystem::path, size_t> >& layout);
  			const std::list<std::shared_ptr<TorrentFile> >& GetFiles () const { return m_Files; }
  			std::list<std::shared_ptr<TorrentFile> >& GetFiles () { return m_Files; }
  			size_t GetLength () const { return m_Length; }
-@@ -399,12 +423,16 @@ namespace torrents
+@@ -399,12 +436,18 @@ namespace torrents
  			static std::string AdjustName (std::string_view name); // name field from torrent file before to become file path
  			void CheckTrackerStatsSize (size_t trackerID);
  			void SetPaddingBlocks ();
 +			void LayOutFiles ();
-+			void SetFilesCipher ();
++			void SetFilesAccess ();
  
  		private:
  
@@ -251,11 +303,13 @@ index 22ebafb0..1b81a989 100644
 -			std::filesystem::path m_FullPath;
 +			std::filesystem::path m_FullPath, m_DataPath, m_DataDir;
 +			TorrentFile::Cipher m_Cipher;
++			std::shared_ptr<const TorrentStorage> m_Storage;
++			bool m_IsStoredWhole = false;
 +			std::vector<std::pair<std::filesystem::path, size_t> > m_Layout;
  			size_t m_Length, m_PieceLength;
  			std::vector<uint8_t> m_Info; // for BEP9
  			std::unique_ptr<Blocks> m_InfoDownloadBlocks;
-@@ -413,6 +441,7 @@ namespace torrents
+@@ -413,6 +456,7 @@ namespace torrents
  			std::vector<TrackerStats> m_TrackerStats;
  			std::unordered_map<i2p::data::IdentHash, std::weak_ptr<PeerConnection> > m_Connections; // remote ident hash -> connection
  			bool m_IsComplete, m_IsStopped, m_IsSingleFile, m_HasPaddings, m_IsVerifying;
@@ -299,11 +353,18 @@ index c14343aa..05d305c4 100644
  			size_t GetNumBuckets () const { return m_RoutingTable ? m_RoutingTable->GetNumBuckets () : 0; }
  			size_t GetNumNodes () const { return m_RoutingTable ? m_RoutingTable->GetNumNodes () : 0; }
 diff --git a/libi2pd_client/TorrentsTunnel.cpp b/libi2pd_client/TorrentsTunnel.cpp
-index 3036858c..6143b0aa 100644
+index 3036858c..d3824bc6 100644
 --- a/libi2pd_client/TorrentsTunnel.cpp
 +++ b/libi2pd_client/TorrentsTunnel.cpp
-@@ -180,18 +180,21 @@ namespace torrents
+@@ -178,20 +178,28 @@ namespace torrents
+ 	void TorrentsTunnel::InitTorrentFiles (std::shared_ptr<Torrent> torrent)
+ 	{
  		if (!torrent || torrent->GetError () == eTorrentErrorMalformedMetaInfo) return;
++		if (torrent->GetStorage ())
++		{
++			if (torrent->IsStoredWhole ()) torrent->SetComplete ();
++			return;
++		}
  
  		bool completed = true;
 +		const auto dataPath = !torrent->GetDataPath ().empty () ? torrent->GetDataPath () :
@@ -327,7 +388,18 @@ index 3036858c..6143b0aa 100644
  						torrent->SetError (eTorrentErrorFilesystemError);
  				}
  				completed = false;
-@@ -401,7 +404,26 @@ namespace torrents
+@@ -320,7 +328,9 @@ namespace torrents
+ 			bool completed = true;
+ 			for (auto it: torrent->GetFiles ())
+ 			{
+-				if (!it->IsPadding ())
++				if (torrent->GetStorage ())
++					it->Complete ();
++				else if (!it->IsPadding ())
+ 				{
+ 					auto partFilePath = it->GetFullFilePath (); partFilePath += ".part";
+ 					if (std::filesystem::exists (partFilePath))
+@@ -401,7 +411,26 @@ namespace torrents
  
  	std::pair<std::shared_ptr<Torrent>, int> TorrentsTunnel::AddTorrent (std::string_view torrentFileContent)
  	{

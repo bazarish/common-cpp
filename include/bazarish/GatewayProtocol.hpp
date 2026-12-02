@@ -3,6 +3,7 @@
 
 #include "bazarish/Bytes.hpp"
 #include "bazarish/I2p.hpp"
+#include "bazarish/I2pTorrents.hpp"
 
 #include <nlohmann/json.hpp>
 
@@ -74,6 +75,18 @@ enum class FrameType : std::uint8_t {
     eStreamReset = 0x26,
     eRawSend = 0x30,
     eRawRecv = 0x31,
+    eTorrentsOpen = 0x40,
+    eTorrentsStop = 0x41,
+    eTorrentAdd = 0x42,
+    eTorrentConnect = 0x43,
+    eTorrentFindPeers = 0x44,
+    eTorrentDhtPeer = 0x45,
+    eTorrentRemove = 0x46,
+    eTorrentStates = 0x47,
+    eStorageRead = 0x48,
+    eStorageData = 0x49,
+    eStorageWrite = 0x4A,
+    eStorageDone = 0x4B,
 };
 
 std::string_view frameTypeName(FrameType type);
@@ -133,6 +146,30 @@ struct RawSend {
     Bytes payload;
 };
 RawSend decodeRawSend(const Frame& frame);
+
+inline constexpr std::chrono::seconds kTorrentStatesPeriod{2};
+// A storage read or write the client has not answered by then fails the piece it was for.
+inline constexpr std::chrono::seconds kStorageDeadline{30};
+inline constexpr std::size_t kHostIdBytes = 4;
+inline constexpr std::size_t kTorrentOffsetBytes = 8;
+inline constexpr std::size_t kStorageWriteHeaderBytes = kHostIdBytes + i2p::kInfoHashBytes + kTorrentOffsetBytes;
+inline constexpr char kStorageFaultMissing[] = "missing";
+inline constexpr char kStorageFaultUnwritable[] = "unwritable";
+// Bytes one storage read asks for, or one storage write carries.
+inline constexpr std::size_t kStorageChunkBytes = kMaxBodyBytes - kStorageWriteHeaderBytes;
+
+struct StorageWrite {
+    std::uint32_t host = 0;
+    i2p::TorrentHash infoHash{};
+    std::uint64_t offset = 0;
+    Bytes data;
+};
+Bytes encodeStorageWrite(std::uint32_t ref, const StorageWrite& write);
+StorageWrite decodeStorageWrite(const Frame& frame);
+
+// What the gateway tells of a torrent; its files and their paths are the client's own.
+nlohmann::json torrentStateJson(const i2p::TorrentState& state);
+i2p::TorrentState torrentStateFromJson(const nlohmann::json& json);
 
 class Ids {
 public:

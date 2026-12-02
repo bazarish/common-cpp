@@ -1,5 +1,6 @@
 // Bazarish project (c) 2026
 #include "I2pBackend.hpp"
+#include "GatewayTorrentHost.hpp"
 
 #include "bazarish/GatewayChannel.hpp"
 #include "bazarish/GatewayProtocol.hpp"
@@ -243,6 +244,7 @@ public:
     std::deque<Bytes> tickets;
     std::map<std::uint32_t, std::shared_ptr<Pending>> awaited;
     std::map<std::uint32_t, std::weak_ptr<GatewayEndpoint>> endpoints;
+    std::map<std::uint32_t, std::weak_ptr<GatewayTorrentHost>> torrentHosts;
     struct Early {
         std::optional<Frame> status;
         bool renewAsked = false;
@@ -468,6 +470,7 @@ public:
         what.offlineKeys = false;
         what.warmPool = true;
         what.leaseSetRefresh = true;
+        what.torrents = true;
         return what;
     }
 
@@ -509,6 +512,7 @@ public:
     void repointGateway(const GatewayTarget& target) override;
 
     std::shared_ptr<EndpointBackend> createEndpoint(const EndpointConfig& config) override;
+    std::shared_ptr<TorrentHost> openTorrents(const TorrentHostConfig& config, const Keys& keys) override;
     void retagEndpoint(
         const EndpointBackend& endpoint, std::string label, std::string accountLabel) override;
 
@@ -520,6 +524,9 @@ private:
     void arrived(const http::SocketPtr& socket, const std::vector<unsigned char>& message);
     void dispatch(const Frame& frame);
     void deliver(const Frame& frame);
+    std::shared_ptr<GatewayTorrentHost> torrentHost(std::uint32_t id) const;
+    // Torrent hosts the gateway no longer holds open again on its new session.
+    void reopenTorrentHosts(const nlohmann::json& ready);
     std::vector<std::shared_ptr<GatewayEndpoint>> endpointsHeld() const;
     http::SocketDial dialFor() const;
     http::SocketDial dialLocked() const;
@@ -1316,6 +1323,7 @@ void GatewayRouter::openControl()
         link_->lastUse.store(millisNow());
     }
     link_->dueToReattach();
+    reopenTorrentHosts(body);
     const std::string i2pd = body.value("i2pd", std::string("?"));
     if (resumed) {
         bazarish::log::debug("i2p: a gateway running i2pd {}, session rejoined", i2pd);
@@ -2047,6 +2055,59 @@ void GatewayRouter::arrived(
     }
 }
 
+std::shared_ptr<TorrentHost> GatewayRouter::openTorrents(const TorrentHostConfig& config, const Keys& keys)
+{
+    const std::shared_ptr<Link> link = link_;
+    GatewayCalls calls;
+    calls.nextId = [link]() { return link->nextId(); };
+    calls.call = [link](const Bytes& frame, const std::uint32_t ref) { return link->call(frame, ref, kCallTimeout); };
+    calls.send = [link](const Bytes& frame) { link->send(frame); };
+    const auto host = std::make_shared<GatewayTorrentHost>(std::move(calls), config, keys);
+    const std::uint32_t id = host->open();
+    const std::lock_guard<std::mutex> lock(link_->mutex);
+    link_->torrentHosts[id] = host;
+    return host;
+}
+
+std::shared_ptr<GatewayTorrentHost> GatewayRouter::torrentHost(const std::uint32_t id) const
+{
+    const std::lock_guard<std::mutex> lock(link_->mutex);
+    const auto found = link_->torrentHosts.find(id);
+    return found == link_->torrentHosts.end() ? nullptr : found->second.lock();
+}
+
+void GatewayRouter::reopenTorrentHosts(const nlohmann::json& ready)
+{
+    std::set<std::uint32_t> standing;
+    if (const auto found = ready.find("torrentHosts"); found != ready.end() && found->is_array()) {
+        for (const nlohmann::json& id : *found) {
+            standing.insert(id.get<std::uint32_t>());
+        }
+    }
+    std::vector<std::pair<std::uint32_t, std::shared_ptr<GatewayTorrentHost>>> gone;
+    {
+        const std::lock_guard<std::mutex> lock(link_->mutex);
+        for (auto at = link_->torrentHosts.begin(); at != link_->torrentHosts.end();) {
+            std::shared_ptr<GatewayTorrentHost> host = at->second.lock();
+            if (host == nullptr) {
+                at = link_->torrentHosts.erase(at);
+                continue;
+            }
+            if (standing.count(at->first) == 0) {
+                gone.emplace_back(at->first, std::move(host));
+            }
+            ++at;
+        }
+    }
+    for (const auto& [oldId, host] : gone) {
+        host->reopenLater([link = link_, oldId, held = std::weak_ptr<GatewayTorrentHost>(host)](const std::uint32_t id) {
+            const std::lock_guard<std::mutex> lock(link->mutex);
+            link->torrentHosts.erase(oldId);
+            link->torrentHosts[id] = held;
+        });
+    }
+}
+
 void GatewayRouter::dispatch(const Frame& frame)
 {
     std::shared_ptr<Pending> waiting;
@@ -2148,6 +2209,31 @@ void GatewayRouter::dispatch(const Frame& frame)
         case FrameType::eStreamReset:
             deliver(frame);
             return;
+        case FrameType::eTorrentStates: {
+            if (const std::shared_ptr<GatewayTorrentHost> host = torrentHost(frame.ref)) {
+                host->tookStates(gateway::bodyJson(frame));
+            }
+            return;
+        }
+        case FrameType::eStorageRead: {
+            const std::shared_ptr<GatewayTorrentHost> host
+                = torrentHost(gateway::bodyJson(frame).value("host", 0U));
+            if (host != nullptr) {
+                host->tookStorageRead(frame);
+            } else {
+                link_->send(gateway::encodeJson(FrameType::eStorageDone, frame.ref, {{"fault", gateway::kStorageFaultMissing}}));
+            }
+            return;
+        }
+        case FrameType::eStorageWrite: {
+            const std::shared_ptr<GatewayTorrentHost> host = torrentHost(gateway::decodeStorageWrite(frame).host);
+            if (host != nullptr) {
+                host->tookStorageWrite(frame);
+            } else {
+                link_->send(gateway::encodeJson(FrameType::eStorageDone, frame.ref, {{"fault", gateway::kStorageFaultUnwritable}}));
+            }
+            return;
+        }
         case FrameType::eError: {
             const nlohmann::json body = gateway::bodyJson(frame);
             bazarish::log::warn("i2p: the gateway refused {}: {}", frame.ref,

@@ -128,7 +128,7 @@ set_source_files_properties(src/HttpServer.cpp src/HttpClient.cpp PROPERTIES
     COMPILE_OPTIONS -Wno-mismatched-new-delete)
 
 # i2pd and Boost headers arrive as SYSTEM through Bazarish::I2pd, out of -Werror.
-target_sources(bazarish_common PRIVATE src/I2pEmbedded.cpp src/I2pTorrents.cpp)
+target_sources(bazarish_common PRIVATE src/I2pEmbedded.cpp src/I2pTorrents.cpp src/GatewayTorrentHost.cpp)
 target_link_libraries(bazarish_common PUBLIC Bazarish::I2pd Bazarish::I2pdTorrents)
 add_executable(i2p_smoke tests/I2pSmoke.cpp)
 target_link_libraries(i2p_smoke PRIVATE bazarish_common)

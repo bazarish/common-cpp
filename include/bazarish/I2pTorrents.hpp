@@ -23,6 +23,12 @@ using TorrentHash = std::array<std::uint8_t, kInfoHashBytes>;
 // Transforms bytes at a torrent offset in place, the same call both ways.
 using TorrentCipherFn = std::function<void(std::uint64_t offset, std::uint8_t* data, std::size_t size)>;
 
+// A torrent's bytes kept away from this host, read and written at a torrent offset; false when they cannot be.
+struct TorrentStore {
+    std::function<bool(std::uint64_t offset, std::uint8_t* data, std::size_t size)> read;
+    std::function<bool(std::uint64_t offset, const std::uint8_t* data, std::size_t size)> write;
+};
+
 struct TorrentHostConfig {
     std::string label;
     std::string accountLabel;
@@ -46,6 +52,9 @@ struct TorrentAdd {
     // Set for a single-file torrent kept as these files under dataPath, one after another; the rest is padding.
     std::vector<std::pair<std::filesystem::path, std::uint64_t>> layout;
     TorrentCipherFn cipher;
+    // Set, the host keeps no files: no path, layout or cipher applies, and whole says the store has every byte.
+    std::shared_ptr<const TorrentStore> store;
+    bool whole = false;
     std::vector<std::string> peers;
     bool sequential = false;
 };

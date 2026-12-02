@@ -3,6 +3,7 @@
 #include "bazarish/JsonRead.hpp"
 
 #include <algorithm>
+#include <array>
 #include <limits>
 
 namespace bazarish::gateway {
@@ -20,6 +21,8 @@ bool carriesJson(const FrameType type)
         case FrameType::eStreamClose:
         case FrameType::eRawSend:
         case FrameType::eRawRecv:
+        case FrameType::eStorageData:
+        case FrameType::eStorageWrite:
             return false;
         default:
             return true;
@@ -60,6 +63,18 @@ std::string_view frameTypeName(const FrameType type)
         case FrameType::eStreamReset: return "stream-reset";
         case FrameType::eRawSend: return "raw-send";
         case FrameType::eRawRecv: return "raw-recv";
+        case FrameType::eTorrentsOpen: return "torrents-open";
+        case FrameType::eTorrentsStop: return "torrents-stop";
+        case FrameType::eTorrentAdd: return "torrent-add";
+        case FrameType::eTorrentConnect: return "torrent-connect";
+        case FrameType::eTorrentFindPeers: return "torrent-find-peers";
+        case FrameType::eTorrentDhtPeer: return "torrent-dht-peer";
+        case FrameType::eTorrentRemove: return "torrent-remove";
+        case FrameType::eTorrentStates: return "torrent-states";
+        case FrameType::eStorageRead: return "storage-read";
+        case FrameType::eStorageData: return "storage-data";
+        case FrameType::eStorageWrite: return "storage-write";
+        case FrameType::eStorageDone: return "storage-done";
     }
     return "unknown";
 }
@@ -90,6 +105,18 @@ std::optional<FrameType> frameTypeFromByte(const std::uint8_t value)
         case FrameType::eStreamReset:
         case FrameType::eRawSend:
         case FrameType::eRawRecv:
+        case FrameType::eTorrentsOpen:
+        case FrameType::eTorrentsStop:
+        case FrameType::eTorrentAdd:
+        case FrameType::eTorrentConnect:
+        case FrameType::eTorrentFindPeers:
+        case FrameType::eTorrentDhtPeer:
+        case FrameType::eTorrentRemove:
+        case FrameType::eTorrentStates:
+        case FrameType::eStorageRead:
+        case FrameType::eStorageData:
+        case FrameType::eStorageWrite:
+        case FrameType::eStorageDone:
             return static_cast<FrameType>(value);
     }
     return std::nullopt;
@@ -260,6 +287,90 @@ RawSend decodeRawSend(const Frame& frame)
         frame.body.begin() + kHostLengthBytes + static_cast<std::ptrdiff_t>(length),
         frame.body.end());
     return out;
+}
+
+Bytes encodeStorageWrite(const std::uint32_t ref, const StorageWrite& write)
+{
+    if (write.data.size() > kStorageChunkBytes) {
+        throw ProtocolError(Fault::eBadFrame, "a storage write carries at most one chunk");
+    }
+    Bytes body(kStorageWriteHeaderBytes + write.data.size());
+    putBigEndian(ByteBuffer(body).first(kHostIdBytes), write.host);
+    std::copy(write.infoHash.begin(), write.infoHash.end(), body.begin() + kHostIdBytes);
+    putBigEndian(ByteBuffer(body).subspan(kHostIdBytes + i2p::kInfoHashBytes, kTorrentOffsetBytes), write.offset);
+    std::copy(write.data.begin(), write.data.end(), body.begin() + kStorageWriteHeaderBytes);
+    return encode(FrameType::eStorageWrite, ref, body);
+}
+
+StorageWrite decodeStorageWrite(const Frame& frame)
+{
+    if (frame.type != FrameType::eStorageWrite || frame.body.size() < kStorageWriteHeaderBytes) {
+        throw ProtocolError(Fault::eBadFrame, "not a storage write");
+    }
+    const ByteView body(frame.body);
+    StorageWrite write;
+    write.host = static_cast<std::uint32_t>(getBigEndian(body.first(kHostIdBytes)));
+    std::copy_n(frame.body.begin() + kHostIdBytes, i2p::kInfoHashBytes, write.infoHash.begin());
+    write.offset = getBigEndian(body.subspan(kHostIdBytes + i2p::kInfoHashBytes, kTorrentOffsetBytes));
+    write.data.assign(frame.body.begin() + kStorageWriteHeaderBytes, frame.body.end());
+    return write;
+}
+
+namespace {
+
+constexpr std::array<std::pair<i2p::TorrentPhase, std::string_view>, 6> kPhaseNames{{
+    {i2p::TorrentPhase::eFetchingInfo, "info"},
+    {i2p::TorrentPhase::eChecking, "checking"},
+    {i2p::TorrentPhase::eDownloading, "downloading"},
+    {i2p::TorrentPhase::eSeeding, "seeding"},
+    {i2p::TorrentPhase::eStopped, "stopped"},
+    {i2p::TorrentPhase::eFailed, "failed"},
+}};
+
+}  // namespace
+
+nlohmann::json torrentStateJson(const i2p::TorrentState& state)
+{
+    const auto phase = std::find_if(kPhaseNames.begin(), kPhaseNames.end(),
+        [&](const auto& named) { return named.first == state.phase; });
+    return {
+        {"infohash", i2p::torrentHashText(state.infoHash)},
+        {"name", state.name},
+        {"length", state.length},
+        {"left", state.left},
+        {"prefix", state.prefix},
+        {"uploaded", state.uploaded},
+        {"downloaded", state.downloaded},
+        {"downloadRate", state.downloadRate},
+        {"uploadRate", state.uploadRate},
+        {"connections", state.connections},
+        {"phase", std::string(phase->second)},
+        {"error", state.error},
+    };
+}
+
+i2p::TorrentState torrentStateFromJson(const nlohmann::json& json)
+{
+    i2p::TorrentState state;
+    state.infoHash = i2p::torrentHashFromText(json.at("infohash").get<std::string>());
+    state.name = json.at("name").get<std::string>();
+    state.length = json.at("length").get<std::uint64_t>();
+    state.left = json.at("left").get<std::uint64_t>();
+    state.prefix = json.at("prefix").get<std::uint64_t>();
+    state.uploaded = json.at("uploaded").get<std::uint64_t>();
+    state.downloaded = json.at("downloaded").get<std::uint64_t>();
+    state.downloadRate = json.at("downloadRate").get<std::uint64_t>();
+    state.uploadRate = json.at("uploadRate").get<std::uint64_t>();
+    state.connections = json.at("connections").get<int>();
+    state.error = json.at("error").get<std::string>();
+    const std::string phase = json.at("phase").get<std::string>();
+    const auto named = std::find_if(kPhaseNames.begin(), kPhaseNames.end(),
+        [&](const auto& each) { return each.second == phase; });
+    if (named == kPhaseNames.end()) {
+        throw ProtocolError(Fault::eBadFrame, "a torrent phase the client does not know: " + phase);
+    }
+    state.phase = named->first;
+    return state;
 }
 
 Ids::Ids(const bool odd)

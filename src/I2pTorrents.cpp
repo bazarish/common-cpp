@@ -183,6 +183,11 @@ public:
         if (wanted.cipher) {
             torrent->SetCipher(wanted.cipher);
         }
+        if (wanted.store != nullptr) {
+            torrent->SetStorage(std::make_shared<const i2pd::torrents::TorrentStorage>(
+                                    i2pd::torrents::TorrentStorage{wanted.store->read, wanted.store->write}),
+                wanted.whole);
+        }
         torrent->SetDataPath(wanted.dataPath);
         torrent->SetSequential(wanted.sequential);
         torrent->SetDataDir(wanted.dataDir);
