@@ -735,8 +735,7 @@ std::optional<SharedFile> TorrentShelf::pass(const std::string& id)
         entry = found->second;
     }
     const std::uint64_t size = entry->size > 0 ? entry->size : entry->state.length;
-    if (entry->work != nullptr || entry->ticket.infoHash.empty() || !entry->error.empty() || size == 0
-        || (entry->kind == kKindFetch && entry->cipher != nullptr) || entry->stored) {
+    if (entry->work != nullptr || entry->ticket.infoHash.empty() || !entry->error.empty() || size == 0) {
         return std::nullopt;
     }
     if (entry->host == nullptr) {
@@ -763,18 +762,6 @@ std::optional<SharedFile> TorrentShelf::pass(const std::string& id)
     shared.torrentFile = entry->torrentFile;
     requireFitsMessage(shared.files);
     return shared;
-}
-
-std::optional<std::filesystem::path> TorrentShelf::received(const std::string& id)
-{
-    const std::lock_guard<std::mutex> busy(busy_);
-    const std::lock_guard<std::mutex> lock(mutex_);
-    const auto found = entries_.find(id);
-    if (found == entries_.end() || found->second->kind != kKindFetch || found->second->cipher == nullptr
-        || !found->second->done) {
-        return std::nullopt;
-    }
-    return found->second->path;
 }
 
 void TorrentShelf::seedAgain(const std::string& fileId)
@@ -995,7 +982,8 @@ std::vector<TorrentItem> TorrentShelf::items()
                 || (entry->seedsData() && !entry->stopped
                     && entry->state.phase != bazarish::i2p::TorrentPhase::eSeeding
                     && entry->state.phase != bazarish::i2p::TorrentPhase::eFailed));
-        item.onDisk = entry->lost != DataLoss::eMissing && entry->anyData();
+        item.stored = entry->stored;
+        item.onDisk = !entry->stored && entry->lost != DataLoss::eMissing && entry->anyData();
         item.verifiable = entry->checkable() && entry->lost != DataLoss::eMissing;
         item.matchedAtMs = entry->matchedAtMs;
         item.lost = entry->stopped ? entry->lost : DataLoss::eNone;
@@ -1418,7 +1406,7 @@ void TorrentShelf::finishFetch(Entry& entry, const std::int64_t nowMs)
         entry.note.clear();
     }
     report(entry, TransferEvent{entry.fileId, entry.peer, TransferState::eDone, entry.size, entry.size, {},
-                      TransferStage::eNone, {}, entry.path});
+                      TransferStage::eNone, {}, entry.stored ? std::filesystem::path() : entry.path});
     entry.done = true;
     entry.stamp = entry.newestWrite();
     entry.seedUntilMs = nowMs + (entry.mine ? kSeedForMs : kAfterFetchSeedMs);

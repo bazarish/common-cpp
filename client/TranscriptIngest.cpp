@@ -422,7 +422,7 @@ bool TranscriptIngest::takeIn(const IncomingMessage& message)
             return false;
         }
     }
-    if (m.type == kTypeVideo && !message.fileOfferJson.empty()) {
+    if ((m.type == kTypeVideo || m.type == kTypeFile) && !message.fileOfferJson.empty()) {
         const nlohmann::json offer = nlohmann::json::parse(message.fileOfferJson);
         const std::string key = offer.at("torrent").value("key", std::string());
         if (!key.empty() && !store_.setMediaKey(m.e2eId, key)) {

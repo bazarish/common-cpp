@@ -640,10 +640,9 @@ try {
                 CHECK(fetchedItem.folder && fetchedItem.path == copy);
                 CHECK(fetchedItem.state.files.size() == albumFiles.size());
                 CHECK(fetchedItem.state.files.back().length == kFileBytes);
-                CHECK(checking.received("g9") == std::optional<std::filesystem::path>(copy));
-                CHECK(!checking.pass("g9").has_value());
-            } else {
-                CHECK(!checking.received("g9").has_value());
+                const std::optional<SharedFile> passed = checking.pass("g9");
+                CHECK(passed && passed->ticket.key == fetched[0]["ticket"]["key"].get<std::string>());
+                CHECK(passed->ticket.infoHash == fetched[0]["ticket"]["infohash"].get<std::string>());
             }
         }
     }
@@ -685,7 +684,6 @@ try {
         }));
         const TorrentItem item = *itemOf(plainShelf, "t3");
         CHECK(item.folder && item.path == folder / "album" && !item.encrypted);
-        CHECK(!plainShelf.received("t3").has_value());
 
         nlohmann::json chatFetched = nlohmann::json::parse(saved.text());
         CHECK(chatFetched.size() == 1);

@@ -4125,6 +4125,9 @@ void Session::sendSharedFiles()
         if (!file->files.empty()) {
             body["files"] = folderFilesToJson(file->files);
         }
+        if (fileKeySink_ && !file->ticket.key.empty()) {
+            fileKeySink_(id, file->ticket.key);
+        }
         nlohmann::json inner = envelope(pending.type, id, {{"file", std::move(body)}});
         addMediaExtras(inner, 0, pending.extras);
         addReferences(inner, pending.replyTo, pending.forwarded, pending.after);
@@ -4170,6 +4173,11 @@ void Session::sendSeederState(const std::string& peerFingerprint, const SeederSt
 void Session::onLocalEcho(std::function<void(const IncomingMessage&)> echo)
 {
     localEcho_ = std::move(echo);
+}
+
+void Session::onFileKey(std::function<void(const std::string& e2eId, const std::string& key)> sink)
+{
+    fileKeySink_ = std::move(sink);
 }
 
 void Session::loadSeeders()
@@ -4740,7 +4748,8 @@ void Session::sendMedia(const std::string& peerFingerprint, const std::string& l
 void Session::requestMedia(const std::string& peerFingerprint, const std::string& e2eId)
 {
     const auto found = offeredFiles_.find(e2eId);
-    if (found == offeredFiles_.end() || found->second.peer != peerFingerprint || found->second.ticket.key.empty()) {
+    if (found == offeredFiles_.end() || found->second.peer != peerFingerprint || found->second.ticket.key.empty()
+        || !found->second.files.empty()) {
         throw LocalError(LocalFailure::eFileGone, "this media was not offered by this contact");
     }
     torrentShelf().fetchMedia(e2eId, peerFingerprint, found->second.ticket, found->second.name,
@@ -4828,13 +4837,13 @@ void Session::shareDownload(const std::string& peerFingerprint, const std::strin
     if (isSavedChat(peerFingerprint)) {
         throw std::invalid_argument("a torrent goes to a contact or a group");
     }
-    if (const std::optional<fs::path> file = torrentShelf().received(id)) {
-        sendFile(peerFingerprint, utf8OfPath(*file), e2eId, watch);
-        return;
-    }
     const std::optional<SharedFile> shared = torrentShelf().pass(id);
     if (!shared.has_value()) {
         throw LocalError(LocalFailure::eFileGone, "this download cannot be shared now");
+    }
+    const std::string sentId = e2eId.empty() ? newMessageId() : e2eId;
+    if (fileKeySink_ && !shared->ticket.key.empty()) {
+        fileKeySink_(sentId, shared->ticket.key);
     }
     nlohmann::json file{
         {"name", shared->name},
@@ -4849,7 +4858,7 @@ void Session::shareDownload(const std::string& peerFingerprint, const std::strin
         file["files"] = folderFilesToJson(shared->files);
     }
     const std::string mime = file.at("mime").get<std::string>();
-    nlohmann::json inner = envelope(kTypeFile, e2eId.empty() ? newMessageId() : e2eId, {{"file", file}});
+    nlohmann::json inner = envelope(kTypeFile, sentId, {{"file", file}});
     sendContent(peerFingerprint, std::move(inner), watch, /*establishOnFirstReply=*/true, userAct());
     handToSeeders(*shared, peerFingerprint, shared->name, mime);
 }

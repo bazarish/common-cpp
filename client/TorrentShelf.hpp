@@ -77,6 +77,8 @@ struct TorrentItem {
     bazarish::i2p::TorrentState state;
     // Its data, whole or in part, is still where it is kept.
     bool onDisk = false;
+    // Kept encrypted in the account's store, not at a path of the user's.
+    bool stored = false;
     // Its bytes are being matched against the digest it was shared with.
     bool checking = false;
     bool verifiable = false;
@@ -125,10 +127,8 @@ public:
     // A plain torrent by a magnet link or a .torrent file, saved into the folder under its own name.
     void addMagnet(const std::string& id, const std::string& magnet, const std::filesystem::path& folder);
     void addTorrentFile(const std::string& id, const Bytes& torrentFile, const std::filesystem::path& folder);
-    // The torrent as it is, seeded on from this account for a while; not a chat's encrypted one.
+    // The torrent as it is, its key too, with this device as its one peer.
     std::optional<SharedFile> pass(const std::string& id);
-    // A chat's encrypted torrent fetched whole: passed on, its file makes a torrent of its own.
-    std::optional<std::filesystem::path> received(const std::string& id);
     // A torrent shared in a chat is seeded again for a while when its data is still there.
     void seedAgain(const std::string& fileId);
     void seedAsked(const std::string& infoHash);

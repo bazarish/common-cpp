@@ -786,6 +786,8 @@ public:
     void sendSeederState(const std::string& peerFingerprint, const SeederState& state, const std::string& e2eId,
         const DeliveryWatch& watch);
     void onLocalEcho(std::function<void(const IncomingMessage&)> echo);
+    // The key of an encrypted torrent this account sends, by the message that carries it.
+    void onFileKey(std::function<void(const std::string& e2eId, const std::string& key)> sink);
 
     // Asks peer to seed the torrent of infoHash; a group host passes it to the author.
     void askToSeed(const std::string& peerFingerprint, const std::string& infoHash);
@@ -1285,6 +1287,7 @@ private:
     std::map<std::string, OfferedFile> offeredFiles_;
     std::map<std::string, SeederState> seeders_;
     std::function<void(const IncomingMessage&)> localEcho_;
+    std::function<void(const std::string&, const std::string&)> fileKeySink_;
     // Shared with the torrents' thread, which touches nothing of the Session but this.
     struct TransferRegistry {
         std::mutex mutex;
