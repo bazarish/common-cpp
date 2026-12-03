@@ -44,6 +44,11 @@ constexpr std::size_t kB32Chars = 52;
 constexpr char kTrackerB32[] = "http://w7tpbzncbcocrqtwwm3nezhnnsw4ozadvi2hmvzdhrqzfxfum7wa.b32.i2p/a";
 constexpr char kTrackerByName[] = "http://tracker.example.i2p/a";
 
+SecretBytes freshKey()
+{
+    return SecretBytes(randomBytes(kTorrentKeyBytes));
+}
+
 std::optional<TorrentItem> itemOf(TorrentShelf& shelf, const std::string& id)
 {
     for (const TorrentItem& item : shelf.items()) {
@@ -217,7 +222,7 @@ try {
     {
         SharedSeen seen;
         TorrentShelf sharer(router, dir.path() / "a", "a", sharerEvents.sink(), sharerSaved.sink(), seen.sink(), asked.sink());
-        sharer.share("f1", "bob", file, "report.bin");
+        sharer.share("f1", "bob", file, "report.bin", freshKey());
         CHECK(sharerEvents.saw("f1", TransferStage::eEncrypting));
         CHECK(testutil::waitFor([&]() { return seen.find("f1").has_value(); }));
         shared = *seen.find("f1");
@@ -286,6 +291,22 @@ try {
         CHECK(!std::filesystem::exists(part));
         CHECK(saved.text() == "[]");
         CHECK(!fetcher.drop("f1"));
+
+        const std::filesystem::path kept = dir.path() / "store" / "v1";
+        const auto keep = [&]() {
+            fetcher.fetchMedia("v1", "alice", shared.ticket, "report.bin", shared.sha256, shared.size, kept);
+        };
+        keep();
+        const std::int64_t firstAdded = itemOf(fetcher, "v1")->addedAtMs;
+        std::ofstream(kept, std::ios::binary) << "whole";
+        std::this_thread::sleep_for(kPollWindow);
+        keep();
+        CHECK(itemOf(fetcher, "v1")->addedAtMs == firstAdded);
+        std::filesystem::remove(kept);
+        keep();
+        CHECK(itemOf(fetcher, "v1")->addedAtMs > firstAdded);
+        CHECK(fetcher.drop("v1"));
+        std::printf("TestTorrentShelf: a kept file found gone is fetched again from nothing\n");
     }
 
     {
@@ -311,7 +332,7 @@ try {
         Saved saved;
         SharedSeen seen;
         TorrentShelf refusing(router, dir.path() / "f", "f", events.sink(), saved.sink(), seen.sink(), asked.sink());
-        refusing.share("f4", "bob", locked, "locked.bin");
+        refusing.share("f4", "bob", locked, "locked.bin", freshKey());
         CHECK(testutil::waitFor([&]() { return seen.told("f4"); }));
         CHECK(!seen.find("f4").has_value());
         CHECK(!refusing.drop("f4"));
@@ -397,7 +418,7 @@ try {
         Saved saved;
         SharedSeen seen;
         TorrentShelf stopping(router, dir.path() / "d", "d", events.sink(), saved.sink(), seen.sink(), asked.sink());
-        stopping.share("f3", "bob", file, "report.bin");
+        stopping.share("f3", "bob", file, "report.bin", freshKey());
         CHECK(stopping.drop("f3"));
         std::this_thread::sleep_for(kPollWindow);
         CHECK(!seen.told("f3"));
@@ -413,7 +434,7 @@ try {
         {
             Recorder events;
             TorrentShelf sharing(router, dir.path() / "c", "c", events.sink(), saved.sink(), seen.sink(), asked.sink());
-            sharing.share("f2", "bob", lapse, "report.bin");
+            sharing.share("f2", "bob", lapse, "report.bin", freshKey());
             CHECK(testutil::waitFor([&]() { return events.saw("f2", TransferStage::eSeeding); }));
             nlohmann::json lapsed = nlohmann::json::parse(saved.text());
             lapsed[0]["seedUntil"] = nowMillis() - 1;
@@ -455,7 +476,7 @@ try {
         Saved saved;
         SharedSeen seen;
         TorrentShelf sharing(router, dir.path() / "m", "m", events.sink(), saved.sink(), seen.sink(), asked.sink());
-        sharing.share("m1", "bob", moved, "report.bin");
+        sharing.share("m1", "bob", moved, "report.bin", freshKey());
         CHECK(testutil::waitFor([&]() { return events.saw("m1", TransferStage::eSeeding); }));
         CHECK(!events.fetchingIn("m1", TransferState::eDone));
         std::filesystem::rename(moved, placed);
@@ -513,7 +534,7 @@ try {
         const SharedFile passed = *plainShelf.pass("s1");
         CHECK(passed.ticket.key.empty() && passed.sha256 == toHex(sha256(plain)) && passed.size == kFileBytes);
         CHECK(passed.name == "report.bin");
-        plainShelf.share("e1", "", file, "report.bin");
+        plainShelf.share("e1", "", file, "report.bin", freshKey());
         CHECK(testutil::waitFor([&]() { return !itemOf(plainShelf, "e1")->magnet.empty(); }));
         const TorrentItem sealed = *itemOf(plainShelf, "e1");
         CHECK(sealed.encrypted && sealed.magnet.find("&tr=") == std::string::npos);
@@ -602,7 +623,7 @@ try {
         Saved saved;
         SharedSeen seen;
         TorrentShelf sharer(router, dir.path() / "g", "g", events.sink(), saved.sink(), seen.sink(), asked.sink());
-        sharer.share("g1", "bob", album, "album");
+        sharer.share("g1", "bob", album, "album", freshKey());
         CHECK(testutil::waitFor([&]() { return seen.find("g1").has_value(); }));
         const SharedFile folderShared = *seen.find("g1");
         CHECK(folderShared.files == albumFiles);
@@ -711,7 +732,7 @@ try {
             std::ofstream(crowded / (std::to_string(i) + std::string(kLongNameBytes, 'n'))) << 'x';
         }
         CHECK(failsWith([&]() { plainShelf.seed("s4", crowded); }, LocalFailure::eFolderTooBig));
-        CHECK(failsWith([&]() { plainShelf.share("s4", "bob", crowded, "crowded"); },
+        CHECK(failsWith([&]() { plainShelf.share("s4", "bob", crowded, "crowded", freshKey()); },
             LocalFailure::eFolderTooBig));
         CHECK(!itemOf(plainShelf, "s4").has_value());
     }

@@ -3949,7 +3949,7 @@ void Session::sendMessage(const std::string& peerFingerprint, const std::string&
 
 void Session::sendFile(const std::string& peerFingerprint, const std::string& location,
     const std::string& e2eId, const DeliveryWatch& watch, const std::string& replyTo,
-    const bool forwarded, const std::string& after, const MediaExtras& extras)
+    const bool forwarded, const std::string& after, const MediaExtras& extras, const std::string& key)
 {
     const std::string name = files_->name(location);
     if (name.size() <= kMaxMediaNameBytes && !fs::is_directory(pathFromUtf8(location))) {
@@ -3970,8 +3970,11 @@ void Session::sendFile(const std::string& peerFingerprint, const std::string& lo
             " between the two devices in a conversation, so there would be nothing to open"
             " on another device");
     }
-    announceTransfer(
-        kTypeFile, peerFingerprint, location, e2eId, watch, replyTo, forwarded, after, extras);
+    if (key.empty()) {
+        throw std::invalid_argument("a file shared as a torrent comes with its key");
+    }
+    announceTransfer(kTypeFile, peerFingerprint, location, e2eId, watch, replyTo, forwarded, after, extras,
+        SecretBytes(fromHex(key)));
 }
 
 void Session::sendPicture(const std::string& peerFingerprint, const Bytes& bytes,
@@ -4083,7 +4086,7 @@ void Session::sendFileBytes(const std::string& peerFingerprint, const std::strin
 void Session::announceTransfer(const std::string& type, const std::string& peerFingerprint,
     const std::string& location, const std::string& e2eId,
     const DeliveryWatch& watch, const std::string& replyTo, const bool forwarded, const std::string& after,
-    const MediaExtras& extras)
+    const MediaExtras& extras, const SecretBytes& key)
 {
     const fs::path file = pathFromUtf8(location);
     if (!fs::is_regular_file(file) && !fs::is_directory(file)) {
@@ -4095,7 +4098,7 @@ void Session::announceTransfer(const std::string& type, const std::string& peerF
     pendingShares_[id] = PendingShare{peerFingerprint, type, name,
         fs::is_directory(file) ? std::string(kFolderMime) : guessMime(file), watch, replyTo, forwarded, after,
         extras};
-    shelf.share(id, peerFingerprint, file, name);
+    shelf.share(id, peerFingerprint, file, name, key);
 }
 
 void Session::sendSharedFiles()
@@ -4124,9 +4127,6 @@ void Session::sendSharedFiles()
         };
         if (!file->files.empty()) {
             body["files"] = folderFilesToJson(file->files);
-        }
-        if (fileKeySink_ && !file->ticket.key.empty()) {
-            fileKeySink_(id, file->ticket.key);
         }
         nlohmann::json inner = envelope(pending.type, id, {{"file", std::move(body)}});
         addMediaExtras(inner, 0, pending.extras);
@@ -4173,11 +4173,6 @@ void Session::sendSeederState(const std::string& peerFingerprint, const SeederSt
 void Session::onLocalEcho(std::function<void(const IncomingMessage&)> echo)
 {
     localEcho_ = std::move(echo);
-}
-
-void Session::onFileKey(std::function<void(const std::string& e2eId, const std::string& key)> sink)
-{
-    fileKeySink_ = std::move(sink);
 }
 
 void Session::loadSeeders()
@@ -4815,7 +4810,8 @@ void Session::seedDownload(const std::filesystem::path& path, const bool encrypt
         throw LocalError(LocalFailure::eFileUnreadable, "only a file or folder on this device is seeded");
     }
     if (encrypted) {
-        torrentShelf().share(newMessageId(), {}, path, utf8OfPath(path.filename()));
+        torrentShelf().share(newMessageId(), {}, path, utf8OfPath(path.filename()),
+            SecretBytes(randomBytes(kTorrentKeyBytes)));
         return;
     }
     torrentShelf().seed(newMessageId(), path);
@@ -4842,9 +4838,6 @@ void Session::shareDownload(const std::string& peerFingerprint, const std::strin
         throw LocalError(LocalFailure::eFileGone, "this download cannot be shared now");
     }
     const std::string sentId = e2eId.empty() ? newMessageId() : e2eId;
-    if (fileKeySink_ && !shared->ticket.key.empty()) {
-        fileKeySink_(sentId, shared->ticket.key);
-    }
     nlohmann::json file{
         {"name", shared->name},
         {"size", shared->size},

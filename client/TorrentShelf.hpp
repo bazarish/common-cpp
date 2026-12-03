@@ -79,6 +79,8 @@ struct TorrentItem {
     bool onDisk = false;
     // Kept encrypted in the account's store, not at a path of the user's.
     bool stored = false;
+    // Hex; empty for a plain torrent.
+    std::string key;
     // Its bytes are being matched against the digest it was shared with.
     bool checking = false;
     bool verifiable = false;
@@ -111,7 +113,7 @@ public:
 
     // An encrypted torrent of the file or folder, for the chat with peer.
     void share(const std::string& fileId, const std::string& peer,
-        const std::filesystem::path& path, const std::string& name);
+        const std::filesystem::path& path, const std::string& name, const SecretBytes& key);
     void shareMedia(const std::string& fileId, const std::string& peer, const std::filesystem::path& source,
         const std::string& name, const SecretBytes& key, const std::filesystem::path& stored);
     void fetchMedia(const std::string& fileId, const std::string& peer, const TorrentTicket& ticket,

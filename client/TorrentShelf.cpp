@@ -502,11 +502,10 @@ void TorrentShelf::restore(const std::string& saved)
 }
 
 void TorrentShelf::share(const std::string& fileId, const std::string& peer,
-    const std::filesystem::path& path, const std::string& name)
+    const std::filesystem::path& path, const std::string& name, const SecretBytes& key)
 {
     std::vector<FolderFile> files = filesToShare(path);
     const std::lock_guard<std::mutex> busy(busy_);
-    const SecretBytes key(randomBytes(kTorrentKeyBytes));
     auto entry = std::make_shared<Entry>();
     entry->kind = kKindShare;
     entry->fileId = fileId;
@@ -563,11 +562,14 @@ void TorrentShelf::fetchMedia(const std::string& fileId, const std::string& peer
     const std::string& name, const std::string& sha256, const std::uint64_t size, const std::filesystem::path& stored)
 {
     const std::lock_guard<std::mutex> busy(busy_);
-    {
-        const std::lock_guard<std::mutex> lock(mutex_);
-        if (entries_.contains(fileId)) {
+    if (const std::shared_ptr<Entry> listed = find(fileId)) {
+        if (storedMediaData(listed->path).has_value()) {
             return;
         }
+        dropHeld(fileId);
+    }
+    if (!storedMediaData(stored).has_value()) {
+        removeStoredMedia(stored);
     }
     std::filesystem::create_directories(stored.parent_path());
     auto entry = std::make_shared<Entry>();
@@ -983,6 +985,7 @@ std::vector<TorrentItem> TorrentShelf::items()
                     && entry->state.phase != bazarish::i2p::TorrentPhase::eSeeding
                     && entry->state.phase != bazarish::i2p::TorrentPhase::eFailed));
         item.stored = entry->stored;
+        item.key = entry->ticket.key;
         item.onDisk = !entry->stored && entry->lost != DataLoss::eMissing && entry->anyData();
         item.verifiable = entry->checkable() && entry->lost != DataLoss::eMissing;
         item.matchedAtMs = entry->matchedAtMs;

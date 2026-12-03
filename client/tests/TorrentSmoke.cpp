@@ -104,6 +104,11 @@ void reportShelf(bazarish::client::TorrentShelf& shelf, const steady_clock::time
 // torrent_smoke magnet <routerDir> <stateDir> <magnet> <folder>
 // torrent_smoke seed <routerDir> <stateDir> <file>
 // torrent_smoke fetch <routerDir> <stateDir> <torrent|-> <infohash> <keyhex> <peer.b32.i2p> <out> <size>
+SecretBytes freshKey()
+{
+    return SecretBytes(bazarish::randomBytes(bazarish::client::kTorrentKeyBytes));
+}
+
 int main(int argc, char** argv)
 {
     const std::string mode = argc > 1 ? argv[1] : "";
@@ -127,7 +132,7 @@ int main(int argc, char** argv)
             },
             noAsk);
         const std::filesystem::path path = argv[4];
-        shelf.share("s", "peer", path, path.filename().string());
+        shelf.share("s", "peer", path, path.filename().string(), freshKey());
         for (;;) {
             reportShelf(shelf, start);
             std::this_thread::sleep_for(kReportEvery);
