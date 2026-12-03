@@ -537,7 +537,7 @@ try {
         plainShelf.share("e1", "", file, "report.bin", freshKey());
         CHECK(testutil::waitFor([&]() { return !itemOf(plainShelf, "e1")->magnet.empty(); }));
         const TorrentItem sealed = *itemOf(plainShelf, "e1");
-        CHECK(sealed.encrypted && sealed.magnet.find("&tr=") == std::string::npos);
+        CHECK(sealed.encrypted && sealed.magnet.find("&tr=") != std::string::npos);
         CHECK(sealed.magnet.find("&x.pe=") != std::string::npos);
         CHECK(!plainShelf.torrentFile("e1").empty() && plainShelf.pass("e1")->ticket.key.size() > 0);
         CHECK(plainShelf.drop("e1") == std::optional<std::string>(""));

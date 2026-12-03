@@ -1017,10 +1017,8 @@ std::vector<TorrentItem> TorrentShelf::items()
             bazarish::i2p::TorrentMagnet magnet;
             magnet.infoHash = bazarish::i2p::torrentHashFromText(entry->ticket.infoHash);
             magnet.name = entry->state.name.empty() ? item.name : entry->state.name;
-            if (!entry->encrypted()) {
-                magnet.trackers.assign(kPublicTrackers.begin(), kPublicTrackers.end());
-                magnet.trackers.insert(magnet.trackers.end(), entry->trackers.begin(), entry->trackers.end());
-            }
+            magnet.trackers.assign(kPublicTrackers.begin(), kPublicTrackers.end());
+            magnet.trackers.insert(magnet.trackers.end(), entry->trackers.begin(), entry->trackers.end());
             if (entry->host != nullptr && !entry->host->host().empty()) {
                 magnet.peers.push_back(entry->host->host());
             }
@@ -1102,12 +1100,9 @@ void TorrentShelf::open(Entry& entry)
     config.label = entry.kind == kKindShare ? "Shared file" : "Fetched file";
     config.accountLabel = accountLabel_;
     config.stateDir = stateRoot_ / entry.fileId;
-    // An encrypted torrent is announced only at its group's node: its peers come with its ticket.
-    config.dht = !entry.encrypted() || entry.ticket.dht.has_value();
-    if (!entry.encrypted()) {
-        config.trackers.assign(kPublicTrackers.begin(), kPublicTrackers.end());
-        config.trackers.insert(config.trackers.end(), entry.trackers.begin(), entry.trackers.end());
-    }
+    config.dht = true;
+    config.trackers.assign(kPublicTrackers.begin(), kPublicTrackers.end());
+    config.trackers.insert(config.trackers.end(), entry.trackers.begin(), entry.trackers.end());
     entry.host = router_.openTorrents(config, entry.keys);
     entry.state.phase = entry.torrentFile.empty() ? bazarish::i2p::TorrentPhase::eFetchingInfo
                                                   : bazarish::i2p::TorrentPhase::eChecking;

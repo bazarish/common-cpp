@@ -90,7 +90,7 @@ struct TorrentItem {
     int seeders = 0;
     // The connected peers still fetching it.
     std::vector<bazarish::i2p::TorrentPeer> leechers;
-    // Names this device as a peer while it is open; an encrypted one names no tracker.
+    // Names this device as a peer while it is open.
     std::string magnet;
 };
 
