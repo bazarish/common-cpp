@@ -549,7 +549,11 @@ try {
         CHECK(!json.contains("key"));
         CHECK(torrentTicketFromJson(json).key.empty());
         const TorrentItem item = *itemOf(plainShelf, "s1");
-        CHECK(!item.encrypted && item.own && item.peer.empty() && item.seedUntilMs == 0);
+        CHECK(!item.encrypted && item.own && item.peer.empty() && item.seedUntilMs == 0 && item.endless);
+        plainShelf.seedForever("s1", false);
+        CHECK(!itemOf(plainShelf, "s1")->endless && itemOf(plainShelf, "s1")->seedUntilMs > nowMillis());
+        plainShelf.seedForever("s1", true);
+        CHECK(itemOf(plainShelf, "s1")->endless && itemOf(plainShelf, "s1")->seedUntilMs == 0);
         CHECK(!seen.told("s1") && !events.saw("s1", TransferStage::eEncrypting));
 
         const BuiltTorrent built = buildTorrent(file, {}, "report.bin");

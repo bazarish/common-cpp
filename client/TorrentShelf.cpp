@@ -354,11 +354,6 @@ struct TorrentShelf::Entry {
         return kind == kKindShare || done;
     }
 
-    bool seedsAWhile() const
-    {
-        return !listedOnly() && seedsData();
-    }
-
     bool seedsLikeSender() const
     {
         return kind == kKindShare || (mine && done);
@@ -721,6 +716,7 @@ void TorrentShelf::list(std::shared_ptr<Entry> entry)
         throw LocalError(LocalFailure::eTorrentListed, "this torrent is already in Downloads");
     }
     entry->addedAtMs = nowMillis();
+    entry->endless = entry->listedOnly();
     entries_[entry->fileId] = std::move(entry);
 }
 
@@ -800,7 +796,7 @@ void TorrentShelf::seedAsked(const std::string& infoHash)
 
 void TorrentShelf::reseed(Entry& entry, const std::int64_t nowMs)
 {
-    if (!entry.seedsAWhile() || entry.work != nullptr) {
+    if (!entry.seedsData() || entry.work != nullptr) {
         return;
     }
     if (const DataLoss loss = entry.lossNow(); loss != DataLoss::eNone) {
@@ -898,7 +894,7 @@ void TorrentShelf::seedForever(const std::string& fileId, const bool on)
 {
     const std::lock_guard<std::mutex> busy(busy_);
     const std::shared_ptr<Entry> entry = find(fileId);
-    if (entry == nullptr || !entry->seedsAWhile() || entry->endless == on) {
+    if (entry == nullptr || !entry->seedsData() || entry->endless == on) {
         return;
     }
     entry->endless = on;
@@ -917,7 +913,7 @@ void TorrentShelf::pause(const std::string& fileId)
     }
     halt(*entry, {});
     save();
-    if (entry->seedsAWhile()) {
+    if (entry->seedsData()) {
         reportSeeding(*entry);
     } else if (!entry->seedsData() && !entry->listedOnly()) {
         report(*entry, TransferEvent{entry->fileId, entry->peer, TransferState::eRequested, 0, entry->size, {},
@@ -932,7 +928,7 @@ void TorrentShelf::resume(const std::string& fileId)
     if (entry == nullptr || !entry->stopped || !entry->error.empty() || entry->work != nullptr) {
         return;
     }
-    if (entry->seedsAWhile()) {
+    if (entry->seedsData()) {
         reseed(*entry, nowMillis());
         return;
     }
@@ -1009,7 +1005,7 @@ std::vector<TorrentItem> TorrentShelf::items()
         item.matchedAtMs = entry->matchedAtMs;
         item.lost = entry->stopped ? entry->lost : DataLoss::eNone;
         item.size = entry->size > 0 ? entry->size : entry->state.length;
-        item.seedUntilMs = entry->listedOnly() || entry->endless ? 0 : entry->seedUntilMs;
+        item.seedUntilMs = entry->endless ? 0 : entry->seedUntilMs;
         item.endless = entry->endless;
         item.addedAtMs = entry->addedAtMs;
         item.state = entry->state;
@@ -1233,7 +1229,7 @@ bool TorrentShelf::settle(const std::shared_ptr<Entry>& entry, const std::int64_
                 if (work->resume) {
                     entry->stopped = false;
                     entry->error.clear();
-                    if (entry->seedsAWhile()) {
+                    if (entry->seedsData()) {
                         entry->seedUntilMs = std::max(entry->seedUntilMs, nowMs + kSeedForMs);
                     }
                     open(*entry);
@@ -1291,7 +1287,7 @@ bool TorrentShelf::settle(const std::shared_ptr<Entry>& entry, const std::int64_
     if (entry->stopped) {
         return false;
     }
-    if (entry->seedsAWhile() && !entry->endless && nowMs > entry->seedUntilMs) {
+    if (entry->seedsData() && !entry->endless && nowMs > entry->seedUntilMs) {
         halt(*entry, {});
         reportSeeding(*entry);
         return true;
@@ -1336,7 +1332,7 @@ bool TorrentShelf::settle(const std::shared_ptr<Entry>& entry, const std::int64_
         entry->dialedAtMs = 0;
     }
     // Moved a whole term at a time, so it is saved seldom and survives a restart.
-    if (state.uploadRate > 0 && entry->seedsAWhile() && entry->seedUntilMs < nowMs + kSeedPastUploadMs) {
+    if (state.uploadRate > 0 && entry->seedsData() && entry->seedUntilMs < nowMs + kSeedPastUploadMs) {
         entry->seedUntilMs = nowMs + kSeedForMs;
         save();
     }

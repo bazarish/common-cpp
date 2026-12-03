@@ -70,7 +70,7 @@ struct TorrentItem {
     bool preparing = false;
     DataLoss lost = DataLoss::eNone;
     std::uint64_t size = 0;
-    // 0 while it is seeded for as long as it is listed or forever.
+    // 0 while it is seeded for as long as its data is there.
     std::int64_t seedUntilMs = 0;
     bool endless = false;
     std::int64_t addedAtMs = 0;
