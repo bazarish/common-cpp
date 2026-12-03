@@ -806,7 +806,12 @@ public:
     void cancelTransfer(const std::string& e2eId);
     // A file this account shared in a chat, seeded again for a while when it is still there.
     void seedAgain(const std::string& e2eId);
-    void stopSharing(const std::string& e2eId);
+    void pauseDownload(const std::string& id);
+    void resumeDownload(const std::string& id);
+    void seedForever(const std::string& id, bool on);
+    void verifyDownload(const std::string& id);
+    std::vector<FolderFile> downloadFiles(const std::string& id);
+    void removeDownload(const std::string& id, bool withData);
     void relocateDownload(const std::string& id, const std::filesystem::path& path);
 
     std::vector<TorrentItem> downloads();

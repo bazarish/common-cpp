@@ -75,6 +75,16 @@ struct TorrentDataFile {
     std::uint64_t length = 0;
 };
 
+struct TorrentPeer {
+    std::string host;
+    std::uint32_t pieces = 0;
+    // 0 before its bitfield comes.
+    std::uint32_t of = 0;
+
+    bool whole() const { return of > 0 && pieces == of; }
+    friend bool operator==(const TorrentPeer&, const TorrentPeer&) = default;
+};
+
 struct TorrentState {
     TorrentHash infoHash{};
     std::string name;
@@ -86,8 +96,7 @@ struct TorrentState {
     std::uint64_t downloadRate = 0;
     std::uint64_t uploadRate = 0;
     int connections = 0;
-    // The b32 of each connected peer holding every piece.
-    std::vector<std::string> seeds;
+    std::vector<TorrentPeer> peers;
     // The data's own file, or the folder its files are in.
     std::filesystem::path root;
     bool folder = false;

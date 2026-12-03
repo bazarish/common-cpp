@@ -139,6 +139,12 @@ bool keptByTorrents(const FolderFile& file)
     });
 }
 
+int leechersOf(const bazarish::i2p::TorrentState& state)
+{
+    return static_cast<int>(std::count_if(state.peers.begin(), state.peers.end(),
+        [](const bazarish::i2p::TorrentPeer& peer) { return !peer.whole(); }));
+}
+
 std::vector<FolderFile> filesUnder(const std::filesystem::path& root,
     const std::vector<bazarish::i2p::TorrentDataFile>& data)
 {
@@ -282,6 +288,8 @@ struct TorrentShelf::Work {
     std::optional<StoredMedia> media;
     bool matched = false;
     std::optional<std::filesystem::path> relocated;
+    // A match goes on seeding; a check of a stopped one leaves it stopped.
+    bool resume = true;
     std::string error;
     FailureCause cause;
 };
@@ -302,14 +310,17 @@ struct TorrentShelf::Entry {
     Bytes torrentFile;
     bool done = false;
     bool mine = false;
-    bool sending = false;
     bool stopped = false;
     bool stored = false;
+    // A chat's file seeded for as long as its data is there, not for a term.
+    bool endless = false;
     DataLoss lost = DataLoss::eNone;
     // The newest write time of the data when its bytes were last known to match; 0 until then.
     std::int64_t stamp = 0;
     std::int64_t checkedAtMs = 0;
+    std::int64_t matchedAtMs = 0;
     int toldPeers = 0;
+    std::uint64_t toldRate = 0;
     std::uint64_t toldHave = 0;
     std::string error;
     std::int64_t seedUntilMs = 0;
@@ -383,6 +394,22 @@ struct TorrentShelf::Entry {
             }
         }
         return DataLoss::eNone;
+    }
+
+    // Matched against the digest it was shared with, for a new place or a check.
+    bool checkable() const
+    {
+        return seedsData() && work == nullptr && !stored && !sha256.empty();
+    }
+
+    bool anyData() const
+    {
+        std::error_code failed;
+        const std::vector<bazarish::i2p::TorrentDataFile> data = dataFilesAt(path);
+        return std::any_of(data.begin(), data.end(), [&](const bazarish::i2p::TorrentDataFile& file) {
+            return std::filesystem::exists(file.path, failed)
+                || std::filesystem::exists(std::filesystem::path(file.path).concat(".part"), failed);
+        });
     }
 
     std::int64_t newestWrite() const
@@ -461,6 +488,7 @@ void TorrentShelf::restore(const std::string& saved)
         entry->seedUntilMs = item.at("seedUntil").get<std::int64_t>();
         entry->addedAtMs = item.at("addedAt").get<std::int64_t>();
         entry->stored = item.value("stored", false);
+        entry->endless = item.value("forever", false);
         entry->cipher = entry->stored ? nullptr : cipherOf(entry->ticket.key);
         entry->keys = bazarish::i2p::Keys::fromBlob(fromBase64(item.at("keys").get<std::string>()));
         entries_[entry->fileId] = std::move(entry);
@@ -801,26 +829,6 @@ void TorrentShelf::tellSeeding()
     }
 }
 
-void TorrentShelf::stopSeeding(const std::string& fileId)
-{
-    const std::lock_guard<std::mutex> busy(busy_);
-    std::shared_ptr<Entry> entry;
-    {
-        const std::lock_guard<std::mutex> lock(mutex_);
-        const auto found = entries_.find(fileId);
-        if (found == entries_.end()) {
-            return;
-        }
-        entry = found->second;
-    }
-    if (!entry->seedsAWhile() || entry->stopped || entry->work != nullptr) {
-        return;
-    }
-    halt(*entry, {});
-    save();
-    reportSeeding(*entry);
-}
-
 void TorrentShelf::relocate(const std::string& fileId, const std::filesystem::path& path)
 {
     const std::lock_guard<std::mutex> busy(busy_);
@@ -833,21 +841,115 @@ void TorrentShelf::relocate(const std::string& fileId, const std::filesystem::pa
         }
         entry = found->second;
     }
-    if (!entry->seedsData() || entry->work != nullptr || entry->stored || entry->sha256.empty()) {
+    if (!entry->checkable()) {
         throw LocalError(LocalFailure::eFileGone, "only a shared or fetched file is given a new place");
     }
     const bool folder = !entry->files.empty();
     if (folder ? !std::filesystem::is_directory(path) : !std::filesystem::is_regular_file(path)) {
         throw LocalError(LocalFailure::eFileUnreadable, "a file takes a file's place and a folder a folder's");
     }
-    halt(*entry, {});
-    entry->work = std::make_shared<Work>();
-    entry->work->relocated = path;
-    entry->worker = std::jthread([work = entry->work, files = entry->dataFilesAt(path), sha256 = entry->sha256](
-                                     const std::stop_token& stop) {
+    check(*entry, path, true);
+}
+
+void TorrentShelf::verify(const std::string& fileId)
+{
+    const std::lock_guard<std::mutex> busy(busy_);
+    std::shared_ptr<Entry> entry;
+    {
+        const std::lock_guard<std::mutex> lock(mutex_);
+        const auto found = entries_.find(fileId);
+        if (found == entries_.end()) {
+            throw LocalError(LocalFailure::eFileGone, "this download is no longer listed");
+        }
+        entry = found->second;
+    }
+    if (!entry->checkable() || entry->lost == DataLoss::eMissing) {
+        throw LocalError(LocalFailure::eFileGone, "only a shared or fetched file is checked");
+    }
+    check(*entry, entry->path, !entry->stopped);
+}
+
+void TorrentShelf::check(Entry& entry, const std::filesystem::path& path, const bool resume)
+{
+    halt(entry, {});
+    entry.work = std::make_shared<Work>();
+    entry.work->relocated = path;
+    entry.work->resume = resume;
+    entry.worker = std::jthread([work = entry.work, files = entry.dataFilesAt(path), sha256 = entry.sha256](
+                                    const std::stop_token& stop) {
         runWork(work, [&](const std::stop_token& asked) { work->matched = contentMatches(files, sha256, asked); },
             stop);
     });
+}
+
+void TorrentShelf::seedForever(const std::string& fileId, const bool on)
+{
+    const std::lock_guard<std::mutex> busy(busy_);
+    const std::shared_ptr<Entry> entry = find(fileId);
+    if (entry == nullptr || !entry->seedsAWhile() || entry->endless == on) {
+        return;
+    }
+    entry->endless = on;
+    if (!on) {
+        entry->seedUntilMs = nowMillis() + kSeedForMs;
+    }
+    save();
+}
+
+void TorrentShelf::pause(const std::string& fileId)
+{
+    const std::lock_guard<std::mutex> busy(busy_);
+    const std::shared_ptr<Entry> entry = find(fileId);
+    if (entry == nullptr || entry->stopped || entry->work != nullptr) {
+        return;
+    }
+    halt(*entry, {});
+    save();
+    if (entry->seedsAWhile()) {
+        reportSeeding(*entry);
+    } else if (!entry->seedsData() && !entry->listedOnly()) {
+        report(*entry, TransferEvent{entry->fileId, entry->peer, TransferState::eRequested, 0, entry->size, {},
+                           TransferStage::ePaused});
+    }
+}
+
+void TorrentShelf::resume(const std::string& fileId)
+{
+    const std::lock_guard<std::mutex> busy(busy_);
+    const std::shared_ptr<Entry> entry = find(fileId);
+    if (entry == nullptr || !entry->stopped || !entry->error.empty() || entry->work != nullptr) {
+        return;
+    }
+    if (entry->seedsAWhile()) {
+        reseed(*entry, nowMillis());
+        return;
+    }
+    if (entry->seedsData()) {
+        entry->lost = entry->lossNow();
+        if (entry->lost != DataLoss::eNone) {
+            save();
+            return;
+        }
+    }
+    entry->stopped = false;
+    save();
+}
+
+std::shared_ptr<TorrentShelf::Entry> TorrentShelf::find(const std::string& fileId)
+{
+    const std::lock_guard<std::mutex> lock(mutex_);
+    const auto found = entries_.find(fileId);
+    return found == entries_.end() ? nullptr : found->second;
+}
+
+std::vector<FolderFile> TorrentShelf::files(const std::string& fileId)
+{
+    const std::lock_guard<std::mutex> busy(busy_);
+    const std::shared_ptr<Entry> entry = find(fileId);
+    if (entry == nullptr || !entry->files.empty() || !entry->state.folder) {
+        return entry == nullptr ? std::vector<FolderFile>() : entry->files;
+    }
+    return filesUnder(entry->state.root, entry->state.files);
 }
 
 std::vector<TorrentItem> TorrentShelf::items()
@@ -864,19 +966,17 @@ std::vector<TorrentItem> TorrentShelf::items()
         item.folder = !entry->files.empty() || (entry->cipher == nullptr && entry->state.folder);
         item.encrypted = entry->encrypted();
         item.own = entry->kind == kKindShare;
-        item.preparing = entry->work != nullptr && entry->host == nullptr;
+        item.checking = entry->work != nullptr && entry->work->relocated.has_value();
+        item.preparing = entry->work != nullptr && !item.checking && entry->host == nullptr;
+        item.onDisk = entry->lost != DataLoss::eMissing && entry->anyData();
+        item.verifiable = entry->checkable() && entry->lost != DataLoss::eMissing;
+        item.matchedAtMs = entry->matchedAtMs;
         item.lost = entry->stopped ? entry->lost : DataLoss::eNone;
         item.size = entry->size > 0 ? entry->size : entry->state.length;
-        item.seedUntilMs = entry->listedOnly() ? 0 : entry->seedUntilMs;
+        item.seedUntilMs = entry->listedOnly() || entry->endless ? 0 : entry->seedUntilMs;
+        item.endless = entry->endless;
         item.addedAtMs = entry->addedAtMs;
         item.state = entry->state;
-        item.files = entry->files;
-        if (item.files.empty() && entry->state.folder) {
-            for (const bazarish::i2p::TorrentDataFile& file : entry->state.files) {
-                item.files.push_back(
-                    FolderFile{utf8OfPath(file.path.lexically_relative(entry->state.root)), file.length});
-            }
-        }
         if (entry->stopped) {
             item.state.phase = entry->error.empty() ? bazarish::i2p::TorrentPhase::eStopped
                                                     : bazarish::i2p::TorrentPhase::eFailed;
@@ -884,17 +984,22 @@ std::vector<TorrentItem> TorrentShelf::items()
             item.state.downloadRate = 0;
             item.state.uploadRate = 0;
             item.state.connections = 0;
-            item.state.seeds.clear();
+            item.state.peers.clear();
         }
         items.push_back(std::move(item));
     }
     return items;
 }
 
-std::optional<std::string> TorrentShelf::drop(const std::string& fileId)
+std::optional<std::string> TorrentShelf::drop(const std::string& fileId, const bool withData)
 {
     const std::lock_guard<std::mutex> busy(busy_);
-    return dropHeld(fileId);
+    const std::shared_ptr<Entry> entry = find(fileId);
+    std::optional<std::string> chat = dropHeld(fileId);
+    if (entry != nullptr && withData && !entry->stored) {
+        removeFetched(*entry, true);
+    }
+    return chat;
 }
 
 std::optional<std::string> TorrentShelf::dropHeld(const std::string& fileId)
@@ -1078,12 +1183,15 @@ bool TorrentShelf::settle(const std::shared_ptr<Entry>& entry, const std::int64_
                 entry->path = *work->relocated;
                 entry->lost = DataLoss::eNone;
                 entry->stamp = entry->newestWrite();
-                entry->stopped = false;
-                entry->error.clear();
-                if (entry->seedsAWhile()) {
-                    entry->seedUntilMs = std::max(entry->seedUntilMs, nowMs + kSeedForMs);
+                entry->matchedAtMs = nowMs;
+                if (work->resume) {
+                    entry->stopped = false;
+                    entry->error.clear();
+                    if (entry->seedsAWhile()) {
+                        entry->seedUntilMs = std::max(entry->seedUntilMs, nowMs + kSeedForMs);
+                    }
+                    open(*entry);
                 }
-                open(*entry);
             } else {
                 entry->lost = DataLoss::eChanged;
             }
@@ -1137,7 +1245,7 @@ bool TorrentShelf::settle(const std::shared_ptr<Entry>& entry, const std::int64_
     if (entry->stopped) {
         return false;
     }
-    if (entry->seedsAWhile() && nowMs > entry->seedUntilMs) {
+    if (entry->seedsAWhile() && !entry->endless && nowMs > entry->seedUntilMs) {
         halt(*entry, {});
         reportSeeding(*entry);
         return true;
@@ -1185,20 +1293,9 @@ bool TorrentShelf::settle(const std::shared_ptr<Entry>& entry, const std::int64_
         save();
     }
     if (entry->seedsLikeSender()) {
-        // The bytes counted are this run's only: the end of a burst is when nobody takes any more.
-        if (state.uploadRate > 0) {
-            entry->sending = true;
-            report(*entry, TransferEvent{entry->fileId, entry->peer, TransferState::eRunning,
-                               std::min<std::uint64_t>(state.uploaded, entry->size), entry->size, {},
-                               TransferStage::eSending});
-        } else if (entry->sending) {
-            entry->sending = false;
-            report(*entry, TransferEvent{entry->fileId, entry->peer, TransferState::eDone, entry->size,
-                               entry->size, {}, TransferStage::eNone});
-            entry->toldPeers = state.connections;
-            reportSeeding(*entry);
-        } else if (entry->toldPeers != state.connections) {
-            entry->toldPeers = state.connections;
+        if (entry->toldPeers != leechersOf(state) || entry->toldRate != state.uploadRate) {
+            entry->toldPeers = leechersOf(state);
+            entry->toldRate = state.uploadRate;
             reportSeeding(*entry);
         }
         return false;
@@ -1294,7 +1391,8 @@ void TorrentShelf::reportSeeding(const Entry& entry) const
         : loss == DataLoss::eChanged               ? TransferStage::eFileChanged
                                                    : TransferStage::eNotSeeded;
     TransferEvent event{entry.fileId, entry.peer, TransferState::eRequested, 0, entry.size, {}, stage};
-    event.peers = entry.stopped ? 0 : entry.state.connections;
+    event.peers = entry.stopped ? 0 : leechersOf(entry.state);
+    event.rate = entry.stopped ? 0 : entry.state.uploadRate;
     report(entry, event);
 }
 
@@ -1327,6 +1425,7 @@ void TorrentShelf::save()
                 {"stopped", entry->stopped},
                 {"error", entry->error},
                 {"seedUntil", entry->seedUntilMs},
+                {"forever", entry->endless},
                 {"addedAt", entry->addedAtMs},
                 {"keys", toBase64(entry->keys.blob())},
                 {"stored", entry->stored},

@@ -454,13 +454,36 @@ try {
             const std::optional<TorrentItem> item = itemOf(sharing, "m1");
             return item && item->lost == DataLoss::eNone && item->state.phase != i2p::TorrentPhase::eStopped;
         }));
-        sharing.stopSeeding("m1");
+        CHECK(itemOf(sharing, "m1")->onDisk && itemOf(sharing, "m1")->verifiable);
+        sharing.verify("m1");
+        CHECK(itemOf(sharing, "m1")->checking);
+        CHECK(testutil::waitFor([&]() {
+            const std::optional<TorrentItem> item = itemOf(sharing, "m1");
+            return item->matchedAtMs > 0 && item->state.phase != i2p::TorrentPhase::eStopped;
+        }));
+        sharing.pause("m1");
         CHECK(events.saw("m1", TransferStage::eNotSeeded));
         CHECK(itemOf(sharing, "m1")->state.phase == i2p::TorrentPhase::eStopped);
-        sharing.seedAgain("m1");
+        std::filesystem::copy_file(placed, other, std::filesystem::copy_options::overwrite_existing);
+        std::ofstream(placed, std::ios::binary | std::ios::in | std::ios::out) << 'x';
+        sharing.verify("m1");
+        CHECK(testutil::waitFor([&]() { return itemOf(sharing, "m1")->lost == DataLoss::eChanged; }));
+        CHECK(itemOf(sharing, "m1")->state.phase == i2p::TorrentPhase::eStopped);
+        std::filesystem::copy_file(other, placed, std::filesystem::copy_options::overwrite_existing);
+        sharing.relocate("m1", placed);
+        CHECK(testutil::waitFor([&]() { return itemOf(sharing, "m1")->lost == DataLoss::eNone; }));
+        sharing.seedForever("m1", true);
+        CHECK(itemOf(sharing, "m1")->endless && itemOf(sharing, "m1")->seedUntilMs == 0);
+        sharing.seedForever("m1", false);
+        CHECK(!itemOf(sharing, "m1")->endless && itemOf(sharing, "m1")->seedUntilMs > 0);
+        sharing.pause("m1");
+        sharing.resume("m1");
         CHECK(itemOf(sharing, "m1")->state.phase != i2p::TorrentPhase::eStopped);
         std::ofstream(placed, std::ios::binary | std::ios::app) << "more";
         CHECK(testutil::waitFor([&]() { return itemOf(sharing, "m1")->lost == DataLoss::eChanged; }));
+        sharing.drop("m1", true);
+        CHECK(!std::filesystem::exists(placed) && itemOf(sharing, "m1") == std::nullopt);
+        std::printf("TestTorrentShelf: a shared file is checked, stopped, resumed and deleted with its data\n");
     }
 
     {
@@ -474,6 +497,10 @@ try {
         const SharedFile passed = *plainShelf.pass("s1");
         CHECK(passed.ticket.key.empty() && passed.sha256 == toHex(sha256(plain)) && passed.size == kFileBytes);
         CHECK(passed.name == "report.bin");
+        plainShelf.pause("s1");
+        CHECK(itemOf(plainShelf, "s1")->state.phase == i2p::TorrentPhase::eStopped);
+        plainShelf.resume("s1");
+        CHECK(itemOf(plainShelf, "s1")->state.phase != i2p::TorrentPhase::eStopped);
         const nlohmann::json json = torrentTicketToJson(passed.ticket);
         CHECK(!json.contains("key"));
         CHECK(torrentTicketFromJson(json).key.empty());

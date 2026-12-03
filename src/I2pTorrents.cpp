@@ -299,9 +299,9 @@ public:
                 for (const std::shared_ptr<i2pd::torrents::PeerConnection>& peer : torrent->GetConnections()) {
                     ++state.connections;
                     const boost::dynamic_bitset<>& pieces = peer->GetRemoteBitfield();
-                    if (const std::optional<i2pd::data::IdentHash> ident = peer->GetRemoteIdentHash();
-                        ident.has_value() && !pieces.empty() && pieces.all()) {
-                        state.seeds.push_back(ident->ToBase32() + std::string(kB32Suffix));
+                    if (const std::optional<i2pd::data::IdentHash> ident = peer->GetRemoteIdentHash()) {
+                        state.peers.push_back(TorrentPeer{ident->ToBase32() + std::string(kB32Suffix),
+                            static_cast<std::uint32_t>(pieces.count()), static_cast<std::uint32_t>(pieces.size())});
                     }
                 }
                 if (torrent->IsValid()) {

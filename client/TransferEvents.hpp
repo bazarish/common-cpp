@@ -28,6 +28,8 @@ enum class TransferStage {
     eSending,
     eConnecting,
     eReceiving,
+    // Stopped here, resumed from where it is.
+    ePaused,
     eSeeding,
     eNotSeeded,
     eFileMissing,
@@ -44,7 +46,9 @@ struct TransferEvent {
     TransferStage stage = TransferStage::eNone;
     FailureCause cause = {};
     std::filesystem::path savedTo = {};
+    // Seeding: the peers still fetching it, and the bytes a second they take.
     int peers = 0;
+    std::uint64_t rate = 0;
     // This device takes the bytes rather than gives them, whoever sent the message.
     bool fetching = false;
 };

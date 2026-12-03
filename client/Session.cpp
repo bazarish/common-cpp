@@ -4768,7 +4768,14 @@ std::vector<TorrentItem> Session::downloads()
 {
     std::vector<TorrentItem> items = torrents_ == nullptr ? std::vector<TorrentItem>() : torrents_->items();
     for (TorrentItem& item : items) {
-        std::set<std::string> seeds(item.state.seeds.begin(), item.state.seeds.end());
+        std::set<std::string> seeds;
+        for (const bazarish::i2p::TorrentPeer& peer : item.state.peers) {
+            if (peer.whole()) {
+                seeds.insert(peer.host);
+            } else {
+                item.leechers.push_back(peer);
+            }
+        }
         const std::string infoHash = bazarish::i2p::torrentHashText(item.state.infoHash);
         for (const auto& [peer, seeder] : seeders_) {
             if (isActiveSeeder(peer) && std::any_of(seeder.files.begin(), seeder.files.end(),
@@ -4777,7 +4784,6 @@ std::vector<TorrentItem> Session::downloads()
             }
         }
         item.seeders = static_cast<int>(seeds.size());
-        item.leechers = item.state.connections - static_cast<int>(item.state.seeds.size());
     }
     return items;
 }
@@ -4834,11 +4840,7 @@ void Session::shareDownload(const std::string& peerFingerprint, const std::strin
 
 void Session::cancelTransfer(const std::string& e2eId)
 {
-    pendingShares_.erase(e2eId);
-    if (const std::optional<std::string> chat = torrents_ != nullptr ? torrents_->drop(e2eId) : std::nullopt;
-        chat.has_value() && !chat->empty()) {
-        emitTransferTo(*transfers_, TransferEvent{e2eId, *chat, TransferState::eStopped, 0, 0, {}});
-    }
+    removeDownload(e2eId, false);
 }
 
 void Session::seedAgain(const std::string& e2eId)
@@ -4848,10 +4850,43 @@ void Session::seedAgain(const std::string& e2eId)
     }
 }
 
-void Session::stopSharing(const std::string& e2eId)
+void Session::pauseDownload(const std::string& id)
 {
     if (torrents_ != nullptr) {
-        torrents_->stopSeeding(e2eId);
+        torrents_->pause(id);
+    }
+}
+
+void Session::seedForever(const std::string& id, const bool on)
+{
+    if (torrents_ != nullptr) {
+        torrents_->seedForever(id, on);
+    }
+}
+
+void Session::resumeDownload(const std::string& id)
+{
+    if (torrents_ != nullptr) {
+        torrents_->resume(id);
+    }
+}
+
+void Session::verifyDownload(const std::string& id)
+{
+    torrentShelf().verify(id);
+}
+
+std::vector<FolderFile> Session::downloadFiles(const std::string& id)
+{
+    return torrents_ == nullptr ? std::vector<FolderFile>() : torrents_->files(id);
+}
+
+void Session::removeDownload(const std::string& id, const bool withData)
+{
+    pendingShares_.erase(id);
+    if (const std::optional<std::string> chat = torrents_ != nullptr ? torrents_->drop(id, withData) : std::nullopt;
+        chat.has_value() && !chat->empty()) {
+        emitTransferTo(*transfers_, TransferEvent{id, *chat, TransferState::eStopped, 0, 0, {}});
     }
 }
 

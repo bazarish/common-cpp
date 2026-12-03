@@ -70,15 +70,22 @@ struct TorrentItem {
     bool preparing = false;
     DataLoss lost = DataLoss::eNone;
     std::uint64_t size = 0;
-    // 0 while it is seeded for as long as it is listed.
+    // 0 while it is seeded for as long as it is listed or forever.
     std::int64_t seedUntilMs = 0;
+    bool endless = false;
     std::int64_t addedAtMs = 0;
     bazarish::i2p::TorrentState state;
-    // A folder's files, by their paths inside it.
-    std::vector<FolderFile> files;
+    // Its data, whole or in part, is still where it is kept.
+    bool onDisk = false;
+    // Its bytes are being matched against the digest it was shared with.
+    bool checking = false;
+    bool verifiable = false;
+    // When its bytes last matched on this run; 0 if they were not checked.
+    std::int64_t matchedAtMs = 0;
     // Peers holding every piece, connected now or seeding it for this account.
     int seeders = 0;
-    int leechers = 0;
+    // The connected peers still fetching it.
+    std::vector<bazarish::i2p::TorrentPeer> leechers;
 };
 
 // The torrents an account shares and fetches, each from its own one-time I2P destination.
@@ -121,13 +128,21 @@ public:
     // A torrent shared in a chat is seeded again for a while when its data is still there.
     void seedAgain(const std::string& fileId);
     void seedAsked(const std::string& infoHash);
-    void stopSeeding(const std::string& fileId);
+    // Seeded while its data is there, or back to a term that ends an hour from now.
+    void seedForever(const std::string& fileId, bool on);
+    void pause(const std::string& fileId);
+    void resume(const std::string& fileId);
     // Seeds it on from path once path's bytes match the digest it was shared with.
     void relocate(const std::string& fileId, const std::filesystem::path& path);
+    // Matches its bytes against the digest it was shared with; a mismatch marks it changed.
+    void verify(const std::string& fileId);
     void tellSeeding();
     std::vector<TorrentItem> items();
-    // Stops it and takes it off the list; a part not yet whole is deleted, the rest stays. Gives its chat.
-    std::optional<std::string> drop(const std::string& fileId);
+    // A folder's files, by their paths inside it.
+    std::vector<FolderFile> files(const std::string& fileId);
+    // Stops it and takes it off the list; a part not yet whole is deleted, the rest stays unless withData.
+    // Gives its chat.
+    std::optional<std::string> drop(const std::string& fileId, bool withData = false);
     void dropAllFor(const std::string& peer);
 
 private:
@@ -142,6 +157,8 @@ private:
     void build(const std::shared_ptr<Entry>& entry, const std::string& torrentName);
     void list(std::shared_ptr<Entry> entry);
     std::optional<std::string> dropHeld(const std::string& fileId);
+    std::shared_ptr<Entry> find(const std::string& fileId);
+    void check(Entry& entry, const std::filesystem::path& path, bool resume);
     void open(Entry& entry);
     // A fetch's parts, its files too when whole, and the folders left empty.
     static void removeFetched(const Entry& entry, bool whole);

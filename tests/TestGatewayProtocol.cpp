@@ -79,7 +79,7 @@ try {
         state.downloadRate = 3;
         state.uploadRate = 4;
         state.connections = 2;
-        state.seeds = {"seed.b32.i2p"};
+        state.peers = {{"seed.b32.i2p", 7, 7}, {"leech.b32.i2p", 2, 7}};
         state.phase = i2p::TorrentPhase::eDownloading;
         state.error = "none";
         const i2p::TorrentState back = torrentStateFromJson(torrentStateJson(state));
@@ -87,7 +87,7 @@ try {
             && back.left == state.left && back.prefix == state.prefix && back.uploaded == state.uploaded
             && back.downloaded == state.downloaded && back.downloadRate == state.downloadRate
             && back.uploadRate == state.uploadRate && back.connections == state.connections
-            && back.seeds == state.seeds && back.phase == state.phase && back.error == state.error);
+            && back.peers == state.peers && back.phase == state.phase && back.error == state.error);
         nlohmann::json odd = torrentStateJson(state);
         odd["phase"] = "dancing";
         CHECK_THROWS(torrentStateFromJson(odd));

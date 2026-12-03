@@ -365,6 +365,15 @@ constexpr std::array<std::pair<i2p::TorrentPhase, std::string_view>, 6> kPhaseNa
     {i2p::TorrentPhase::eFailed, "failed"},
 }};
 
+nlohmann::json peersJson(const std::vector<i2p::TorrentPeer>& peers)
+{
+    nlohmann::json list = nlohmann::json::array();
+    for (const i2p::TorrentPeer& peer : peers) {
+        list.push_back({{"host", peer.host}, {"pieces", peer.pieces}, {"of", peer.of}});
+    }
+    return list;
+}
+
 }  // namespace
 
 nlohmann::json torrentStateJson(const i2p::TorrentState& state)
@@ -382,7 +391,7 @@ nlohmann::json torrentStateJson(const i2p::TorrentState& state)
         {"downloadRate", state.downloadRate},
         {"uploadRate", state.uploadRate},
         {"connections", state.connections},
-        {"seeds", state.seeds},
+        {"peers", peersJson(state.peers)},
         {"phase", std::string(phase->second)},
         {"error", state.error},
     };
@@ -401,7 +410,10 @@ i2p::TorrentState torrentStateFromJson(const nlohmann::json& json)
     state.downloadRate = json.at("downloadRate").get<std::uint64_t>();
     state.uploadRate = json.at("uploadRate").get<std::uint64_t>();
     state.connections = json.at("connections").get<int>();
-    state.seeds = json.at("seeds").get<std::vector<std::string>>();
+    for (const nlohmann::json& peer : json.at("peers")) {
+        state.peers.push_back(i2p::TorrentPeer{peer.at("host").get<std::string>(),
+            peer.at("pieces").get<std::uint32_t>(), peer.at("of").get<std::uint32_t>()});
+    }
     state.error = json.at("error").get<std::string>();
     const std::string phase = json.at("phase").get<std::string>();
     const auto named = std::find_if(kPhaseNames.begin(), kPhaseNames.end(),
