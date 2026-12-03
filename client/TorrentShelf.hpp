@@ -86,6 +86,8 @@ struct TorrentItem {
     int seeders = 0;
     // The connected peers still fetching it.
     std::vector<bazarish::i2p::TorrentPeer> leechers;
+    // Names this device as a peer while it is open; an encrypted one names no tracker.
+    std::string magnet;
 };
 
 // The torrents an account shares and fetches, each from its own one-time I2P destination.
@@ -142,6 +144,8 @@ public:
     std::vector<TorrentItem> items();
     // A folder's files, by their paths inside it.
     std::vector<FolderFile> files(const std::string& fileId);
+    // As it travels: an encrypted one gives what its ciphertext is.
+    Bytes torrentFile(const std::string& fileId);
     // Stops it and takes it off the list; a part not yet whole is deleted, a fetched file too with withData,
     // a shared one never. Gives its chat.
     std::optional<std::string> drop(const std::string& fileId, bool withData = false);

@@ -513,6 +513,13 @@ try {
         const SharedFile passed = *plainShelf.pass("s1");
         CHECK(passed.ticket.key.empty() && passed.sha256 == toHex(sha256(plain)) && passed.size == kFileBytes);
         CHECK(passed.name == "report.bin");
+        plainShelf.share("e1", "", file, "report.bin");
+        CHECK(testutil::waitFor([&]() { return !itemOf(plainShelf, "e1")->magnet.empty(); }));
+        const TorrentItem sealed = *itemOf(plainShelf, "e1");
+        CHECK(sealed.encrypted && sealed.magnet.find("&tr=") == std::string::npos);
+        CHECK(sealed.magnet.find("&x.pe=") != std::string::npos);
+        CHECK(!plainShelf.torrentFile("e1").empty() && plainShelf.pass("e1")->ticket.key.size() > 0);
+        CHECK(plainShelf.drop("e1") == std::optional<std::string>(""));
         plainShelf.pause("s1");
         CHECK(itemOf(plainShelf, "s1")->state.phase == i2p::TorrentPhase::eStopped);
         plainShelf.resume("s1");
@@ -549,6 +556,15 @@ try {
             "magnet:?xt=urn:btih:" + hash + "&dn=some%20name&tr=" + kTrackerB32 + "&tr=" + kTrackerByName,
             folder);
         CHECK(itemOf(plainShelf, "m1")->name == "some name");
+        const i2p::TorrentMagnet again = i2p::parseTorrentMagnet(itemOf(plainShelf, "m1")->magnet);
+        CHECK(i2p::torrentHashText(again.infoHash) == hash && again.name == "some name");
+        CHECK(std::find(again.trackers.begin(), again.trackers.end(), kTrackerB32) != again.trackers.end());
+        const std::string peer = std::string(52, 'a') + ".b32.i2p";
+        plainShelf.addMagnet("m4", "magnet:?xt=urn:btih:" + std::string(40, 'c') + "&x.pe=" + peer + "&x.pe=host.i2p",
+            folder);
+        CHECK(saved.text().find(peer) != std::string::npos);
+        CHECK(saved.text().find("host.i2p") == std::string::npos);
+        CHECK(plainShelf.drop("m4"));
         const std::int64_t addedAt = itemOf(plainShelf, "m1")->addedAtMs;
         CHECK(addedAt > 0);
         CHECK(saved.text().find(kTrackerB32) != std::string::npos);

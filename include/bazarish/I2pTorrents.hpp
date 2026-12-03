@@ -133,9 +133,12 @@ struct TorrentMagnet {
     TorrentHash infoHash{};
     std::string name;
     std::vector<std::string> trackers;
+    // BEP 9 x.pe: peers that hold it, b32 here.
+    std::vector<std::string> peers;
 };
 
 TorrentMagnet parseTorrentMagnet(std::string_view magnet);
+std::string torrentMagnet(const TorrentMagnet& magnet);
 
 struct TorrentMeta {
     TorrentHash infoHash{};

@@ -4800,12 +4800,26 @@ void Session::addDownloadTorrent(const Bytes& torrentFile, const std::filesystem
     torrentShelf().addTorrentFile(newMessageId(), torrentFile, folder);
 }
 
-void Session::seedDownload(const std::filesystem::path& path)
+void Session::seedDownload(const std::filesystem::path& path, const bool encrypted)
 {
     if (!fs::is_regular_file(path) && !fs::is_directory(path)) {
         throw LocalError(LocalFailure::eFileUnreadable, "only a file or folder on this device is seeded");
     }
+    if (encrypted) {
+        torrentShelf().share(newMessageId(), {}, path, utf8OfPath(path.filename()));
+        return;
+    }
     torrentShelf().seed(newMessageId(), path);
+}
+
+void Session::saveTorrentFile(const std::string& id, const std::filesystem::path& dest)
+{
+    const Bytes torrent = torrentShelf().torrentFile(id);
+    std::ofstream out(dest, std::ios::binary | std::ios::trunc);
+    out.write(reinterpret_cast<const char*>(torrent.data()), static_cast<std::streamsize>(torrent.size()));
+    if (!out) {
+        throw LocalError(LocalFailure::eFileUnwritable, "the torrent file was not written");
+    }
 }
 
 void Session::shareDownload(const std::string& peerFingerprint, const std::string& id,

@@ -36,6 +36,26 @@ constexpr std::string_view kMagnetPrefix = "magnet:?";
 constexpr std::string_view kMagnetHash = "xt=urn:btih:";
 constexpr std::string_view kMagnetName = "dn=";
 constexpr std::string_view kMagnetTracker = "tr=";
+constexpr std::string_view kMagnetPeer = "x.pe=";
+
+// RFC 3986: every byte but the unreserved ones goes as %XX.
+std::string percentEncoded(const std::string_view text)
+{
+    static constexpr std::string_view kHex = "0123456789ABCDEF";
+    constexpr int kHighNibble = 4;
+    constexpr unsigned kLowNibble = 0x0F;
+    std::string out;
+    for (const unsigned char c : text) {
+        if (std::isalnum(c) || c == '-' || c == '.' || c == '_' || c == '~') {
+            out += static_cast<char>(c);
+        } else {
+            out += '%';
+            out += kHex[c >> kHighNibble];
+            out += kHex[c & kLowNibble];
+        }
+    }
+    return out;
+}
 // BEP 3: a metainfo file is a dictionary, its info under the key "info".
 constexpr std::string_view kTorrentInfoHead = "d4:info";
 constexpr std::uint8_t kBencodeEnd = 'e';
@@ -448,12 +468,36 @@ TorrentMagnet parseTorrentMagnet(std::string_view magnet)
             parsed.name = i2pd::http::UrlDecode(param.substr(kMagnetName.size()));
         } else if (param.starts_with(kMagnetTracker)) {
             parsed.trackers.push_back(i2pd::http::UrlDecode(param.substr(kMagnetTracker.size())));
+        } else if (param.starts_with(kMagnetPeer)) {
+            parsed.peers.push_back(i2pd::http::UrlDecode(param.substr(kMagnetPeer.size())));
         }
     }
     if (!hashed) {
         throw std::invalid_argument("a magnet link names no hash");
     }
     return parsed;
+}
+
+std::string torrentMagnet(const TorrentMagnet& magnet)
+{
+    std::string link(kMagnetPrefix);
+    link += kMagnetHash;
+    link += torrentHashText(magnet.infoHash);
+    const auto add = [&](const std::string_view key, const std::string& value) {
+        link += '&';
+        link += key;
+        link += percentEncoded(value);
+    };
+    if (!magnet.name.empty()) {
+        add(kMagnetName, magnet.name);
+    }
+    for (const std::string& tracker : magnet.trackers) {
+        add(kMagnetTracker, tracker);
+    }
+    for (const std::string& peer : magnet.peers) {
+        add(kMagnetPeer, peer);
+    }
+    return link;
 }
 
 TorrentMeta readTorrentFile(const Bytes& torrentFile)

@@ -685,6 +685,7 @@ void TorrentShelf::addMagnet(const std::string& id, const std::string& magnet,
     entry->folder = folder;
     std::copy_if(parsed.trackers.begin(), parsed.trackers.end(), std::back_inserter(entry->trackers),
         isB32Tracker);
+    std::copy_if(parsed.peers.begin(), parsed.peers.end(), std::back_inserter(entry->ticket.peers), isPlainB32);
     list(entry);
     open(*entry);
     save();
@@ -953,6 +954,16 @@ std::shared_ptr<TorrentShelf::Entry> TorrentShelf::find(const std::string& fileI
     return found == entries_.end() ? nullptr : found->second;
 }
 
+Bytes TorrentShelf::torrentFile(const std::string& fileId)
+{
+    const std::lock_guard<std::mutex> busy(busy_);
+    const std::shared_ptr<Entry> entry = find(fileId);
+    if (entry == nullptr || entry->torrentFile.empty()) {
+        throw LocalError(LocalFailure::eFileGone, "this download has no torrent file yet");
+    }
+    return entry->torrentFile;
+}
+
 std::vector<FolderFile> TorrentShelf::files(const std::string& fileId)
 {
     const std::lock_guard<std::mutex> busy(busy_);
@@ -993,6 +1004,19 @@ std::vector<TorrentItem> TorrentShelf::items()
         item.endless = entry->endless;
         item.addedAtMs = entry->addedAtMs;
         item.state = entry->state;
+        if (!entry->ticket.infoHash.empty()) {
+            bazarish::i2p::TorrentMagnet magnet;
+            magnet.infoHash = bazarish::i2p::torrentHashFromText(entry->ticket.infoHash);
+            magnet.name = entry->state.name.empty() ? item.name : entry->state.name;
+            if (!entry->encrypted()) {
+                magnet.trackers.assign(kPublicTrackers.begin(), kPublicTrackers.end());
+                magnet.trackers.insert(magnet.trackers.end(), entry->trackers.begin(), entry->trackers.end());
+            }
+            if (entry->host != nullptr && !entry->host->host().empty()) {
+                magnet.peers.push_back(entry->host->host());
+            }
+            item.magnet = bazarish::i2p::torrentMagnet(magnet);
+        }
         if (entry->stopped) {
             item.state.phase = entry->error.empty() ? bazarish::i2p::TorrentPhase::eStopped
                                                     : bazarish::i2p::TorrentPhase::eFailed;
