@@ -9,6 +9,9 @@
 #include <bazarish/PathText.hpp>
 
 #include <algorithm>
+#include <array>
+#include <cctype>
+#include <iterator>
 #include <fstream>
 #include <stdexcept>
 #include <system_error>
@@ -85,10 +88,10 @@ fs::path mediaPathOf(const fs::path& mediaDir, const std::string& e2eId)
     return mediaDir / mediaFileName(e2eId);
 }
 
-StoredMedia storeMedia(const fs::path& source, const bool faststart, const SecretBytes& key, const fs::path& dest,
+StoredMedia storeMedia(const fs::path& source, const SecretBytes& key, const fs::path& dest,
     const std::stop_token& stop, const BuildProgressFn& progress)
 {
-    std::optional<std::vector<Mp4Part>> parts = faststart ? mp4FaststartParts(source) : std::nullopt;
+    std::optional<std::vector<Mp4Part>> parts = mp4FaststartParts(source);
     if (!parts) {
         parts = std::vector<Mp4Part>{Mp4Part{{}, 0, fs::file_size(source)}};
     }
@@ -231,10 +234,53 @@ void noteStoredMediaHave(const fs::path& file, const std::uint64_t have)
     fs::rename(fresh, note, failed);
 }
 
+void noteStreamedAt(const fs::path& note, const fs::path& data)
+{
+    const fs::path at = withSuffix(note, kAtSuffix);
+    const fs::path fresh = withSuffix(at, ".new");
+    {
+        std::ofstream out(fresh, std::ios::binary | std::ios::trunc);
+        out << utf8OfPath(data);
+        if (!out) {
+            return;
+        }
+    }
+    std::error_code failed;
+    fs::rename(fresh, at, failed);
+}
+
+std::optional<fs::path> streamedAt(const fs::path& note)
+{
+    std::ifstream in(withSuffix(note, kAtSuffix), std::ios::binary);
+    const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    if (text.empty()) {
+        return std::nullopt;
+    }
+    return pathFromUtf8(text);
+}
+
+Playable playableKind(const std::string_view name)
+{
+    static constexpr std::array<std::string_view, 9> kAudio{
+        ".mp3", ".m4a", ".aac", ".flac", ".ogg", ".oga", ".opus", ".wav", ".weba"};
+    static constexpr std::array<std::string_view, 6> kVideo{".mp4", ".m4v", ".mov", ".webm", ".mkv", ".ogv"};
+    const std::size_t dot = name.rfind('.');
+    if (dot == std::string_view::npos) {
+        return Playable::eNone;
+    }
+    std::string extension(name.substr(dot));
+    std::transform(extension.begin(), extension.end(), extension.begin(),
+        [](const unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    if (std::find(kAudio.begin(), kAudio.end(), extension) != kAudio.end()) {
+        return Playable::eAudio;
+    }
+    return std::find(kVideo.begin(), kVideo.end(), extension) != kVideo.end() ? Playable::eVideo : Playable::eNone;
+}
+
 void removeStoredMedia(const fs::path& file)
 {
     bool any = false;
-    for (const char* suffix : {"", kPartSuffix, kHaveSuffix}) {
+    for (const char* suffix : {"", kPartSuffix, kHaveSuffix, kAtSuffix}) {
         std::error_code ignored;
         any = fs::remove(withSuffix(file, suffix), ignored) || any;
     }

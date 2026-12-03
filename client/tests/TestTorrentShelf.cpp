@@ -2,6 +2,7 @@
 #include "TorrentShelf.hpp"
 
 #include "FailureCause.hpp"
+#include "MediaStore.hpp"
 #include "TorrentBuild.hpp"
 
 #include <bazarish/Bytes.hpp>
@@ -331,6 +332,10 @@ try {
         fetched[0]["path"] = copy.string();
         fetched[0]["done"] = false;
         fetched[0]["mine"] = mine;
+        const std::filesystem::path note = dir.path() / "notes" / ("f9-" + std::to_string(intact) + std::to_string(mine));
+        std::filesystem::create_directories(note.parent_path());
+        noteStreamedAt(note, copy);
+        fetched[0]["note"] = note.string();
         Recorder events;
         Saved saved;
         SharedSeen none;
@@ -346,6 +351,7 @@ try {
             CHECK(events.savedTo("f9") == copy);
             CHECK(events.saw("f9", TransferStage::eSeeding) == mine);
             CHECK(events.fetchingIn("f9", TransferState::eDone));
+            CHECK(!streamedAt(note).has_value());
             CHECK((itemOf(checking, "f9")->seedUntilMs > nowMillis() + kAfterFetchSeedReach) == mine);
         } else {
             CHECK(testutil::waitFor([&]() {

@@ -81,7 +81,7 @@ try {
     CHECK(partsLength(*parts) == ftyp.size() + mdat.size() + moov.size());
     const SecretBytes key(randomBytes(kKeyBytes));
     const fs::path stored = mediaPathOf(mediaDirOf(dir / "account.db"), "e2e-1");
-    const StoredMedia media = storeMedia(late, true, key, stored);
+    const StoredMedia media = storeMedia(late, key, stored);
     CHECK(media.size == ftyp.size() + mdat.size() + moov.size());
     CHECK(fs::file_size(stored) == paddedTorrentLength(media.size));
     CHECK(storedMediaMatches(stored, key, media.size, media.sha256));
@@ -102,7 +102,7 @@ try {
     write(notMp4, "fLaC" + std::string(kBigBytes, 'x'));
     CHECK(!mp4FaststartParts(notMp4).has_value());
     const fs::path storedSong = mediaPathOf(mediaDirOf(dir / "account.db"), "e2e-2");
-    const StoredMedia song = storeMedia(notMp4, false, key, storedSong);
+    const StoredMedia song = storeMedia(notMp4, key, storedSong);
     CHECK(song.size == fs::file_size(notMp4));
     const fs::path songOut = dir / "song-out.flac";
     decryptStoredMedia(storedSong, key, song.size, songOut);
@@ -116,6 +116,18 @@ try {
     CHECK(!storedMediaData(storedSong).has_value());
     CHECK(storedMediaHave(storedSong) == 0);
     CHECK(mediaFileName("e2e-1") != mediaFileName("e2e-2"));
+
+    CHECK(playableKind("Song.MP3") == Playable::eAudio);
+    CHECK(playableKind("clip.webm") == Playable::eVideo);
+    CHECK(playableKind("notes.txt") == Playable::eNone);
+    CHECK(playableKind("mp3") == Playable::eNone);
+    const fs::path note = mediaPathOf(mediaDirOf(dir / "account.db"), "e2e-3");
+    const fs::path saving = dir / "Загрузки" / "song.mp3";
+    CHECK(!streamedAt(note).has_value());
+    noteStreamedAt(note, saving);
+    CHECK(streamedAt(note) == saving);
+    removeStoredMedia(note);
+    CHECK(!streamedAt(note).has_value());
     CHECK(mediaFileName("e2e-1").find("e2e") == std::string::npos);
     return 0;
 } catch (...) {

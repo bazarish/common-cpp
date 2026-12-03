@@ -31,8 +31,7 @@ namespace fs = std::filesystem;
 
 
 // What people wrote and sent; never a service note.
-constexpr std::array<const char*, 6> kExpiringTypes{
-    kTypeText, kTypeImage, kTypeAudio, kTypeFile, kTypeVideo, kTypeMusic};
+constexpr std::array<const char*, 5> kExpiringTypes{kTypeText, kTypeImage, kTypeAudio, kTypeFile, kTypeVideo};
 
 // SQLite reads every index entry for a DISTINCT; this seeks once per chat.
 const std::string kEachPeer
@@ -1378,14 +1377,13 @@ LastMessage TranscriptReader::lastMessage(const std::string& peer) const
     query.prepare("SELECT text, type, attName, (SELECT author FROM group_posts g"
                   " WHERE g.peer = messages.peer AND g.e2eId = messages.e2eId), attMime"
                   " FROM messages WHERE peer = ?"
-                  " AND (text != '' OR type IN (?, ?, ?, ?, ?))"
+                  " AND (text != '' OR type IN (?, ?, ?, ?))"
                   " ORDER BY orderKey DESC, id DESC LIMIT 1");
     query.bind(peer);
     query.bind(kTypeFile);
     query.bind(kTypeImage);
     query.bind(kTypeAudio);
     query.bind(kTypeVideo);
-    query.bind(kTypeMusic);
     if (!query.exec() || !query.next()) {
         return {};
     }

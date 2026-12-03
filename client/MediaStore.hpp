@@ -11,6 +11,7 @@
 #include <optional>
 #include <stop_token>
 #include <string>
+#include <string_view>
 
 namespace bazarish::client {
 
@@ -18,6 +19,13 @@ namespace bazarish::client {
 inline constexpr char kPartSuffix[] = ".part";
 // Beside a stored file: how many bytes from its start are in, for a reader in another process.
 inline constexpr char kHaveSuffix[] = ".have";
+// Beside the have note of a file fetched for playing: where that file is being saved.
+inline constexpr char kAtSuffix[] = ".at";
+
+enum class Playable { eNone, eAudio, eVideo };
+
+// A sound or video the player takes, by its name.
+Playable playableKind(std::string_view name);
 
 std::filesystem::path mediaDirOf(const std::filesystem::path& accountDb);
 // Named by the message, never by the file: the name says nothing of the content.
@@ -29,7 +37,8 @@ struct StoredMedia {
     std::string sha256;
 };
 
-StoredMedia storeMedia(const std::filesystem::path& source, bool faststart, const SecretBytes& key,
+// An MP4 or MOV goes in with its index first; anything else as it is.
+StoredMedia storeMedia(const std::filesystem::path& source, const SecretBytes& key,
     const std::filesystem::path& dest, const std::stop_token& stop = {}, const BuildProgressFn& progress = {});
 bool storedMediaMatches(const std::filesystem::path& file, const SecretBytes& key, std::uint64_t size,
     const std::string& sha256, const std::stop_token& stop = {});
@@ -41,6 +50,8 @@ void decryptStoredMedia(const std::filesystem::path& file, const SecretBytes& ke
 std::optional<std::filesystem::path> storedMediaData(const std::filesystem::path& file);
 std::uint64_t storedMediaHave(const std::filesystem::path& file);
 void noteStoredMediaHave(const std::filesystem::path& file, std::uint64_t have);
+void noteStreamedAt(const std::filesystem::path& note, const std::filesystem::path& data);
+std::optional<std::filesystem::path> streamedAt(const std::filesystem::path& note);
 void removeStoredMedia(const std::filesystem::path& file);
 std::uint64_t mediaDirBytes(const std::filesystem::path& mediaDir);
 

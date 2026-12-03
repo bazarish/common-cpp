@@ -312,6 +312,8 @@ struct TorrentShelf::Entry {
     bool mine = false;
     bool stopped = false;
     bool stored = false;
+    // A fetch played while it comes; empty for any other.
+    std::filesystem::path note;
     // A chat's file seeded for as long as its data is there, not for a term.
     bool endless = false;
     DataLoss lost = DataLoss::eNone;
@@ -488,6 +490,7 @@ void TorrentShelf::restore(const std::string& saved)
         entry->seedUntilMs = item.at("seedUntil").get<std::int64_t>();
         entry->addedAtMs = item.at("addedAt").get<std::int64_t>();
         entry->stored = item.value("stored", false);
+        entry->note = pathFromUtf8(item.value("note", std::string()));
         entry->endless = item.value("forever", false);
         if (entry->endless && entry->error.empty() && entry->lost == DataLoss::eNone) {
             entry->stopped = false;
@@ -518,7 +521,7 @@ void TorrentShelf::share(const std::string& fileId, const std::string& peer,
 }
 
 void TorrentShelf::shareMedia(const std::string& fileId, const std::string& peer,
-    const std::filesystem::path& source, const std::string& name, const bool faststart, const SecretBytes& key,
+    const std::filesystem::path& source, const std::string& name, const SecretBytes& key,
     const std::filesystem::path& stored)
 {
     const std::lock_guard<std::mutex> busy(busy_);
@@ -532,7 +535,7 @@ void TorrentShelf::shareMedia(const std::string& fileId, const std::string& peer
     entry->size = std::filesystem::file_size(source);
     entry->ticket.key = toHex(key.bytes());
     entry->work = std::make_shared<Work>();
-    entry->worker = std::jthread([work = entry->work, source, stored, faststart, key, torrentName =
+    entry->worker = std::jthread([work = entry->work, source, stored, key, torrentName =
                                      encryptedTorrentName(key, name), onEvent = onEvent_, fileId,
                                      peer](const std::stop_token& stop) {
         auto shown = std::chrono::steady_clock::now();
@@ -546,7 +549,7 @@ void TorrentShelf::shareMedia(const std::string& fileId, const std::string& peer
         };
         runWork(work,
             [&](const std::stop_token& asked) {
-                work->media = storeMedia(source, faststart, key, stored, asked, progress);
+                work->media = storeMedia(source, key, stored, asked, progress);
                 work->built = buildTorrent(stored, {}, torrentName, asked);
             },
             stop);
@@ -631,7 +634,7 @@ void TorrentShelf::build(const std::shared_ptr<Entry>& entry, const std::string&
 void TorrentShelf::fetch(const std::string& fileId, const std::string& peer,
     const TorrentTicket& ticket, const std::string& name, const std::string& sha256,
     const std::uint64_t size, const std::vector<FolderFile>& files, const std::filesystem::path& dest,
-    const bool mine)
+    const bool mine, const std::filesystem::path& note)
 {
     const bool replacing = files.empty() && std::filesystem::is_regular_file(dest);
     if (!replacing && std::filesystem::exists(dest)) {
@@ -650,6 +653,7 @@ void TorrentShelf::fetch(const std::string& fileId, const std::string& peer,
     entry->path = dest;
     entry->files = files;
     entry->mine = mine;
+    entry->note = note;
     entry->cipher = cipherOf(ticket.key);
     list(entry);
     std::error_code failed;
@@ -657,6 +661,10 @@ void TorrentShelf::fetch(const std::string& fileId, const std::string& peer,
     if (replacing && !std::filesystem::remove(dest, failed)) {
         dropHeld(fileId);
         throw LocalError(LocalFailure::eFileUnwritable, "the file being replaced cannot be removed");
+    }
+    if (!note.empty()) {
+        noteStoredMediaHave(note, 0);
+        noteStreamedAt(note, dest);
     }
     open(*entry);
     save();
@@ -1029,6 +1037,9 @@ std::optional<std::string> TorrentShelf::dropHeld(const std::string& fileId)
     if (entry->kind == kKindFetch && !entry->done) {
         removeFetched(*entry, false);
     }
+    if (!entry->note.empty()) {
+        removeStoredMedia(entry->note);
+    }
     std::error_code ignored;
     std::filesystem::remove_all(stateRoot_ / entry->fileId, ignored);
     save();
@@ -1085,7 +1096,7 @@ void TorrentShelf::open(Entry& entry)
         add.cipher = [cipher = entry.cipher](const std::uint64_t offset, std::uint8_t* const data,
                          const std::size_t size) { cipher->apply(offset, data, size); };
     }
-    add.sequential = entry.stored && entry.kind == kKindFetch;
+    add.sequential = (entry.stored || !entry.note.empty()) && entry.kind == kKindFetch;
     if (entry.kind == kKindFetch) {
         add.peers = entry.ticket.peers;
         entry.dialedAtMs = nowMillis();
@@ -1330,6 +1341,10 @@ bool TorrentShelf::settle(const std::shared_ptr<Entry>& entry, const std::int64_
     if (!entry->encrypted() && entry->size == 0 && state.length > 0) {
         entry->size = state.length;
     }
+    if (!entry->note.empty() && state.prefix != entry->toldHave) {
+        entry->toldHave = state.prefix;
+        noteStoredMediaHave(entry->note, std::min<std::uint64_t>(state.prefix, entry->size));
+    }
     if (entry->stored && state.prefix != entry->toldHave) {
         entry->toldHave = state.prefix;
         noteStoredMediaHave(entry->path, std::min<std::uint64_t>(state.prefix, entry->size));
@@ -1374,6 +1389,10 @@ bool TorrentShelf::settle(const std::shared_ptr<Entry>& entry, const std::int64_
 
 void TorrentShelf::finishFetch(Entry& entry, const std::int64_t nowMs)
 {
+    if (!entry.note.empty()) {
+        removeStoredMedia(entry.note);
+        entry.note.clear();
+    }
     report(entry, TransferEvent{entry.fileId, entry.peer, TransferState::eDone, entry.size, entry.size, {},
                       TransferStage::eNone, {}, entry.path});
     entry.done = true;
@@ -1439,6 +1458,7 @@ void TorrentShelf::save()
                 {"addedAt", entry->addedAtMs},
                 {"keys", toBase64(entry->keys.blob())},
                 {"stored", entry->stored},
+                {"note", utf8OfPath(entry->note)},
             });
         }
     }

@@ -422,14 +422,14 @@ bool TranscriptIngest::takeIn(const IncomingMessage& message)
             return false;
         }
     }
-    if ((m.type == kTypeVideo || m.type == kTypeMusic) && !message.fileOfferJson.empty()) {
+    if (m.type == kTypeVideo && !message.fileOfferJson.empty()) {
         const nlohmann::json offer = nlohmann::json::parse(message.fileOfferJson);
         const std::string key = offer.at("torrent").value("key", std::string());
         if (!key.empty() && !store_.setMediaKey(m.e2eId, key)) {
             return false;
         }
     }
-    if ((m.type == kTypeImage || m.type == kTypeFile || m.type == kTypeVideo || m.type == kTypeMusic)
+    if ((m.type == kTypeImage || m.type == kTypeFile || m.type == kTypeVideo)
         && !m.e2eId.empty()) {
         const std::string key = (m.type == kTypeImage ? kPictureKeyPrefix : kFileKeyPrefix) + m.e2eId;
         if (!store_.setHasPicture(m.id, !store_.media(key).empty())) {

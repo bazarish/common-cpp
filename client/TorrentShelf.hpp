@@ -109,15 +109,17 @@ public:
     void share(const std::string& fileId, const std::string& peer,
         const std::filesystem::path& path, const std::string& name);
     void shareMedia(const std::string& fileId, const std::string& peer, const std::filesystem::path& source,
-        const std::string& name, bool faststart, const SecretBytes& key, const std::filesystem::path& stored);
+        const std::string& name, const SecretBytes& key, const std::filesystem::path& stored);
     void fetchMedia(const std::string& fileId, const std::string& peer, const TorrentTicket& ticket,
         const std::string& name, const std::string& sha256, std::uint64_t size, const std::filesystem::path& stored);
     // A plain torrent of the file or folder, seeded while listed.
     void seed(const std::string& id, const std::filesystem::path& path);
     // dest is the file, or with files the folder they are saved in; mine, the account's own file, seeds as sent.
+    // With a note path, a file played while it comes: fetched in order, its complete prefix and place noted there.
     void fetch(const std::string& fileId, const std::string& peer, const TorrentTicket& ticket,
         const std::string& name, const std::string& sha256, std::uint64_t size,
-        const std::vector<FolderFile>& files, const std::filesystem::path& dest, bool mine);
+        const std::vector<FolderFile>& files, const std::filesystem::path& dest, bool mine,
+        const std::filesystem::path& note = {});
     // A plain torrent by a magnet link or a .torrent file, saved into the folder under its own name.
     void addMagnet(const std::string& id, const std::string& magnet, const std::filesystem::path& folder);
     void addTorrentFile(const std::string& id, const Bytes& torrentFile, const std::filesystem::path& folder);

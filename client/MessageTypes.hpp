@@ -8,7 +8,6 @@ inline constexpr char kTypeImage[] = "image";
 inline constexpr char kTypeAudio[] = "audio";
 inline constexpr char kTypeFile[] = "file";
 inline constexpr char kTypeVideo[] = "video";
-inline constexpr char kTypeMusic[] = "music";
 inline constexpr char kTypeFileSeed[] = "file.seed";
 inline constexpr char kTypeSeed[] = "seed";
 inline constexpr char kTypeSeedStop[] = "seed.stop";

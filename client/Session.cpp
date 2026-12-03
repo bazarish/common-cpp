@@ -485,7 +485,7 @@ std::string callRecordId(const std::string& callId)
     return toHex(sha256(Bytes(seed.begin(), seed.end()))).substr(0, 2 * kMessageIdBytes);
 }
 
-// DeviceSync.md: a file goes with its bytes or its torrent; a video or music torrent stays on this device.
+// DeviceSync.md: a file goes with its bytes or its torrent; a video torrent stays on this device.
 bool echoesToOwnDevices(const nlohmann::json& inner)
 {
     static const std::set<std::string> kEchoed{
@@ -494,7 +494,7 @@ bool echoesToOwnDevices(const nlohmann::json& inner)
     if (type == kTypeFile) {
         return true;
     }
-    if (type == kTypeVideo || type == kTypeMusic) {
+    if (type == kTypeVideo) {
         return inner.at("file").contains("data");
     }
     return kEchoed.find(type) != kEchoed.end();
@@ -746,7 +746,7 @@ nlohmann::json relayedEnvelopeFrom(const std::string& from, const RelayedPost& p
     } else if (post.type == kTypeAudio) {
         inner = envelopeFrom(
             from, kTypeAudio, post.id, {{"audio", audioBody(post.durationMs, post.media)}});
-    } else if (post.type == kTypeFile || post.type == kTypeVideo || post.type == kTypeMusic) {
+    } else if (post.type == kTypeFile || post.type == kTypeVideo) {
         inner = envelopeFrom(from, post.type, post.id,
             {{"file", post.fileOffer.is_null() ? fileBody(post.mediaName, post.mime, post.media) : post.fileOffer}});
         putMediaExtras(inner, MediaExtras{post.text, post.partOf});
@@ -4707,8 +4707,8 @@ void Session::sendMedia(const std::string& peerFingerprint, const std::string& l
     const SecretBytes& key, const std::string& e2eId, const DeliveryWatch& watch, const std::string& replyTo,
     const bool forwarded, const std::string& after)
 {
-    if (type != kTypeVideo && type != kTypeMusic) {
-        throw std::invalid_argument("media is a video or music");
+    if (type != kTypeVideo) {
+        throw std::invalid_argument("media is a video");
     }
     if (isSavedChat(peerFingerprint)) {
         throw std::runtime_error("media cannot be kept in Saved messages");
@@ -4734,7 +4734,7 @@ void Session::sendMedia(const std::string& peerFingerprint, const std::string& l
         return;
     }
     pendingShares_[id] = PendingShare{peerFingerprint, type, name, mime, watch, replyTo, forwarded, after, {}};
-    torrentShelf().shareMedia(id, peerFingerprint, file, name, type == kTypeVideo, key, mediaPathOf(mediaDir(), id));
+    torrentShelf().shareMedia(id, peerFingerprint, file, name, key, mediaPathOf(mediaDir(), id));
 }
 
 void Session::requestMedia(const std::string& peerFingerprint, const std::string& e2eId)
@@ -4760,8 +4760,10 @@ void Session::requestFile(const std::string& peerFingerprint, const std::string&
         || found->second.sha256 != announcedSha256) {
         throw LocalError(LocalFailure::eFileGone, "this file was not offered by this contact");
     }
-    torrentShelf().fetch(e2eId, peerFingerprint, found->second.ticket, found->second.name,
-        found->second.sha256, found->second.size, found->second.files, dest, found->second.own);
+    const bool playable = found->second.files.empty() && playableKind(found->second.name) != Playable::eNone;
+    torrentShelf().fetch(e2eId, peerFingerprint, found->second.ticket, found->second.name, found->second.sha256,
+        found->second.size, found->second.files, dest, found->second.own,
+        playable ? mediaPathOf(mediaDir(), e2eId) : fs::path());
 }
 
 std::vector<TorrentItem> Session::downloads()
@@ -5355,7 +5357,7 @@ std::vector<IncomingMessage> Session::takeIn(
                         message.attachmentDurationMs = audio.value("durationMs", std::int64_t{0});
                         const nlohmann::json::binary_t& data = audio.at("data").get_binary();
                         putVoice(message.e2eId, Bytes(data.begin(), data.end()));
-                    } else if (type == kTypeFile || type == kTypeVideo || type == kTypeMusic) {
+                    } else if (type == kTypeFile || type == kTypeVideo) {
                         message.contentType = type;
                         const nlohmann::json& file = body.at("file");
                         if (type != kTypeFile && file.contains("files")) {
