@@ -870,6 +870,13 @@ std::vector<TorrentItem> TorrentShelf::items()
         item.seedUntilMs = entry->listedOnly() ? 0 : entry->seedUntilMs;
         item.addedAtMs = entry->addedAtMs;
         item.state = entry->state;
+        item.files = entry->files;
+        if (item.files.empty() && entry->state.folder) {
+            for (const bazarish::i2p::TorrentDataFile& file : entry->state.files) {
+                item.files.push_back(
+                    FolderFile{utf8OfPath(file.path.lexically_relative(entry->state.root)), file.length});
+            }
+        }
         if (entry->stopped) {
             item.state.phase = entry->error.empty() ? bazarish::i2p::TorrentPhase::eStopped
                                                     : bazarish::i2p::TorrentPhase::eFailed;
@@ -877,6 +884,7 @@ std::vector<TorrentItem> TorrentShelf::items()
             item.state.downloadRate = 0;
             item.state.uploadRate = 0;
             item.state.connections = 0;
+            item.state.seeds.clear();
         }
         items.push_back(std::move(item));
     }

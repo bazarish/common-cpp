@@ -11,6 +11,8 @@
 #include <cstddef>
 #include <atomic>
 #include <cstdint>
+#include <map>
+#include <mutex>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -59,6 +61,7 @@ enum class FrameType : std::uint8_t {
     eResume = 0x05,
     eAttach = 0x06,
     eTickets = 0x07,
+    ePart = 0x08,
     eEndpointCreate = 0x10,
     eEndpointStop = 0x11,
     eEndpointStatus = 0x12,
@@ -128,8 +131,23 @@ struct Frame {
 
 Bytes encode(FrameType type, std::uint32_t ref, ByteView body = {});
 Bytes encodeJson(FrameType type, std::uint32_t ref, const nlohmann::json& body);
+// A document over the cap goes as part frames under its ref; its own frame, last, carries the rest.
+std::vector<Bytes> encodeJsonParts(FrameType type, std::uint32_t ref, const nlohmann::json& body);
 Frame decode(ByteView data);
 nlohmann::json bodyJson(const Frame& frame);
+
+inline constexpr std::size_t kMaxJoinedBytes = 4 * 1024 * 1024;
+
+class FrameJoin {
+public:
+    // Nothing for a part; a frame with the parts sent before it under its ref.
+    std::optional<Frame> take(Frame frame);
+
+private:
+    std::mutex mutex_;
+    std::map<std::uint32_t, Bytes> parts_;
+    std::size_t held_ = 0;
+};
 
 // A lease-set-refresh is answered ok with what the gateway's destination held and found.
 nlohmann::json leaseSetRefreshJson(const i2p::LeaseSetRefresh& refresh);

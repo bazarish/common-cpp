@@ -86,6 +86,8 @@ struct TorrentState {
     std::uint64_t downloadRate = 0;
     std::uint64_t uploadRate = 0;
     int connections = 0;
+    // The b32 of each connected peer holding every piece.
+    std::vector<std::string> seeds;
     // The data's own file, or the folder its files are in.
     std::filesystem::path root;
     bool folder = false;

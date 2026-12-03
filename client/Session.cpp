@@ -4255,8 +4255,15 @@ void Session::takeSeederState(IncomingMessage& message, const nlohmann::json& bo
     const auto known = seeders_.find(message.fromFingerprint);
     message.seederServiceChanged = known == seeders_.end() || known->second.service != state.service;
     message.seedJson = body.dump();
+    // A state tells only the files that changed; the ones kept are those it seeds.
     SeederState kept = state;
-    kept.files.clear();
+    kept.files = known == seeders_.end() ? std::vector<SeedFileState>() : known->second.files;
+    for (const SeedFileState& file : state.files) {
+        std::erase_if(kept.files, [&](const SeedFileState& held) { return held.infoHash == file.infoHash; });
+        if (file.phase == SeedPhase::eSeeding) {
+            kept.files.push_back(file);
+        }
+    }
     seeders_[message.fromFingerprint] = std::move(kept);
     persistSeeders();
     sendContent(message.fromFingerprint, envelope(kTypeSeederAck, newMessageId(), {{"ref", message.e2eId}}));
@@ -4759,7 +4766,20 @@ void Session::requestFile(const std::string& peerFingerprint, const std::string&
 
 std::vector<TorrentItem> Session::downloads()
 {
-    return torrents_ == nullptr ? std::vector<TorrentItem>() : torrents_->items();
+    std::vector<TorrentItem> items = torrents_ == nullptr ? std::vector<TorrentItem>() : torrents_->items();
+    for (TorrentItem& item : items) {
+        std::set<std::string> seeds(item.state.seeds.begin(), item.state.seeds.end());
+        const std::string infoHash = bazarish::i2p::torrentHashText(item.state.infoHash);
+        for (const auto& [peer, seeder] : seeders_) {
+            if (isActiveSeeder(peer) && std::any_of(seeder.files.begin(), seeder.files.end(),
+                    [&](const SeedFileState& file) { return file.infoHash == infoHash; })) {
+                seeds.insert(seeder.host);
+            }
+        }
+        item.seeders = static_cast<int>(seeds.size());
+        item.leechers = item.state.connections - static_cast<int>(item.state.seeds.size());
+    }
+    return items;
 }
 
 void Session::addDownloadMagnet(const std::string& magnet, const std::filesystem::path& folder)

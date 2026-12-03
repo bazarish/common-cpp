@@ -79,6 +79,7 @@ try {
         state.downloadRate = 3;
         state.uploadRate = 4;
         state.connections = 2;
+        state.seeds = {"seed.b32.i2p"};
         state.phase = i2p::TorrentPhase::eDownloading;
         state.error = "none";
         const i2p::TorrentState back = torrentStateFromJson(torrentStateJson(state));
@@ -86,10 +87,32 @@ try {
             && back.left == state.left && back.prefix == state.prefix && back.uploaded == state.uploaded
             && back.downloaded == state.downloaded && back.downloadRate == state.downloadRate
             && back.uploadRate == state.uploadRate && back.connections == state.connections
-            && back.phase == state.phase && back.error == state.error);
+            && back.seeds == state.seeds && back.phase == state.phase && back.error == state.error);
         nlohmann::json odd = torrentStateJson(state);
         odd["phase"] = "dancing";
         CHECK_THROWS(torrentStateFromJson(odd));
+    }
+    {
+        const nlohmann::json small = {{"infohash", "ab"}};
+        CHECK(encodeJsonParts(FrameType::eTorrentAdd, 6, small).size() == 1);
+        const nlohmann::json big = {{"torrent", std::string(2 * kMaxFrameBytes + 1, 'x')}};
+        const std::vector<Bytes> frames = encodeJsonParts(FrameType::eTorrentAdd, 6, big);
+        CHECK(frames.size() == 3);
+        FrameJoin join;
+        for (std::size_t i = 0; i + 1 < frames.size(); ++i) {
+            CHECK(frames[i].size() <= kMaxFrameBytes && decode(frames[i]).type == FrameType::ePart);
+            CHECK(!join.take(decode(frames[i])).has_value());
+        }
+        const std::optional<Frame> whole = join.take(decode(frames.back()));
+        CHECK(whole.has_value() && whole->type == FrameType::eTorrentAdd && whole->ref == 6 && bodyJson(*whole) == big);
+        const std::optional<Frame> next = join.take(decode(encodeJson(FrameType::eOk, 6, small)));
+        CHECK(next.has_value() && bodyJson(*next) == small);
+        FrameJoin full;
+        const Bytes part = encode(FrameType::ePart, 8, Bytes(kMaxBodyBytes, 'x'));
+        for (std::size_t held = 0; held + kMaxBodyBytes <= kMaxJoinedBytes; held += kMaxBodyBytes) {
+            CHECK(!full.take(decode(part)).has_value());
+        }
+        CHECK_THROWS(full.take(decode(part)));
     }
     CHECK(!frameTypeFromByte(0xFF).has_value());
 

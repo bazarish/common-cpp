@@ -187,7 +187,8 @@ public:
             torrent->SetStorage(std::make_shared<const i2pd::torrents::TorrentStorage>(
                                     i2pd::torrents::TorrentStorage{wanted.store->read, wanted.store->write}),
                 wanted.whole);
-            if (torrent->ApplyBitfield(std::vector<std::uint8_t>(wanted.have.begin(), wanted.have.end()))) {
+            if (!wanted.have.empty()
+                && torrent->ApplyBitfield(std::vector<std::uint8_t>(wanted.have.begin(), wanted.have.end()))) {
                 torrent->SetComplete();
             }
         }
@@ -295,7 +296,14 @@ public:
                 state.prefix = torrent->GetCompletePrefix();
                 state.downloadRate = torrent->GetDownloadRate();
                 state.uploadRate = torrent->GetUploadRate();
-                state.connections = static_cast<int>(torrent->GetConnections().size());
+                for (const std::shared_ptr<i2pd::torrents::PeerConnection>& peer : torrent->GetConnections()) {
+                    ++state.connections;
+                    const boost::dynamic_bitset<>& pieces = peer->GetRemoteBitfield();
+                    if (const std::optional<i2pd::data::IdentHash> ident = peer->GetRemoteIdentHash();
+                        ident.has_value() && !pieces.empty() && pieces.all()) {
+                        state.seeds.push_back(ident->ToBase32() + std::string(kB32Suffix));
+                    }
+                }
                 if (torrent->IsValid()) {
                     for (const std::shared_ptr<i2pd::torrents::TorrentFile>& file : torrent->GetFiles()) {
                         if (!file->IsPadding()) {

@@ -109,7 +109,9 @@ void GatewayTorrentHost::ask(const gateway::FrameType type, const nlohmann::json
         }
         withHost["host"] = id_;
     }
-    const gateway::Frame answer = calls_.call(gateway::encodeJson(type, ref, withHost), ref);
+    const std::vector<Bytes> frames = gateway::encodeJsonParts(type, ref, withHost);
+    std::for_each(frames.begin(), frames.end() - 1, calls_.send);
+    const gateway::Frame answer = calls_.call(frames.back(), ref);
     if (answer.type != gateway::FrameType::eOk) {
         throw std::runtime_error("bazarish::i2p: the gateway refused " + std::string(gateway::frameTypeName(type))
             + ": " + gateway::bodyJson(answer).value("message", std::string()));

@@ -23,6 +23,7 @@ bool carriesJson(const FrameType type)
         case FrameType::eRawRecv:
         case FrameType::eStorageData:
         case FrameType::eStorageWrite:
+        case FrameType::ePart:
             return false;
         default:
             return true;
@@ -47,6 +48,7 @@ std::string_view frameTypeName(const FrameType type)
         case FrameType::eResume: return "resume";
         case FrameType::eAttach: return "attach";
         case FrameType::eTickets: return "tickets";
+        case FrameType::ePart: return "part";
         case FrameType::eEndpointCreate: return "endpoint-create";
         case FrameType::eEndpointStop: return "endpoint-stop";
         case FrameType::eEndpointStatus: return "endpoint-status";
@@ -89,6 +91,7 @@ std::optional<FrameType> frameTypeFromByte(const std::uint8_t value)
         case FrameType::eResume:
         case FrameType::eAttach:
         case FrameType::eTickets:
+        case FrameType::ePart:
         case FrameType::eEndpointCreate:
         case FrameType::eEndpointStop:
         case FrameType::eEndpointStatus:
@@ -201,6 +204,41 @@ Bytes encodeJson(const FrameType type, const std::uint32_t ref, const nlohmann::
 {
     const std::string text = body.dump();
     return encode(type, ref, viewOf(text));
+}
+
+std::vector<Bytes> encodeJsonParts(const FrameType type, const std::uint32_t ref, const nlohmann::json& body)
+{
+    const std::string text = body.dump();
+    const ByteView whole = viewOf(text);
+    std::vector<Bytes> frames;
+    std::size_t at = 0;
+    for (; whole.size() - at > kMaxBodyBytes; at += kMaxBodyBytes) {
+        frames.push_back(encode(FrameType::ePart, ref, whole.subspan(at, kMaxBodyBytes)));
+    }
+    frames.push_back(encode(type, ref, whole.subspan(at)));
+    return frames;
+}
+
+std::optional<Frame> FrameJoin::take(Frame frame)
+{
+    const std::lock_guard<std::mutex> lock(mutex_);
+    if (frame.type == FrameType::ePart) {
+        if (held_ + frame.body.size() > kMaxJoinedBytes) {
+            throw ProtocolError(Fault::eBadFrame, "parts over the cap");
+        }
+        held_ += frame.body.size();
+        Bytes& parts = parts_[frame.ref];
+        parts.insert(parts.end(), frame.body.begin(), frame.body.end());
+        return std::nullopt;
+    }
+    const auto found = parts_.find(frame.ref);
+    if (found != parts_.end()) {
+        held_ -= found->second.size();
+        found->second.insert(found->second.end(), frame.body.begin(), frame.body.end());
+        frame.body = std::move(found->second);
+        parts_.erase(found);
+    }
+    return frame;
 }
 
 Frame decode(const ByteView data)
@@ -344,6 +382,7 @@ nlohmann::json torrentStateJson(const i2p::TorrentState& state)
         {"downloadRate", state.downloadRate},
         {"uploadRate", state.uploadRate},
         {"connections", state.connections},
+        {"seeds", state.seeds},
         {"phase", std::string(phase->second)},
         {"error", state.error},
     };
@@ -362,6 +401,7 @@ i2p::TorrentState torrentStateFromJson(const nlohmann::json& json)
     state.downloadRate = json.at("downloadRate").get<std::uint64_t>();
     state.uploadRate = json.at("uploadRate").get<std::uint64_t>();
     state.connections = json.at("connections").get<int>();
+    state.seeds = json.at("seeds").get<std::vector<std::string>>();
     state.error = json.at("error").get<std::string>();
     const std::string phase = json.at("phase").get<std::string>();
     const auto named = std::find_if(kPhaseNames.begin(), kPhaseNames.end(),

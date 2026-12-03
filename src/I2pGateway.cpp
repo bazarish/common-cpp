@@ -257,6 +257,7 @@ public:
     std::map<std::uint32_t, http::SocketPtr> flows;
     std::set<std::uint32_t> orphaned;
     std::deque<Bytes> waiting;
+    gateway::FrameJoin joined;
     bool holding = false;
     std::atomic<std::int64_t> lastUse{0};
     std::atomic<std::int64_t> lastArrival{0};
@@ -2049,7 +2050,9 @@ void GatewayRouter::arrived(
 {
     link_->lastArrival.store(millisNow());
     try {
-        dispatch(gateway::decode(message));
+        if (const std::optional<Frame> frame = link_->joined.take(gateway::decode(message))) {
+            dispatch(*frame);
+        }
     } catch (const std::exception& error) {
         bazarish::log::warn("i2p: the gateway sent something unreadable: {}", error.what());
     }

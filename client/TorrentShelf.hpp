@@ -74,6 +74,11 @@ struct TorrentItem {
     std::int64_t seedUntilMs = 0;
     std::int64_t addedAtMs = 0;
     bazarish::i2p::TorrentState state;
+    // A folder's files, by their paths inside it.
+    std::vector<FolderFile> files;
+    // Peers holding every piece, connected now or seeding it for this account.
+    int seeders = 0;
+    int leechers = 0;
 };
 
 // The torrents an account shares and fetches, each from its own one-time I2P destination.
