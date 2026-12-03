@@ -489,6 +489,9 @@ void TorrentShelf::restore(const std::string& saved)
         entry->addedAtMs = item.at("addedAt").get<std::int64_t>();
         entry->stored = item.value("stored", false);
         entry->endless = item.value("forever", false);
+        if (entry->endless && entry->error.empty() && entry->lost == DataLoss::eNone) {
+            entry->stopped = false;
+        }
         entry->cipher = entry->stored ? nullptr : cipherOf(entry->ticket.key);
         entry->keys = bazarish::i2p::Keys::fromBlob(fromBase64(item.at("keys").get<std::string>()));
         entries_[entry->fileId] = std::move(entry);
@@ -967,7 +970,12 @@ std::vector<TorrentItem> TorrentShelf::items()
         item.encrypted = entry->encrypted();
         item.own = entry->kind == kKindShare;
         item.checking = entry->work != nullptr && entry->work->relocated.has_value();
-        item.preparing = entry->work != nullptr && !item.checking && entry->host == nullptr;
+        // A share or a whole fetch reads as downloading until the engine finds its files there.
+        item.preparing = !item.checking
+            && ((entry->work != nullptr && entry->host == nullptr)
+                || (entry->seedsData() && !entry->stopped
+                    && entry->state.phase != bazarish::i2p::TorrentPhase::eSeeding
+                    && entry->state.phase != bazarish::i2p::TorrentPhase::eFailed));
         item.onDisk = entry->lost != DataLoss::eMissing && entry->anyData();
         item.verifiable = entry->checkable() && entry->lost != DataLoss::eMissing;
         item.matchedAtMs = entry->matchedAtMs;
