@@ -371,9 +371,19 @@ try {
         Saved saved;
         SharedSeen none;
         TorrentShelf dropping(router, dir.path() / "w", "w", events.sink(), saved.sink(), none.sink(), asked.sink());
+        const std::filesystem::path fetched = dir.path() / "fetched.bin";
+        std::filesystem::copy_file(file, fetched);
+        nlohmann::json done = waiting[0];
+        done["fileId"] = "w2";
+        done["path"] = fetched.string();
+        done["done"] = true;
+        done["ticket"]["infohash"] = std::string(40, 'c');
+        waiting.push_back(done);
         dropping.restore(waiting.dump());
         CHECK(dropping.drop("w1"));
         CHECK(std::filesystem::exists(kept));
+        CHECK(dropping.drop("w2", true));
+        CHECK(!std::filesystem::exists(fetched));
     }
 
     {
@@ -482,8 +492,8 @@ try {
         std::ofstream(placed, std::ios::binary | std::ios::app) << "more";
         CHECK(testutil::waitFor([&]() { return itemOf(sharing, "m1")->lost == DataLoss::eChanged; }));
         sharing.drop("m1", true);
-        CHECK(!std::filesystem::exists(placed) && itemOf(sharing, "m1") == std::nullopt);
-        std::printf("TestTorrentShelf: a shared file is checked, stopped, resumed and deleted with its data\n");
+        CHECK(std::filesystem::exists(placed) && itemOf(sharing, "m1") == std::nullopt);
+        std::printf("TestTorrentShelf: a shared file is checked, stopped and resumed; its removal keeps the file\n");
     }
 
     {

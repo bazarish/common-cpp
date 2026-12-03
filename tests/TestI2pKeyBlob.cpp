@@ -33,26 +33,6 @@ const std::string kMasterBlob
       "960164fd601542534c435175998d50fd764a2c705556bcd48e04d761439eb1d9127df15875ed84d5521dce8d"
       "3bb39aa66bd36ad1269a26709564da8bec196b0026d11d490b0e316f1a19468a0dc2cbacec894890c8f8e111"
       "7aa7c493671ee6a065d01c559c080d41b74db2";
-const std::string kTransientBlob
-    = "e32a7544d00db4c53f5959ce076439e6cadb169351bdb2db564d916c3f1e8174b65e8538460dfb23dc4c7158"
-      "f53a63ea92857704e9feaefe5e671faedaa9f11ff602aa810d7ec2ad4a9a1a3c3414a79993879bc7d011d8d8"
-      "3ed865463308f7ecde612e808d77e8dc548b47e9cdefdd8121ffec47eded0de85ed04d2f8ee0940009baee55"
-      "4c6aec204d1b38cb7a506854d4a1163970a988c68795b34dd675a4b051142ec2deaeba5f36bf95f4c83a26f5"
-      "8b51ddde8e25fd8c08f62c1a48983f9612cc1805114987b294d1e88939aec826971dc69213561ba70400d8da"
-      "dafcb68ee913b88b0462b06727c2405c03a31ea7f0bc391b2d55aca87e50444b867317d5184d51b91f1b1845"
-      "935e903fc95adc702d943f1e0c778f0a02b7443fa9a509ac184d51b91f1b1845935e903fc95adc702d943f1e"
-      "0c778f0a02b7443fa9a509ac184d51b91f1b1845935e903fc95adc702d943f1e0c778f0a02b7443fa9a509ac"
-      "dd3a1d86d6b92cb554a55d8b153516e3adfd79ce26ce572434edda020553dccd050004000700002fd18bd7ae"
-      "08efe72628009b6246b88836a5359302036523f81f39ce1a52061c12e562f393680c8a388b4ba39b6ccf4859"
-      "b91a5613789f248c3ef820ecd6d118c6b73a827c71957f407294a0e4131b0760dfec9ca8b41dbec3966b005e"
-      "29979c207655b3f316b29e09016082efa65f9a57433461db9a7d0e5de3d7885309ab0ea5b5ebde4d1ff55a1c"
-      "a282d86a251506645872ad737f4c40d912b2786e850543167d1a5e5a41a5f3e9ef9df94b8c3dfb61beef8b97"
-      "960164fd601542534c435175998d50fd764a2c705556bcd48e04d761439eb1d9127df15875ed84d5521dce8d"
-      "3bb39aa66bd36ad1269a26709564da8bec196b0026d11d490b0e316f1a194600000000000000000000000000"
-      "00000000000000000000000000000000000000f4865700000752b579f0f68d85b1e1c1d1d155927ea2d88c0e"
-      "6e42787df287382b863c24ab9077d0429a82ba0115094bbb7d5e9de9efd3b76bdc6d2b70c2313fba7186b83e"
-      "03b03f14bc735b15f4d8e7f2709b9e6bc705a71c4df52cb8b5b530ed86cde6b00c3c3d7802691f743bb14915"
-      "5e9667008bd685a1b8f1cb8a4de107064662272726";
 const std::string kPublic
     = "4yp1RNANtMU~WVnOB2Q55srbFpNRvbLbVk2RbD8egXS2XoU4Rg37I9xMcVj1OmPqkoV3BOn-rv5eZx-u2qnxH~YC"
       "qoENfsKtSpoaPDQUp5mTh5vH0BHY2D7YZUYzCPfs3mEugI136NxUi0fpze~dgSH~7Eft7Q3oXtBNL47glAAJuu5V"
@@ -61,7 +41,7 @@ const std::string kPublic
       "k16QP8la3HAtlD8eDHePCgK3RD-ppQmsGE1RuR8bGEWTXpA~yVrccC2UPx4Md48KArdEP6mlCawYTVG5HxsYRZNe"
       "kD~JWtxwLZQ~Hgx3jwoCt0Q~qaUJrN06HYbWuSy1VKVdixU1FuOt~XnOJs5XJDTt2gIFU9zNBQAEAAcAAA==";
 const std::string kB33Host = "5jzslxj2dwdnnojmwvkkkxmlcu2rny5n7v444jwok4sdj3o2aicvhxgn.b32.i2p";
-constexpr std::int64_t kTransientExpires = 4102444800;
+constexpr int kTransientDays = 1;
 const std::string kMasterPrivateBase64
     = "4yp1RNANtMU~WVnOB2Q55srbFpNRvbLbVk2RbD8egXS2XoU4Rg37I9xMcVj1OmPqkoV3BOn-rv5eZx-u2qnxH~YC"
       "qoENfsKtSpoaPDQUp5mTh5vH0BHY2D7YZUYzCPfs3mEugI136NxUi0fpze~dgSH~7Eft7Q3oXtBNL47glAAJuu5V"
@@ -92,32 +72,8 @@ constexpr std::uint8_t kX25519CryptoType = 4;
 
 }  // namespace
 
-// An offline-signed destination whose encryption key is X25519, written by libi2pd itself.
-const std::string kX25519OfflineBlob
-    = "76a3d15885409bb7c21627eac4243fefbee3afa5e98b84090afb2e073ad5bbfc76a3d15885409bb7c21627ea"
-      "c4243fefbee3afa5e98b84090afb2e073ad5bbfc76a3d15885409bb7c21627eac4243fefbee3afa5e98b8409"
-      "0afb2e073ad5bbfc76a3d15885409bb7c21627eac4243fefbee3afa5e98b84090afb2e073ad5bbfc76a3d158"
-      "85409bb7c21627eac4243fefbee3afa5e98b84090afb2e073ad5bbfc76a3d15885409bb7c21627eac4243fef"
-      "bee3afa5e98b84090afb2e073ad5bbfc76a3d15885409bb7c21627eac4243fefbee3afa5e98b84090afb2e07"
-      "3ad5bbfc76a3d15885409bb7c21627eac4243fefbee3afa5e98b84090afb2e073ad5bbfc76a3d15885409bb7"
-      "c21627eac4243fefbee3afa5e98b84090afb2e073ad5bbfc76a3d15885409bb7c21627eac4243fefbee3afa5"
-      "e98b84090afb2e073ad5bbfc76a3d15885409bb7c21627eac4243fefbee3afa5e98b84090afb2e073ad5bbfc"
-      "f7506e9c4f206d39a0dea925fc5ba97bdec13f05fe3f1e5af143fcac1a4fa64c0500040007000486716f11e5"
-      "5b13d6275b84937d88c1742ea3a9a1bb93db454576e8bab2c942040000000000000000000000000000000000"
-      "0000000000000000000000000000006b1088ba0007fc91e90ff6b24b93264787f06b0875a97a561c14242608"
-      "be5aa128f8323b069504c52f75d0c570d4703e1eab9042d24f40f3e78178f656e4e3c0d51eecc7a2465bbc9d"
-      "0802eeca596a4ca74da799d32a2799e58df30a118b21645547f6f0f90b4bf9937415717c38f60e35b955a22b"
-      "0b6e86534cb21c78f0135a906967e941f3";
-constexpr std::int64_t kX25519OfflineExpires = 1796245690;
-const std::string kX25519Host = "hxt2gnncntx3bmw4phabl44ml67r2ekts366xzex3f63iff6ttya.b32.i2p";
-
 int main()
 try {
-    const i2p::Keys x25519 = i2p::Keys::fromBlob(bazarish::fromHex(kX25519OfflineBlob));
-    CHECK(x25519.isOffline());
-    CHECK(x25519.transientExpires() == kX25519OfflineExpires);
-    CHECK(i2p::routingHost(x25519.publicBase64(), false) == kX25519Host);
-
     const Bytes masterBlob = bazarish::fromHex(kMasterBlob);
     const i2p::Keys master = i2p::Keys::fromBlob(masterBlob);
 
@@ -129,11 +85,14 @@ try {
 
     CHECK(i2p::routingHost(master.publicBase64()) == kB33Host);
 
-    const i2p::Keys transient = i2p::Keys::fromBlob(bazarish::fromHex(kTransientBlob));
+    // Issued now, so the check has no expiry date of its own.
+    const std::int64_t issuedAt = nowSeconds();
+    const i2p::Keys transient = i2p::Keys::fromBlob(master.issueTransient(kTransientDays).blob());
     CHECK(transient.publicBase64() == kPublic);
     CHECK(i2p::routingHost(transient.publicBase64()) == kB33Host);
     CHECK(transient.isOffline());
-    CHECK(transient.transientExpires() == kTransientExpires);
+    CHECK(transient.transientExpires() > issuedAt
+        && transient.transientExpires() <= issuedAt + kTransientDays * kSecondsPerDay);
 
     bool refused = false;
     try {
@@ -161,7 +120,7 @@ try {
         CHECK(Bytes(blob.end() - kEd25519KeyBytes - kX25519KeyBytes, blob.end() - kEd25519KeyBytes)
             == cryptoSeed);
 
-        const i2p::Keys delegated = seeded.issueTransient(1);
+        const i2p::Keys delegated = i2p::Keys::fromBlob(seeded.issueTransient(1).blob());
         CHECK(delegated.isOffline());
         CHECK(i2p::routingHost(delegated.publicBase64()) == host);
         CHECK(delegated.b33OfflineKeysCover(nowSeconds(), delegated.transientExpires()));

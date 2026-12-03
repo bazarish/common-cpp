@@ -140,8 +140,8 @@ public:
     std::vector<TorrentItem> items();
     // A folder's files, by their paths inside it.
     std::vector<FolderFile> files(const std::string& fileId);
-    // Stops it and takes it off the list; a part not yet whole is deleted, the rest stays unless withData.
-    // Gives its chat.
+    // Stops it and takes it off the list; a part not yet whole is deleted, a fetched file too with withData,
+    // a shared one never. Gives its chat.
     std::optional<std::string> drop(const std::string& fileId, bool withData = false);
     void dropAllFor(const std::string& peer);
 

@@ -996,7 +996,7 @@ std::optional<std::string> TorrentShelf::drop(const std::string& fileId, const b
     const std::lock_guard<std::mutex> busy(busy_);
     const std::shared_ptr<Entry> entry = find(fileId);
     std::optional<std::string> chat = dropHeld(fileId);
-    if (entry != nullptr && withData && !entry->stored) {
+    if (entry != nullptr && withData && entry->kind == kKindFetch && !entry->stored) {
         removeFetched(*entry, true);
     }
     return chat;
@@ -1286,6 +1286,8 @@ bool TorrentShelf::settle(const std::shared_ptr<Entry>& entry, const std::int64_
     if (entry->torrentFile.empty() && state.length > 0) {
         entry->torrentFile = entry->host->torrentFile(state.infoHash);
         save();
+        // i2pd drops the peer that gave the info and waits for a new connection to learn its pieces.
+        entry->dialedAtMs = 0;
     }
     // Moved a whole term at a time, so it is saved seldom and survives a restart.
     if (state.uploadRate > 0 && entry->seedsAWhile() && entry->seedUntilMs < nowMs + kSeedPastUploadMs) {
