@@ -401,7 +401,7 @@ struct TorrentShelf::Entry {
     // Matched against the digest it was shared with, for a new place or a check.
     bool checkable() const
     {
-        return seedsData() && work == nullptr && !stored && !sha256.empty();
+        return seedsData() && work == nullptr && !sha256.empty();
     }
 
     bool anyData() const
@@ -876,6 +876,17 @@ void TorrentShelf::check(Entry& entry, const std::filesystem::path& path, const 
     entry.work = std::make_shared<Work>();
     entry.work->relocated = path;
     entry.work->resume = resume;
+    if (entry.stored) {
+        entry.worker = std::jthread([work = entry.work, file = path, key = entry.ticket.key, size = entry.size,
+                                        sha256 = entry.sha256](const std::stop_token& stop) {
+            runWork(work,
+                [&](const std::stop_token& asked) {
+                    work->matched = storedMediaMatches(file, SecretBytes(fromHex(key)), size, sha256, asked);
+                },
+                stop);
+        });
+        return;
+    }
     entry.worker = std::jthread([work = entry.work, files = entry.dataFilesAt(path), sha256 = entry.sha256](
                                     const std::stop_token& stop) {
         runWork(work, [&](const std::stop_token& asked) { work->matched = contentMatches(files, sha256, asked); },
@@ -957,10 +968,17 @@ std::vector<FolderFile> TorrentShelf::files(const std::string& fileId)
 {
     const std::lock_guard<std::mutex> busy(busy_);
     const std::shared_ptr<Entry> entry = find(fileId);
-    if (entry == nullptr || !entry->files.empty() || !entry->state.folder) {
-        return entry == nullptr ? std::vector<FolderFile>() : entry->files;
+    if (entry == nullptr) {
+        return {};
     }
-    return filesUnder(entry->state.root, entry->state.files);
+    if (!entry->files.empty()) {
+        return entry->files;
+    }
+    if (entry->state.folder && entry->cipher == nullptr) {
+        return filesUnder(entry->state.root, entry->state.files);
+    }
+    const std::string name = entry->name.empty() ? entry->state.name : entry->name;
+    return {FolderFile{name, entry->size > 0 ? entry->size : entry->state.length}};
 }
 
 std::vector<TorrentItem> TorrentShelf::items()
@@ -1091,7 +1109,6 @@ void TorrentShelf::open(Entry& entry)
         config.trackers.insert(config.trackers.end(), entry.trackers.begin(), entry.trackers.end());
     }
     entry.host = router_.openTorrents(config, entry.keys);
-    entry.state = {};
     entry.state.phase = entry.torrentFile.empty() ? bazarish::i2p::TorrentPhase::eFetchingInfo
                                                   : bazarish::i2p::TorrentPhase::eChecking;
     bazarish::i2p::TorrentAdd add;
