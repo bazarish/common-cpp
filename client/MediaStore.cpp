@@ -35,6 +35,16 @@ fs::path withSuffix(const fs::path& file, const char* suffix)
     return out;
 }
 
+bool removeEachPart(const fs::path& file)
+{
+    bool any = false;
+    for (const char* suffix : {"", kPartSuffix, kHaveSuffix, kAtSuffix}) {
+        std::error_code ignored;
+        any = fs::remove(withSuffix(file, suffix), ignored) || any;
+    }
+    return any;
+}
+
 class Output {
 public:
     Output(const fs::path& dest, const SecretBytes& key)
@@ -279,13 +289,15 @@ Playable playableKind(const std::string_view name)
 
 void removeStoredMedia(const fs::path& file)
 {
-    bool any = false;
-    for (const char* suffix : {"", kPartSuffix, kHaveSuffix, kAtSuffix}) {
-        std::error_code ignored;
-        any = fs::remove(withSuffix(file, suffix), ignored) || any;
-    }
-    if (!any) {
+    if (!removeEachPart(file)) {
         log::info("the media file {} was already gone", utf8OfPath(file.filename()));
+    }
+}
+
+void clearStoredMedia(const fs::path& file)
+{
+    if (removeEachPart(file)) {
+        log::info("what was left of the media file {} is cleared", utf8OfPath(file.filename()));
     }
 }
 

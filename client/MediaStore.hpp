@@ -53,6 +53,8 @@ void noteStoredMediaHave(const std::filesystem::path& file, std::uint64_t have);
 void noteStreamedAt(const std::filesystem::path& note, const std::filesystem::path& data);
 std::optional<std::filesystem::path> streamedAt(const std::filesystem::path& note);
 void removeStoredMedia(const std::filesystem::path& file);
+// Before a fetch from nothing: a fresh file has nothing to clear.
+void clearStoredMedia(const std::filesystem::path& file);
 std::uint64_t mediaDirBytes(const std::filesystem::path& mediaDir);
 
 }  // namespace bazarish::client

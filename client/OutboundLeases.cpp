@@ -156,8 +156,10 @@ bool OutboundLeases::prepare(const std::string& toDest, const std::string& peerN
             if (endpoint) {
                 router_.retagEndpoint(*endpoint, label, accountLabel_);
             } else {
-                log::info("no warm address for {}: building one, which is tunnels",
-                    log::redact(toDest));
+                if (!router_.capabilities().warmPool) {
+                    log::info("no warm address for {}: building one, which is tunnels",
+                        log::redact(toDest));
+                }
                 bazarish::i2p::EndpointConfig config;
                 config.privacy = privacy;
                 config.published = false;

@@ -564,7 +564,7 @@ void TorrentShelf::fetchMedia(const std::string& fileId, const std::string& peer
         dropHeld(fileId);
     }
     if (!storedMediaData(stored).has_value()) {
-        removeStoredMedia(stored);
+        clearStoredMedia(stored);
     }
     std::filesystem::create_directories(stored.parent_path());
     auto entry = std::make_shared<Entry>();
