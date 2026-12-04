@@ -4954,6 +4954,9 @@ void Session::unsend(const std::string& e2eId)
     if (torrents_ != nullptr) {
         torrents_->drop(e2eId);
     }
+    if (offeredFiles_.erase(e2eId) > 0) {
+        persistOfferedFiles();
+    }
 }
 
 void Session::releaseI2pLinks()
