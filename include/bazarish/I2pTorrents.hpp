@@ -24,7 +24,7 @@ using TorrentHash = std::array<std::uint8_t, kInfoHashBytes>;
 inline constexpr std::string_view kTorrentPartSuffix = ".part";
 
 // Transforms bytes at a torrent offset in place, the same call both ways.
-using TorrentCipherFn = std::function<void(std::uint64_t offset, std::uint8_t* data, std::size_t size)>;
+using TorrentCipherFn = std::function<void(std::uint64_t offset, ByteBuffer data)>;
 
 // A torrent's bytes kept away from this host, read and written at a torrent offset; false when they cannot be.
 struct TorrentStore {

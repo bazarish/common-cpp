@@ -11,9 +11,11 @@
 #include <openssl/sha.h>
 
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <fstream>
 #include <functional>
+#include <limits>
 #include <memory>
 #include <utility>
 #include <stdexcept>
@@ -28,6 +30,8 @@ constexpr char kNameSealLabel[] = "bazarish torrent name v1";
 constexpr std::size_t kAesBlockBytes = 16;
 constexpr std::size_t kCounterBytes = 16;
 constexpr int kBitsPerByte = 8;
+// EVP_EncryptUpdate takes an int length.
+constexpr std::size_t kMaxCipherStepBytes = std::numeric_limits<int>::max();
 constexpr std::size_t kMinPieceBytes = 256 * 1024;
 constexpr std::size_t kMaxPieceBytes = 16 * 1024 * 1024;
 constexpr std::uint64_t kTargetPieces = 2048;
@@ -38,7 +42,7 @@ constexpr unsigned char kUtf8Continuation = 0x80;
 
 using CipherCtx = std::unique_ptr<EVP_CIPHER_CTX, decltype(&EVP_CIPHER_CTX_free)>;
 
-using Transform = std::function<void(std::uint64_t, std::uint8_t*, std::size_t)>;
+using Transform = std::function<void(std::uint64_t, ByteBuffer)>;
 
 std::string shortenUtf8(const std::string& text, const std::size_t limit)
 {
@@ -93,9 +97,9 @@ public:
         return total;
     }
 
-    void read(std::uint8_t* out, std::size_t size)
+    void read(ByteBuffer out)
     {
-        while (size > 0) {
+        while (!out.empty()) {
             if (!in_.is_open() || left_ == 0) {
                 if (next_ == parts_.size()) {
                     throw std::runtime_error("a file to share changed while it was read");
@@ -107,13 +111,12 @@ public:
                     throw std::runtime_error("cannot read a file to share");
                 }
             }
-            const auto take = static_cast<std::size_t>(std::min<std::uint64_t>(size, left_));
-            in_.read(reinterpret_cast<char*>(out), static_cast<std::streamsize>(take));
+            const auto take = static_cast<std::size_t>(std::min<std::uint64_t>(out.size(), left_));
+            in_.read(reinterpret_cast<char*>(out.data()), static_cast<std::streamsize>(take));
             if (static_cast<std::size_t>(in_.gcount()) != take) {
                 throw std::runtime_error("a file to share changed while it was read");
             }
-            out += take;
-            size -= take;
+            out = out.subspan(take);
             left_ -= take;
         }
     }
@@ -164,12 +167,12 @@ BuiltTorrent build(const std::filesystem::path& root, const std::vector<FolderFi
         const auto size = static_cast<std::size_t>(std::min<std::uint64_t>(pieceBytes, length - offset));
         const auto real = static_cast<std::size_t>(
             offset < stored ? std::min<std::uint64_t>(size, stored - offset) : 0);
-        chain.read(piece.data(), real);
+        chain.read(ByteBuffer(piece).first(real));
         plainDigest.update(ByteView(piece.data(), real));
         std::fill(piece.begin() + static_cast<std::ptrdiff_t>(real),
             piece.begin() + static_cast<std::ptrdiff_t>(size), std::uint8_t{0});
         if (transform) {
-            transform(offset, piece.data(), size);
+            transform(offset, ByteBuffer(piece).first(size));
         }
         std::array<unsigned char, SHA_DIGEST_LENGTH> digest{};
         SHA1(piece.data(), size, digest.data());
@@ -216,8 +219,7 @@ TorrentCipher::TorrentCipher(const SecretBytes& fileKey)
     }
 }
 
-void TorrentCipher::apply(const std::uint64_t offset, std::uint8_t* const data,
-    const std::size_t size) const
+void TorrentCipher::apply(const std::uint64_t offset, const ByteBuffer data) const
 {
     std::array<unsigned char, kCounterBytes> counter{};
     std::uint64_t block = offset / kAesBlockBytes;
@@ -236,9 +238,12 @@ void TorrentCipher::apply(const std::uint64_t offset, std::uint8_t* const data,
     if (lead > 0 && EVP_EncryptUpdate(ctx.get(), skip.data(), &written, skip.data(), lead) != 1) {
         throw std::runtime_error("AES-CTR failed");
     }
-    if (size > 0
-        && EVP_EncryptUpdate(ctx.get(), data, &written, data, static_cast<int>(size)) != 1) {
-        throw std::runtime_error("AES-CTR failed");
+    for (ByteBuffer rest = data; !rest.empty();) {
+        const ByteBuffer step = rest.first(std::min(rest.size(), kMaxCipherStepBytes));
+        if (EVP_EncryptUpdate(ctx.get(), step.data(), &written, step.data(), static_cast<int>(step.size())) != 1) {
+            throw std::runtime_error("AES-CTR failed");
+        }
+        rest = rest.subspan(step.size());
     }
 }
 
@@ -319,9 +324,7 @@ BuiltTorrent buildTorrent(const std::filesystem::path& root, const std::vector<F
     const BuildProgressFn& progress)
 {
     return build(root, files, name,
-        [&cipher](const std::uint64_t offset, std::uint8_t* const data, const std::size_t size) {
-            cipher.apply(offset, data, size);
-        },
+        [&cipher](const std::uint64_t offset, const ByteBuffer data) { cipher.apply(offset, data); },
         stop, progress);
 }
 

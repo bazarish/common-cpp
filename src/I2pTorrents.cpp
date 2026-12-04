@@ -220,7 +220,8 @@ public:
             torrent->SetName(wanted.name);
         }
         if (wanted.cipher) {
-            torrent->SetCipher(wanted.cipher);
+            torrent->SetCipher([cipher = wanted.cipher](const std::size_t offset, std::uint8_t* const data,
+                                   const std::size_t size) { cipher(offset, ByteBuffer(data, size)); });
         }
         if (wanted.store != nullptr) {
             torrent->SetStorage(std::make_shared<const i2pd::torrents::TorrentStorage>(

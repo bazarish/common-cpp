@@ -38,9 +38,9 @@ constexpr unsigned char kFirstPieceBit = 0x80;
 // The third piece lies past the files, so its zeros are there from the start.
 constexpr unsigned char kThirdPieceBit = 0x20;
 
-void shuffle(const std::uint64_t offset, std::uint8_t* const data, const std::size_t size)
+void shuffle(const std::uint64_t offset, const ByteBuffer data)
 {
-    for (std::size_t i = 0; i < size; ++i) {
+    for (std::size_t i = 0; i < data.size(); ++i) {
         data[i] ^= static_cast<std::uint8_t>((offset + i) * 7 + 3);
     }
 }
@@ -186,7 +186,7 @@ try {
     stream.insert(stream.end(), second.begin(), second.end());
     stream.resize(kTorrentBytes, 0);
     Bytes sealed = stream;
-    shuffle(0, sealed.data(), sealed.size());
+    shuffle(0, sealed);
     const Bytes torrent = torrentOf("sealed", sealed);
     const i2p::TorrentHash hash = i2p::readTorrentFile(torrent).infoHash;
 

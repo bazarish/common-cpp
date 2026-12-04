@@ -220,8 +220,7 @@ int main(int argc, char** argv)
         add.infoHash = built.infoHash;
         add.dataPath = file.parent_path();
         add.layout = {{file.filename(), std::filesystem::file_size(file)}};
-        add.cipher = [&cipher](const std::uint64_t offset, std::uint8_t* const data,
-                         const std::size_t size) { cipher.apply(offset, data, size); };
+        add.cipher = [&cipher](const std::uint64_t offset, const ByteBuffer data) { cipher.apply(offset, data); };
         host->add(add);
         std::printf("[torrent] host=%s infohash=%s key=%s\n", host->host().c_str(),
             i2p::torrentHashText(built.infoHash).c_str(), toHex(key.bytes()).c_str());
@@ -247,8 +246,7 @@ int main(int argc, char** argv)
         const std::filesystem::path dest = argv[8];
         add.dataPath = dest.parent_path();
         add.layout = {{dest.filename(), std::stoull(argv[9])}};
-        add.cipher = [&cipher](const std::uint64_t offset, std::uint8_t* const data,
-                         const std::size_t size) { cipher.apply(offset, data, size); };
+        add.cipher = [&cipher](const std::uint64_t offset, const ByteBuffer data) { cipher.apply(offset, data); };
         add.peers = {argv[7]};
         host->add(add);
         std::printf("[torrent] host=%s\n", host->host().c_str());

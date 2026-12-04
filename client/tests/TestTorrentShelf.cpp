@@ -41,6 +41,7 @@ constexpr std::chrono::seconds kPollWindow{3};
 constexpr std::int64_t kAfterFetchSeedReach = 30 * 60 * 1000;
 constexpr std::uint16_t kDhtPort = 6881;
 constexpr std::size_t kB32Chars = 52;
+constexpr std::size_t kInfoHashHexChars = 2 * i2p::kInfoHashBytes;
 constexpr char kTrackerB32[] = "http://w7tpbzncbcocrqtwwm3nezhnnsw4ozadvi2hmvzdhrqzfxfum7wa.b32.i2p/a";
 constexpr char kTrackerByName[] = "http://tracker.example.i2p/a";
 
@@ -287,6 +288,14 @@ try {
         CHECK(refusedAsListed([&]() {
             fetcher.fetch("f8", "alice", shared.ticket, "report.bin", shared.sha256, shared.size, {}, dest, false);
         }));
+        fetcher.addMagnet("f9", "magnet:?xt=urn:btih:" + std::string(kInfoHashHexChars, 'a'), dir.path() / "magnets");
+        CHECK(refusedAsListed([&]() {
+            fetcher.fetch("f9", "alice", shared.ticket, "report.bin", shared.sha256, shared.size, {},
+                dir.path() / "elsewhere.bin", false);
+        }));
+        CHECK(itemOf(fetcher, "f9").has_value());
+        CHECK(fetcher.drop("f9"));
+        std::printf("TestTorrentShelf: a fetch refused as listed leaves the download under its id alone\n");
         CHECK(fetcher.drop("f1") == std::optional<std::string>("alice"));
         CHECK(!std::filesystem::exists(part));
         CHECK(saved.text() == "[]");
@@ -393,6 +402,27 @@ try {
             CHECK(!checking.pass("f9").has_value());
         }
     }
+
+    {
+        nlohmann::json shorter = nlohmann::json::parse(sharerText);
+        shorter[0]["kind"] = "fetch";
+        shorter[0]["fileId"] = "f11";
+        shorter[0]["path"] = (dir.path() / "shorter.bin").string();
+        shorter[0]["done"] = false;
+        shorter[0]["size"] = shared.size / 2;
+        Recorder events;
+        Saved saved;
+        SharedSeen none;
+        TorrentShelf checking(router, dir.path() / "g", "g", events.sink(), saved.sink(), none.sink(), asked.sink());
+        checking.restore(shorter.dump());
+        CHECK(testutil::waitFor([&]() {
+            const std::optional<TorrentItem> item = itemOf(checking, "f11");
+            return item && item->state.phase == i2p::TorrentPhase::eFailed;
+        }));
+        CHECK(saved.text().find("not as long") != std::string::npos);
+        CHECK(!std::filesystem::exists(dir.path() / "shorter.bin.part"));
+    }
+    std::printf("TestTorrentShelf: an encrypted torrent longer than its file's size is refused\n");
 
     {
         const std::filesystem::path kept = dir.path() / "kept.bin";

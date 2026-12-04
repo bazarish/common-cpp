@@ -15,8 +15,6 @@
 
 namespace bazarish::client {
 
-// i2pd keeps a torrent's data under this suffix until it is whole.
-inline constexpr char kPartSuffix[] = ".part";
 // Beside a stored file: how many bytes from its start are in, for a reader in another process.
 inline constexpr char kHaveSuffix[] = ".have";
 // Beside the have note of a file fetched for playing: where that file is being saved.
@@ -43,9 +41,7 @@ StoredMedia storeMedia(const std::filesystem::path& source, const SecretBytes& k
 bool storedMediaMatches(const std::filesystem::path& file, const SecretBytes& key, std::uint64_t size,
     const std::string& sha256, const std::stop_token& stop = {});
 void readStoredMedia(const std::filesystem::path& file, const SecretBytes& key, std::uint64_t size,
-    const std::function<void(const std::uint8_t* data, std::size_t size)>& sink);
-void decryptStoredMedia(const std::filesystem::path& file, const SecretBytes& key, std::uint64_t size,
-    const std::filesystem::path& dest);
+    const std::function<void(ByteView chunk)>& sink);
 
 std::optional<std::filesystem::path> storedMediaData(const std::filesystem::path& file);
 std::uint64_t storedMediaHave(const std::filesystem::path& file);

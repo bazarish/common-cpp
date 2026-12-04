@@ -92,17 +92,17 @@ try {
     {
         const Bytes plain = randomBytes(kSmallBytes);
         Bytes whole = plain;
-        cipher.apply(0, whole.data(), whole.size());
+        cipher.apply(0, whole);
         CHECK(whole != plain);
         Bytes split = plain;
-        cipher.apply(0, split.data(), kOddOffset);
-        cipher.apply(kMidOffset, split.data() + kMidOffset, kSmallBytes - kMidOffset);
-        cipher.apply(kOddOffset, split.data() + kOddOffset, kMidOffset - kOddOffset);
+        cipher.apply(0, ByteBuffer(split).first(kOddOffset));
+        cipher.apply(kMidOffset, ByteBuffer(split).subspan(kMidOffset));
+        cipher.apply(kOddOffset, ByteBuffer(split).subspan(kOddOffset, kMidOffset - kOddOffset));
         CHECK(split == whole);
-        cipher.apply(0, whole.data(), whole.size());
+        cipher.apply(0, whole);
         CHECK(whole == plain);
         Bytes other = plain;
-        TorrentCipher(SecretBytes(randomBytes(kTorrentKeyBytes))).apply(0, other.data(), other.size());
+        TorrentCipher(SecretBytes(randomBytes(kTorrentKeyBytes))).apply(0, other);
         CHECK(other != split);
     }
     CHECK_THROWS(TorrentCipher(SecretBytes(randomBytes(kTorrentKeyBytes - 1))));
@@ -158,7 +158,7 @@ try {
             CHECK_THROWS(buildTorrent(source, {}, name, cipher, stopping.get_token()));
         }
         const std::string content(built.content.begin(), built.content.end());
-        auto torrent = std::make_shared<i2p::torrents::Torrent>(std::string_view(content));
+        auto torrent = std::make_shared<::i2p::torrents::Torrent>(std::string_view(content));
         CHECK(torrent->IsValid());
         CHECK(std::equal(built.infoHash.begin(), built.infoHash.end(), torrent->GetInfoHash().begin()));
         CHECK(torrent->GetName() == name);
@@ -168,10 +168,10 @@ try {
 
         Bytes wire = plain;
         wire.resize(padded, 0);
-        cipher.apply(0, wire.data(), wire.size());
+        cipher.apply(0, wire);
 
         torrent->SetCipher([&cipher](const std::size_t offset, std::uint8_t* const data,
-                               const std::size_t size) { cipher.apply(offset, data, size); });
+                               const std::size_t size) { cipher.apply(offset, ByteBuffer(data, size)); });
         torrent->SetLayout({{"source.bin", kFileBytes}});
         CHECK(torrent->GetFiles().size() == 1);
         const auto& seeded = torrent->GetFiles().front();
@@ -195,9 +195,9 @@ try {
         const std::filesystem::path received = dir.path() / "received.bin";
         const std::filesystem::path part = std::filesystem::path(received).concat(".part");
         writeAll(part, Bytes(kFileBytes));
-        i2p::torrents::TorrentFile sink(received, padded);
+        ::i2p::torrents::TorrentFile sink(received, padded);
         sink.SetCipher([&cipher](const std::size_t offset, std::uint8_t* const data,
-                           const std::size_t size) { cipher.apply(offset, data, size); },
+                           const std::size_t size) { cipher.apply(offset, ByteBuffer(data, size)); },
             0);
         sink.SetDataLength(kFileBytes);
         for (std::size_t i = pieces; i-- > 0;) {
@@ -211,7 +211,7 @@ try {
     {
         const BuiltTorrent open = buildTorrent(source, {}, "source.bin");
         const std::string content(open.content.begin(), open.content.end());
-        const i2p::torrents::Torrent torrent{std::string_view(content)};
+        const ::i2p::torrents::Torrent torrent{std::string_view(content)};
         CHECK(torrent.IsValid());
         CHECK(torrent.GetName() == "source.bin");
         std::array<unsigned char, SHA_DIGEST_LENGTH> digest{};
@@ -241,7 +241,7 @@ try {
         const BuiltTorrent open = buildTorrent(folder, files, "folder");
         CHECK(open.sha256 == toHex(sha256(joined)));
         const std::string content(open.content.begin(), open.content.end());
-        const i2p::torrents::Torrent torrent{std::string_view(content)};
+        const ::i2p::torrents::Torrent torrent{std::string_view(content)};
         CHECK(torrent.IsValid());
         CHECK(!torrent.IsSingleFile());
         CHECK(torrent.GetName() == "folder");
@@ -261,16 +261,16 @@ try {
         const BuiltTorrent sealed = buildTorrent(folder, files, encryptedTorrentName(key, "folder"), cipher);
         CHECK(sealed.sha256 == toHex(sha256(joined)));
         const std::string content(sealed.content.begin(), sealed.content.end());
-        auto torrent = std::make_shared<i2p::torrents::Torrent>(std::string_view(content));
+        auto torrent = std::make_shared<::i2p::torrents::Torrent>(std::string_view(content));
         CHECK(torrent->IsValid());
         CHECK(torrent->IsSingleFile());
         const std::uint64_t padded = paddedTorrentLength(joined.size());
         CHECK(torrent->GetLength() == padded);
         Bytes wire = joined;
         wire.resize(padded, 0);
-        cipher.apply(0, wire.data(), wire.size());
+        cipher.apply(0, wire);
         torrent->SetCipher([&cipher](const std::size_t offset, std::uint8_t* const data,
-                               const std::size_t size) { cipher.apply(offset, data, size); });
+                               const std::size_t size) { cipher.apply(offset, ByteBuffer(data, size)); });
         std::vector<std::pair<std::filesystem::path, std::size_t>> layout;
         for (const FolderFile& file : files) {
             layout.emplace_back(file.path, file.size);
@@ -290,9 +290,9 @@ try {
         CHECK(offset == padded);
         CHECK(torrent->GetFiles().back()->GetDataLength() == kFolderFileBytes);
 
-        auto broken = std::make_shared<i2p::torrents::Torrent>(std::string_view(content));
+        auto broken = std::make_shared<::i2p::torrents::Torrent>(std::string_view(content));
         broken->SetLayout({{"a.bin", padded + 1}});
-        CHECK(broken->GetError() != i2p::torrents::eTorrentErrorNoError);
+        CHECK(broken->GetError() != ::i2p::torrents::eTorrentErrorNoError);
     }
 
     std::filesystem::create_directories(dir.path() / "hollow" / "inner");

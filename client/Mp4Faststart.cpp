@@ -24,7 +24,6 @@ constexpr std::size_t kCountBytes = 4;
 constexpr std::size_t kStcoEntryBytes = 4;
 constexpr std::size_t kCo64EntryBytes = 8;
 constexpr std::uint64_t kMaxMovieBytes = 64ULL * 1024 * 1024;
-constexpr int kBitsPerByte = 8;
 
 struct Box {
     std::string type;
@@ -32,23 +31,6 @@ struct Box {
     std::uint64_t size = 0;
     std::uint64_t header = 0;
 };
-
-std::uint64_t readBig(const std::uint8_t* data, const std::size_t bytes)
-{
-    std::uint64_t value = 0;
-    for (std::size_t i = 0; i < bytes; ++i) {
-        value = (value << kBitsPerByte) | data[i];
-    }
-    return value;
-}
-
-void writeBig(std::uint8_t* data, const std::size_t bytes, std::uint64_t value)
-{
-    for (std::size_t i = bytes; i > 0; --i) {
-        data[i - 1] = static_cast<std::uint8_t>(value);
-        value >>= kBitsPerByte;
-    }
-}
 
 std::optional<std::vector<Box>> topLevelBoxes(std::ifstream& in, const std::uint64_t fileSize)
 {
@@ -63,15 +45,16 @@ std::optional<std::vector<Box>> topLevelBoxes(std::ifstream& in, const std::uint
         in.read(reinterpret_cast<char*>(head.data()), kHeaderBytes);
         Box box;
         box.offset = at;
-        box.type.assign(reinterpret_cast<const char*>(head.data() + kCountBytes), kCountBytes);
-        const auto size32 = static_cast<std::uint32_t>(readBig(head.data(), kCountBytes));
+        const ByteView headView(head);
+        box.type.assign(reinterpret_cast<const char*>(headView.subspan(kCountBytes, kCountBytes).data()), kCountBytes);
+        const auto size32 = static_cast<std::uint32_t>(getBigEndian(headView.first(kCountBytes)));
         box.header = kHeaderBytes;
         if (size32 == kLargeSizeMark) {
             if (fileSize - at < kLargeHeaderBytes) {
                 return std::nullopt;
             }
             in.read(reinterpret_cast<char*>(head.data() + kHeaderBytes), kLargeHeaderBytes - kHeaderBytes);
-            box.size = readBig(head.data() + kHeaderBytes, kLargeHeaderBytes - kHeaderBytes);
+            box.size = getBigEndian(headView.subspan(kHeaderBytes, kLargeHeaderBytes - kHeaderBytes));
             box.header = kLargeHeaderBytes;
         } else {
             box.size = size32 == kToEndMark ? fileSize - at : size32;
@@ -88,21 +71,22 @@ std::optional<std::vector<Box>> topLevelBoxes(std::ifstream& in, const std::uint
 bool shiftChunkOffsets(
     Bytes& movie, const std::size_t from, const std::size_t to, const std::uint64_t shift, const std::uint64_t before)
 {
+    const ByteBuffer whole(movie);
     std::size_t at = from;
     while (at + kHeaderBytes <= to) {
-        std::uint64_t size = readBig(movie.data() + at, kCountBytes);
+        std::uint64_t size = getBigEndian(whole.subspan(at, kCountBytes));
         std::size_t header = kHeaderBytes;
         if (size == kLargeSizeMark) {
             if (at + kLargeHeaderBytes > to) {
                 return false;
             }
-            size = readBig(movie.data() + at + kHeaderBytes, kLargeHeaderBytes - kHeaderBytes);
+            size = getBigEndian(whole.subspan(at + kHeaderBytes, kLargeHeaderBytes - kHeaderBytes));
             header = kLargeHeaderBytes;
         }
         if (size < header || size > to - at) {
             return false;
         }
-        const std::string_view type(reinterpret_cast<const char*>(movie.data() + at + kCountBytes), kCountBytes);
+        const std::string_view type(reinterpret_cast<const char*>(whole.subspan(at + kCountBytes).data()), kCountBytes);
         const std::size_t body = at + header;
         const std::size_t end = at + static_cast<std::size_t>(size);
         if (type == "trak" || type == "mdia" || type == "minf" || type == "stbl") {
@@ -114,7 +98,7 @@ bool shiftChunkOffsets(
             if (body + kFullBoxBytes + kCountBytes > end) {
                 return false;
             }
-            const std::uint64_t count = readBig(movie.data() + body + kFullBoxBytes, kCountBytes);
+            const std::uint64_t count = getBigEndian(whole.subspan(body + kFullBoxBytes, kCountBytes));
             const std::size_t entries = body + kFullBoxBytes + kCountBytes;
             if (count > (end - entries) / entryBytes) {
                 return false;
@@ -122,15 +106,15 @@ bool shiftChunkOffsets(
             const std::uint64_t limit = entryBytes == kStcoEntryBytes ? std::numeric_limits<std::uint32_t>::max()
                                                                        : std::numeric_limits<std::uint64_t>::max();
             for (std::uint64_t i = 0; i < count; ++i) {
-                std::uint8_t* const entry = movie.data() + entries + i * entryBytes;
-                const std::uint64_t offset = readBig(entry, entryBytes);
+                const ByteBuffer entry = whole.subspan(entries + static_cast<std::size_t>(i) * entryBytes, entryBytes);
+                const std::uint64_t offset = getBigEndian(entry);
                 if (offset >= before) {
                     continue;
                 }
                 if (offset > limit - shift) {
                     return false;
                 }
-                writeBig(entry, entryBytes, offset + shift);
+                putBigEndian(entry, offset + shift);
             }
         } else if (type == "cmov") {
             return false;
@@ -162,34 +146,38 @@ std::optional<std::vector<Mp4Part>> mp4FaststartParts(const fs::path& file)
     if (!boxes || boxes->empty() || boxes->front().type != "ftyp") {
         return std::nullopt;
     }
-    const Box* movie = nullptr;
-    const Box* firstMedia = nullptr;
-    for (const Box& box : *boxes) {
-        if (box.type == "moov") {
-            movie = &box;
-        } else if (box.type == "mdat" && firstMedia == nullptr) {
-            firstMedia = &box;
-        } else if (box.type == "moof") {
+    std::optional<std::size_t> movieAt;
+    std::optional<std::size_t> firstMediaAt;
+    for (std::size_t i = 0; i < boxes->size(); ++i) {
+        const std::string& type = (*boxes)[i].type;
+        if (type == "moov") {
+            movieAt = i;
+        } else if (type == "mdat" && !firstMediaAt.has_value()) {
+            firstMediaAt = i;
+        } else if (type == "moof") {
             return std::nullopt;
         }
     }
-    if (movie == nullptr || firstMedia == nullptr || movie->offset < firstMedia->offset
-        || movie->size > kMaxMovieBytes) {
+    if (!movieAt.has_value() || !firstMediaAt.has_value()) {
         return std::nullopt;
     }
-    Bytes moov(static_cast<std::size_t>(movie->size));
-    in.seekg(static_cast<std::streamoff>(movie->offset));
+    const Box& movie = (*boxes)[*movieAt];
+    if (movie.offset < (*boxes)[*firstMediaAt].offset || movie.size > kMaxMovieBytes) {
+        return std::nullopt;
+    }
+    Bytes moov(static_cast<std::size_t>(movie.size));
+    in.seekg(static_cast<std::streamoff>(movie.offset));
     in.read(reinterpret_cast<char*>(moov.data()), static_cast<std::streamsize>(moov.size()));
-    if (!in || !shiftChunkOffsets(moov, static_cast<std::size_t>(movie->header), moov.size(), movie->size, movie->offset)) {
+    if (!in || !shiftChunkOffsets(moov, static_cast<std::size_t>(movie.header), moov.size(), movie.size, movie.offset)) {
         return std::nullopt;
     }
     std::vector<Mp4Part> parts;
-    for (const Box& box : *boxes) {
-        if (&box == firstMedia) {
+    for (std::size_t i = 0; i < boxes->size(); ++i) {
+        if (i == *firstMediaAt) {
             parts.push_back(Mp4Part{std::move(moov), 0, 0});
         }
-        if (&box != movie) {
-            parts.push_back(Mp4Part{{}, box.offset, box.size});
+        if (i != *movieAt) {
+            parts.push_back(Mp4Part{{}, (*boxes)[i].offset, (*boxes)[i].size});
         }
     }
     return parts;

@@ -540,7 +540,7 @@ bool GatewayTorrentHost::readStored(const Held& held, const std::uint64_t offset
         }
     }
     if (held.add.cipher) {
-        held.add.cipher(offset, out.data(), out.size());
+        held.add.cipher(offset, out);
     }
     return true;
 }
@@ -548,7 +548,7 @@ bool GatewayTorrentHost::readStored(const Held& held, const std::uint64_t offset
 bool GatewayTorrentHost::writeStored(const Held& held, const std::uint64_t offset, Bytes data) const
 {
     if (held.add.cipher) {
-        held.add.cipher(offset, data.data(), data.size());
+        held.add.cipher(offset, data);
     }
     const std::uint64_t end = offset + data.size();
     for (const Placed& file : held.files) {

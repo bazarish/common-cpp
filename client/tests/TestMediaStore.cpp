@@ -59,6 +59,15 @@ void write(const fs::path& file, const std::string& data)
     std::ofstream(file, std::ios::binary) << data;
 }
 
+void decryptTo(const fs::path& stored, const SecretBytes& key, const std::uint64_t size, const fs::path& dest)
+{
+    std::ofstream out(dest, std::ios::binary | std::ios::trunc);
+    readStoredMedia(stored, key, size, [&](const ByteView chunk) {
+        out.write(reinterpret_cast<const char*>(chunk.data()), static_cast<std::streamsize>(chunk.size()));
+    });
+    CHECK(static_cast<bool>(out));
+}
+
 }  // namespace
 
 int main()
@@ -88,7 +97,7 @@ try {
     CHECK(!storedMediaMatches(stored, SecretBytes(randomBytes(kKeyBytes)), media.size, media.sha256));
 
     const fs::path plain = dir / "plain.mp4";
-    decryptStoredMedia(stored, key, media.size, plain);
+    decryptTo(stored, key, media.size, plain);
     const std::string out = readAll(plain);
     CHECK(out.substr(0, ftyp.size()) == ftyp);
     CHECK(out.substr(ftyp.size(), kWordBytes * 2).substr(kWordBytes) == "moov");
@@ -105,7 +114,7 @@ try {
     const StoredMedia song = storeMedia(notMp4, key, storedSong);
     CHECK(song.size == fs::file_size(notMp4));
     const fs::path songOut = dir / "song-out.flac";
-    decryptStoredMedia(storedSong, key, song.size, songOut);
+    decryptTo(storedSong, key, song.size, songOut);
     CHECK(readAll(songOut) == readAll(notMp4));
 
     CHECK(storedMediaData(storedSong) == storedSong);

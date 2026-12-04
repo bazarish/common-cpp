@@ -2,9 +2,9 @@
 #pragma once
 
 #include <bazarish/Bytes.hpp>
+#include <bazarish/I2pTorrents.hpp>
 #include <bazarish/SecretBytes.hpp>
 
-#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
@@ -20,14 +20,12 @@ namespace bazarish::client {
 inline constexpr std::size_t kTorrentKeyBytes = 32;
 inline constexpr std::string_view kEncryptedTorrentPrefix = "bazarish-encrypted-";
 
-using InfoHash = std::array<std::uint8_t, 20>;
-
 // AES-256-CTR keyed from a file key, the counter at offset / 16: any range transforms on its own.
 class TorrentCipher {
 public:
     explicit TorrentCipher(const SecretBytes& fileKey);
 
-    void apply(std::uint64_t offset, std::uint8_t* data, std::size_t size) const;
+    void apply(std::uint64_t offset, ByteBuffer data) const;
 
 private:
     SecretBytes key_;
@@ -54,7 +52,7 @@ std::filesystem::path folderFilePath(const std::filesystem::path& folder, const 
 
 struct BuiltTorrent {
     Bytes content;
-    InfoHash infoHash{};
+    bazarish::i2p::TorrentHash infoHash{};
     // Of the files' own bytes one after another, read in the same pass.
     std::string sha256;
 };

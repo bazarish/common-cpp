@@ -13,6 +13,7 @@
 #include <cctype>
 #include <iterator>
 #include <fstream>
+#include <initializer_list>
 #include <stdexcept>
 #include <system_error>
 #include <vector>
@@ -25,10 +26,11 @@ namespace fs = std::filesystem;
 
 constexpr std::size_t kChunkBytes = 1024 * 1024;
 constexpr char kMediaDirSuffix[] = ".media";
+constexpr char kFreshSuffix[] = ".new";
 constexpr char kNameLabel[] = "bazarish media ";
 constexpr std::size_t kNameBytes = 16;
 
-fs::path withSuffix(const fs::path& file, const char* suffix)
+fs::path withSuffix(const fs::path& file, const std::string_view suffix)
 {
     fs::path out = file;
     out += suffix;
@@ -38,7 +40,8 @@ fs::path withSuffix(const fs::path& file, const char* suffix)
 bool removeEachPart(const fs::path& file)
 {
     bool any = false;
-    for (const char* suffix : {"", kPartSuffix, kHaveSuffix, kAtSuffix}) {
+    for (const std::string_view suffix :
+        std::initializer_list<std::string_view>{"", bazarish::i2p::kTorrentPartSuffix, kHaveSuffix, kAtSuffix}) {
         std::error_code ignored;
         any = fs::remove(withSuffix(file, suffix), ignored) || any;
     }
@@ -56,17 +59,17 @@ public:
         }
     }
 
-    void put(std::vector<std::uint8_t>& chunk, const std::size_t size, const bool plain)
+    void put(const ByteBuffer chunk, const bool plain)
     {
         if (plain) {
-            digest_.update(ByteView(chunk.data(), size));
+            digest_.update(chunk);
         }
-        cipher_.apply(written_, chunk.data(), size);
-        out_.write(reinterpret_cast<const char*>(chunk.data()), static_cast<std::streamsize>(size));
+        cipher_.apply(written_, chunk);
+        out_.write(reinterpret_cast<const char*>(chunk.data()), static_cast<std::streamsize>(chunk.size()));
         if (!out_) {
             throw LocalError(LocalFailure::eFileUnwritable, "the media store cannot be written");
         }
-        written_ += size;
+        written_ += chunk.size();
     }
 
     std::uint64_t written() const { return written_; }
@@ -116,7 +119,7 @@ StoredMedia storeMedia(const fs::path& source, const SecretBytes& key, const fs:
     for (Mp4Part& part : *parts) {
         if (!part.bytes.empty()) {
             std::vector<std::uint8_t> own(part.bytes.begin(), part.bytes.end());
-            out.put(own, own.size(), true);
+            out.put(own, true);
             continue;
         }
         in.seekg(static_cast<std::streamoff>(part.offset));
@@ -129,7 +132,7 @@ StoredMedia storeMedia(const fs::path& source, const SecretBytes& key, const fs:
             if (static_cast<std::size_t>(in.gcount()) != size) {
                 throw LocalError(LocalFailure::eFileUnreadable, "the media file changed while it was read");
             }
-            out.put(chunk, size, true);
+            out.put(ByteBuffer(chunk).first(size), true);
             left -= size;
             if (progress) {
                 progress(out.written(), length);
@@ -140,7 +143,7 @@ StoredMedia storeMedia(const fs::path& source, const SecretBytes& key, const fs:
     while (out.written() < padded) {
         const auto size = static_cast<std::size_t>(std::min<std::uint64_t>(padded - out.written(), chunk.size()));
         std::fill(chunk.begin(), chunk.begin() + static_cast<std::ptrdiff_t>(size), std::uint8_t{0});
-        out.put(chunk, size, false);
+        out.put(ByteBuffer(chunk).first(size), false);
     }
     return StoredMedia{length, out.digest()};
 }
@@ -164,15 +167,16 @@ bool storedMediaMatches(const fs::path& file, const SecretBytes& key, const std:
         if (static_cast<std::size_t>(in.gcount()) != take) {
             return false;
         }
-        cipher.apply(at, chunk.data(), take);
-        digest.update(ByteView(chunk.data(), take));
+        const ByteBuffer read = ByteBuffer(chunk).first(take);
+        cipher.apply(at, read);
+        digest.update(read);
         at += take;
     }
     return toHex(digest.digest()) == sha256Hex;
 }
 
 void readStoredMedia(const fs::path& file, const SecretBytes& key, const std::uint64_t size,
-    const std::function<void(const std::uint8_t* data, std::size_t size)>& sink)
+    const std::function<void(ByteView chunk)>& sink)
 {
     std::ifstream in(file, std::ios::binary);
     if (!in) {
@@ -186,23 +190,10 @@ void readStoredMedia(const fs::path& file, const SecretBytes& key, const std::ui
         if (static_cast<std::size_t>(in.gcount()) != take) {
             throw LocalError(LocalFailure::eFileUnreadable, "the media is not whole yet");
         }
-        cipher.apply(at, chunk.data(), take);
-        sink(chunk.data(), take);
+        const ByteBuffer read = ByteBuffer(chunk).first(take);
+        cipher.apply(at, read);
+        sink(read);
         at += take;
-    }
-}
-
-void decryptStoredMedia(const fs::path& file, const SecretBytes& key, const std::uint64_t size, const fs::path& dest)
-{
-    std::ofstream out(dest, std::ios::binary | std::ios::trunc);
-    if (!out) {
-        throw LocalError(LocalFailure::eFileUnwritable, "the media cannot be saved there");
-    }
-    readStoredMedia(file, key, size, [&](const std::uint8_t* data, const std::size_t take) {
-        out.write(reinterpret_cast<const char*>(data), static_cast<std::streamsize>(take));
-    });
-    if (!out) {
-        throw LocalError(LocalFailure::eFileUnwritable, "the media cannot be saved there");
     }
 }
 
@@ -212,7 +203,7 @@ std::optional<fs::path> storedMediaData(const fs::path& file)
     if (fs::is_regular_file(file, ignored)) {
         return file;
     }
-    const fs::path part = withSuffix(file, kPartSuffix);
+    const fs::path part = withSuffix(file, bazarish::i2p::kTorrentPartSuffix);
     if (fs::is_regular_file(part, ignored)) {
         return part;
     }
@@ -232,31 +223,29 @@ std::uint64_t storedMediaHave(const fs::path& file)
 void noteStoredMediaHave(const fs::path& file, const std::uint64_t have)
 {
     const fs::path note = withSuffix(file, kHaveSuffix);
-    const fs::path fresh = withSuffix(note, ".new");
+    const fs::path fresh = withSuffix(note, kFreshSuffix);
     {
         std::ofstream out(fresh, std::ios::trunc);
         out << have;
         if (!out) {
-            return;
+            throw LocalError(LocalFailure::eFileUnwritable, "how much of the media is in cannot be noted");
         }
     }
-    std::error_code failed;
-    fs::rename(fresh, note, failed);
+    fs::rename(fresh, note);
 }
 
 void noteStreamedAt(const fs::path& note, const fs::path& data)
 {
     const fs::path at = withSuffix(note, kAtSuffix);
-    const fs::path fresh = withSuffix(at, ".new");
+    const fs::path fresh = withSuffix(at, kFreshSuffix);
     {
         std::ofstream out(fresh, std::ios::binary | std::ios::trunc);
         out << utf8OfPath(data);
         if (!out) {
-            return;
+            throw LocalError(LocalFailure::eFileUnwritable, "where the media is saved cannot be noted");
         }
     }
-    std::error_code failed;
-    fs::rename(fresh, at, failed);
+    fs::rename(fresh, at);
 }
 
 std::optional<fs::path> streamedAt(const fs::path& note)
