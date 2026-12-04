@@ -381,7 +381,7 @@ public:
     PairingOffer startPairing(PairingEventFn onEvent, DeviceRole role = DeviceRole::ePrimary);
     void stopPairing();
     // What a pairing hands the device that gave the right code: its certificate as `role`.
-    PairBundleFn pairingBundle(DeviceRole role, const Bytes& linkKey);
+    PairBundleFn pairingBundle(DeviceRole role, const SecretBytes& linkKey);
 
     // A primary bundle carries the root; a secondary one, a device made for it, good for one import.
     Bytes exportAccountBytes(const std::string& password, DeviceRole role = DeviceRole::ePrimary);
@@ -799,7 +799,6 @@ public:
         const SecretBytes& key, const std::string& e2eId, const DeliveryWatch& watch, const std::string& replyTo = {},
         bool forwarded = false, const std::string& after = {});
     void requestMedia(const std::string& peerFingerprint, const std::string& e2eId);
-    std::filesystem::path mediaDir() const;
 
     // Fetches a file or folder announced as a torrent into dest, a path on this device.
     void requestFile(const std::string& peerFingerprint, const std::string& e2eId,
@@ -931,7 +930,7 @@ public:
     void onDeviceRevoked(std::function<void()> tell);
     void requireSwitchedOn() const;
     void flushPendingEchoes();
-    // How long until flushPendingEchoes or expireFileRequests has work; none while nothing waits.
+    // How long until flushPendingEchoes has work; none while nothing waits.
     std::optional<std::chrono::milliseconds> untilNextDue() const;
     // Runs on a courier or transfer thread each time one leaves something for flushPendingEchoes.
     void onCourierNews(std::function<void()> tell);
@@ -1284,7 +1283,7 @@ private:
     ActiveCall call_;
     std::vector<CompletedCall> pendingCallLog_;
     std::shared_ptr<const FileSource> files_ = localFiles();
-    // A file announced to this account as a torrent, kept until it can be fetched no more.
+    // A file announced to this account as a torrent, kept until its sender takes it back or the contact goes.
     struct OfferedFile {
         std::string peer;
         TorrentTicket ticket;
@@ -1298,9 +1297,11 @@ private:
     std::map<std::string, OfferedFile> offeredFiles_;
     // A file offered here and never fetched passes on as the ticket it came with.
     std::optional<SharedFile> offeredShare(const std::string& e2eId) const;
+    void forgetOffered(const std::string& e2eId, const std::string& peerFingerprint);
+    std::filesystem::path mediaDir() const;
     std::map<std::string, SeederState> seeders_;
     std::function<void(const IncomingMessage&)> localEcho_;
-    // Shared with the torrents' thread, which touches nothing of the Session but this.
+    // Shared with the torrents' thread, which besides this only saves the torrents row and wakes the courier.
     struct TransferRegistry {
         std::mutex mutex;
         // Held while the handler runs, so replacing it waits out a call already under way.

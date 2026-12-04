@@ -3946,7 +3946,7 @@ try {
 
             CHECK(refusedForRole([&]() { (void)tab->exportAccountBytes("pw", DeviceRole::eSecondary); }));
             CHECK(refusedForRole([&]() { (void)tab->exportAccountBytes("pw", DeviceRole::ePrimary); }));
-            CHECK(refusedForRole([&]() { (void)tab->pairingBundle(DeviceRole::eSecondary, newLinkKey()); }));
+            CHECK(refusedForRole([&]() { (void)tab->pairingBundle(DeviceRole::eSecondary, SecretBytes(newLinkKey())); }));
             CHECK(refusedForRole([&]() { (void)tab->startPairing({}, DeviceRole::eSecondary); }));
             CHECK(refusedForRole([&]() { tab->revokeDevice(ann->deviceId()); }));
             CHECK(refusedForRole([&]() { tab->closeAccountOnServer(); }));
@@ -3959,7 +3959,7 @@ try {
             for (const DeviceRole role : {DeviceRole::ePrimary, DeviceRole::eSecondary}) {
                 const Bytes key = newLinkKey();
                 const DeviceKeys made = DeviceKeys::generate();
-                const Bytes sealed = ann->pairingBundle(role, key)(DevicePublic::of(made));
+                const Bytes sealed = ann->pairingBundle(role, SecretBytes(key))(DevicePublic::of(made));
                 const std::string name
                     = role == DeviceRole::ePrimary ? "bz-devices-paired-1" : "bz-devices-paired-2";
                 fs::remove(scratch / name);
@@ -4120,7 +4120,7 @@ try {
                     "bz-pair-desk", "vlkbeyqjykssca6o7qlbwgq4fr2hry7kw2ursn2sh3lt3acox6gqaaaa.b32.i2p");
                 const Bytes key = newLinkKey();
                 const DeviceKeys made = DeviceKeys::generate();
-                const Bytes sealed = desk->pairingBundle(DeviceRole::ePrimary, key)(DevicePublic::of(made));
+                const Bytes sealed = desk->pairingBundle(DeviceRole::ePrimary, SecretBytes(key))(DevicePublic::of(made));
                 fs::remove(scratch / "bz-pair-phone");
                 Session::importAccountBundle(
                     openPairBundle(key, completePairBundle(key, sealed, made)).bytes(),
@@ -4174,7 +4174,7 @@ try {
 
                 const Bytes key = newLinkKey();
                 const DeviceKeys made = DeviceKeys::generate();
-                const Bytes sealed = kim->pairingBundle(DeviceRole::ePrimary, key)(DevicePublic::of(made));
+                const Bytes sealed = kim->pairingBundle(DeviceRole::ePrimary, SecretBytes(key))(DevicePublic::of(made));
                 fs::remove(scratch / "bz-left-phone");
                 Session::importAccountBundle(
                     openPairBundle(key, completePairBundle(key, sealed, made)).bytes(),

@@ -36,13 +36,20 @@ bool EpochRing::addAll(const SecretBytes& text)
     return addAll(list.value);
 }
 
+nlohmann::json EpochRing::entryOf(const Held& held)
+{
+    nlohmann::json entry = {{kNumberField, held.n}, {kGenerationField, held.g}, {kByField, held.by}};
+    const SecretBytes pem = held.key.privatePemSecret();
+    entry[kPemField] = std::string(pem.bytes().begin(), pem.bytes().end());
+    return entry;
+}
+
 nlohmann::json EpochRing::toJson() const
 {
     const std::lock_guard<std::mutex> lock(mutex_);
     nlohmann::json list = nlohmann::json::array();
     for (const auto& [kid, held] : byKid_) {
-        list.push_back({{kNumberField, held.n}, {kGenerationField, held.g}, {kByField, held.by},
-                    {kPemField, held.key.privatePem()}});
+        list.push_back(entryOf(held));
     }
     return list;
 }
@@ -53,9 +60,7 @@ nlohmann::json EpochRing::toJson(const std::set<EpochNumber>& numbers) const
     nlohmann::json list = nlohmann::json::array();
     for (const auto& [kid, held] : byKid_) {
         if (numbers.contains(held.n)) {
-            list.push_back(
-                {{kNumberField, held.n}, {kGenerationField, held.g}, {kByField, held.by},
-                    {kPemField, held.key.privatePem()}});
+            list.push_back(entryOf(held));
         }
     }
     return list;
@@ -92,7 +97,7 @@ bool EpochRing::addAll(const nlohmann::json& list)
         }
         const bool fresh = add(entry.at(kNumberField).get<EpochNumber>(),
             entry.at(kGenerationField).get<EpochGeneration>(), entry.at(kByField).get<std::string>(),
-            Key::fromPrivatePem(entry.at(kPemField).get<std::string>()));
+            Key::fromPrivatePem(entry.at(kPemField).get_ref<const std::string&>()));
         added = added || fresh;
     }
     return added;

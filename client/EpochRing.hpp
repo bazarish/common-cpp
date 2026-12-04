@@ -58,6 +58,8 @@ private:
         Bytes publicDer;
     };
 
+    static nlohmann::json entryOf(const Held& held);
+
     // Keyed by the key id in hex.
     std::map<EpochNumber, std::string> chosenKidsLocked() const;
 

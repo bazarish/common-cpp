@@ -2805,11 +2805,11 @@ void Session::submitSignedToDevices(const std::vector<std::string>& devices, nlo
     const std::string& kind, std::vector<std::string> ids, const DeliveryWatch& watch,
     const std::int64_t notAfterMs, const bool withCert)
 {
+    SecretJson wiped(std::move(inner));
     if (!deviceSync_) {
         return;
     }
-    signAuthorship(inner, client_->credential(), withCert);
-    const SecretJson wiped(std::move(inner));
+    signAuthorship(wiped.value, client_->credential(), withCert);
     const SecretBytes plain(encodedBody(wiped.value));
     const std::vector<DeliveryWatch> watches = splitWatch(watch, devices.size());
     for (std::size_t i = 0; i < devices.size(); ++i) {
@@ -4129,10 +4129,11 @@ void Session::announceTransfer(const std::string& type, const std::string& peerF
     const std::string id = e2eId.empty() ? newMessageId() : e2eId;
     const std::string name = files_->name(location);
     TorrentShelf& shelf = torrentShelf();
-    pendingShares_[id] = PendingShare{peerFingerprint, type, name,
+    PendingShare pending{peerFingerprint, type, name,
         fs::is_directory(file) ? std::string(kFolderMime) : guessMime(file), watch, replyTo, forwarded, after,
         extras};
     shelf.share(id, peerFingerprint, file, name, key);
+    pendingShares_[id] = std::move(pending);
 }
 
 void Session::sendSharedFiles()
@@ -4379,7 +4380,7 @@ TorrentShelf& Session::torrentShelf()
                     emitTransferTo(*held, event);
                 }
             },
-            [db = db_.get()](const std::string& text) { db->putText(kTorrentsRow, text); },
+            [&db = *db_](const std::string& text) { db.putText(kTorrentsRow, text); },
             [registry = std::weak_ptr<TransferRegistry>(transfers_), news = courierNews_](
                 const std::string& fileId, const std::optional<SharedFile>& shared) {
                 if (const std::shared_ptr<TransferRegistry> held = registry.lock()) {
@@ -4787,8 +4788,8 @@ void Session::sendMedia(const std::string& peerFingerprint, const std::string& l
         sendContent(peerFingerprint, std::move(inner), watch, /*establishOnFirstReply=*/true, userAct());
         return;
     }
-    pendingShares_[id] = PendingShare{peerFingerprint, type, name, mime, watch, replyTo, forwarded, after, {}};
     torrentShelf().shareMedia(id, peerFingerprint, file, name, key, mediaPathOf(mediaDir(), id));
+    pendingShares_[id] = PendingShare{peerFingerprint, type, name, mime, watch, replyTo, forwarded, after, {}};
 }
 
 void Session::requestMedia(const std::string& peerFingerprint, const std::string& e2eId)
@@ -4995,6 +4996,15 @@ void Session::forgetSentFilesFor(const std::string& peerFingerprint)
     }
     if (std::erase_if(offeredFiles_, [&](const auto& entry) { return entry.second.peer == peerFingerprint; })
         > 0) {
+        persistOfferedFiles();
+    }
+}
+
+void Session::forgetOffered(const std::string& e2eId, const std::string& peerFingerprint)
+{
+    const auto found = offeredFiles_.find(e2eId);
+    if (found != offeredFiles_.end() && found->second.peer == peerFingerprint) {
+        offeredFiles_.erase(found);
         persistOfferedFiles();
     }
 }
@@ -5269,6 +5279,7 @@ std::vector<IncomingMessage> Session::takeIn(
             for (nlohmann::json& body : bodies) {
                 std::string verifiedFrom;
                 try {
+                    std::optional<OfferedFile> offered;
 
                     std::string authorDevice;
                     bool byPrimary = false;
@@ -5483,10 +5494,9 @@ std::vector<IncomingMessage> Session::takeIn(
                                 message.attachmentMime = files.empty() ? std::string() : std::string(kFolderMime);
                             }
                             message.fileOfferJson = file.dump();
-                            offeredFiles_[message.e2eId] = OfferedFile{message.fromFingerprint,
-                                torrentTicketFromJson(file.at("torrent")), message.attachmentName,
-                                message.attachmentRef, message.attachmentSize, std::move(files), message.sentByUs};
-                            persistOfferedFiles();
+                            offered = OfferedFile{message.fromFingerprint, torrentTicketFromJson(file.at("torrent")),
+                                message.attachmentName, message.attachmentRef, message.attachmentSize,
+                                std::move(files), message.sentByUs};
                         }
                     } else if (type == "bot.command") {
                         message.contentType = type;
@@ -5865,6 +5875,13 @@ std::vector<IncomingMessage> Session::takeIn(
                             + " from " + wireName(message.fromFingerprint),
                         {},
                         "id " + entry.id.substr(0, std::min(entry.id.size(), kShortFingerprintChars)));
+                    if (offered.has_value()) {
+                        offeredFiles_[message.e2eId] = std::move(*offered);
+                        persistOfferedFiles();
+                    }
+                    if (message.contentType == "delete" && !message.refIncoming) {
+                        forgetOffered(message.refId, message.fromFingerprint);
+                    }
                     surfaced.push_back(std::move(message));
                 } catch (const StorageError&) {
                     throw;
@@ -7085,11 +7102,10 @@ void Session::sendRingToDevices(
     const std::set<EpochNumber>& numbers, std::vector<std::string> devices)
 {
     std::erase_if(devices, [this](const std::string& device) { return !ownSealing_.contains(device); });
-    nlohmann::json keys = numbers.empty() ? ring_->toJson() : ring_->toJson(numbers);
-    submitSignedToDevices(devices,
-        envelope(kTypeDeviceEpochs, toHex(randomBytes(kDeliveryIdBytes)), {{"epochs", keys}}),
-        kTypeDeviceEpochs);
-    wipeJson(keys);
+    SecretJson keys(numbers.empty() ? ring_->toJson() : ring_->toJson(numbers));
+    nlohmann::json inner = envelope(kTypeDeviceEpochs, toHex(randomBytes(kDeliveryIdBytes)), nlohmann::json::object());
+    inner["epochs"] = std::move(keys.value);
+    submitSignedToDevices(devices, std::move(inner), kTypeDeviceEpochs);
 }
 
 void Session::dropUnmadeEpochs(Contact& contact) const
@@ -8181,7 +8197,7 @@ void Session::changePassphrase(const fs::path& accountFile, const std::string& o
 Session::PairingOffer Session::startPairing(PairingEventFn onEvent, const DeviceRole role)
 {
     const std::string code = newPairCode();
-    const Bytes key = newLinkKey();
+    const SecretBytes key(newLinkKey());
     PairBundleFn makeBundle = pairingBundle(role, key);
     const std::size_t size = makeBundle(DevicePublic::of(DeviceKeys::generate())).size();
     if (size > kMaxPairBundleBytes) {
@@ -8212,7 +8228,7 @@ Session::PairingOffer Session::startPairing(PairingEventFn onEvent, const Device
     offer.code = code;
     offer.uri
         = encodePairLink(
-            PairLink{endpoint->routingHost(), client_->endpoint().reseeds, SecretBytes(key)});
+            PairLink{endpoint->routingHost(), client_->endpoint().reseeds, key});
     {
         const std::lock_guard<std::mutex> lock(registry->mutex);
         registry->cancel = cancel;
@@ -8268,7 +8284,7 @@ Session::PairingOffer Session::startPairing(PairingEventFn onEvent, const Device
                     say(refused);
                 };
                 const PairServeResult result = servePairBundle(
-                    *endpoint, makeBundle, code, key, onProgress, onWrongCode, *cancel);
+                    *endpoint, makeBundle, code, key.bytes(), onProgress, onWrongCode, *cancel);
                 PairingEvent settled;
                 settled.wrongCodes = result.wrongCodes;
                 if (result.delivered) {
@@ -8320,7 +8336,7 @@ void Session::stopPairing()
     }
 }
 
-PairBundleFn Session::pairingBundle(const DeviceRole role, const Bytes& linkKey)
+PairBundleFn Session::pairingBundle(const DeviceRole role, const SecretBytes& linkKey)
 {
     requirePrimary("add a device");
     nlohmann::json base = bundleBase();
@@ -8335,7 +8351,7 @@ PairBundleFn Session::pairingBundle(const DeviceRole role, const Bytes& linkKey)
                 Identity::fromPrivatePem(rootPem), device, role, systemUtcSeconds()))}};
         const SecretBytes text = wipedText(bundle);
         wipeJson(bundle);
-        return sealPairBundle(linkKey, text.bytes());
+        return sealPairBundle(linkKey.bytes(), text.bytes());
     };
 }
 

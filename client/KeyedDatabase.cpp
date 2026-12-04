@@ -10,6 +10,7 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <system_error>
 #include <utility>
 
@@ -68,9 +69,11 @@ SqliteHandle openKeyed(const std::filesystem::path& file, const SecretBytes& key
     }
     static_cast<void>(
         sqlite3_exec(db.get(), "PRAGMA cipher_log_level = NONE", nullptr, nullptr, nullptr));
-    std::string pragma = "PRAGMA key = \"x'" + toHex(key.bytes()) + "'\"";
-    const int keyed = sqlite3_exec(db.get(), pragma.c_str(), nullptr, nullptr, nullptr);
-    OPENSSL_cleanse(pragma.data(), pragma.size());
+    const std::string_view head = "PRAGMA key = \"x'";
+    SecretBytes pragma(Bytes(head.begin(), head.end()));
+    pragma.append(secretHexLine(key, std::string("'\"") + '\0').bytes());
+    const int keyed
+        = sqlite3_exec(db.get(), reinterpret_cast<const char*>(pragma.bytes().data()), nullptr, nullptr, nullptr);
     if (keyed != SQLITE_OK) {
         return nullptr;
     }
