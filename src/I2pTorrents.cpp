@@ -151,8 +151,9 @@ Result onService(i2pd::torrents::TorrentsTunnel& tunnel, Work work)
 class EmbeddedTorrentHost final : public TorrentHost {
 public:
     EmbeddedTorrentHost(std::shared_ptr<i2pd::client::ClientDestination> dest,
-        const TorrentHostConfig& config)
-        : dest_(std::move(dest))
+        const TorrentHostConfig& config, std::shared_ptr<const void> lanes)
+        : lanes_(std::move(lanes))
+        , dest_(std::move(dest))
         , host_(dest_->GetIdentHash().ToBase32() + std::string(kB32Suffix))
     {
         clearSavedTorrents(config.stateDir);
@@ -416,6 +417,7 @@ private:
         }
     }
 
+    const std::shared_ptr<const void> lanes_;
     std::shared_ptr<i2pd::client::ClientDestination> dest_;
     std::string host_;
     std::shared_ptr<i2pd::torrents::TorrentsTunnel> tunnel_;
@@ -423,10 +425,10 @@ private:
 
 }  // namespace
 
-std::shared_ptr<TorrentHost> makeEmbeddedTorrentHost(
-    std::shared_ptr<i2pd::client::ClientDestination> dest, const TorrentHostConfig& config)
+std::shared_ptr<TorrentHost> makeEmbeddedTorrentHost(std::shared_ptr<i2pd::client::ClientDestination> dest,
+    const TorrentHostConfig& config, std::shared_ptr<const void> lanes)
 {
-    return std::make_shared<EmbeddedTorrentHost>(std::move(dest), config);
+    return std::make_shared<EmbeddedTorrentHost>(std::move(dest), config, std::move(lanes));
 }
 
 std::string torrentHashText(const TorrentHash& infoHash)

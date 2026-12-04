@@ -1775,7 +1775,7 @@ std::shared_ptr<TorrentHost> EmbeddedRouter::openTorrents(const TorrentHostConfi
         dests.push_back(DestEntry{dest, std::make_shared<DestTag>(config.label, config.accountLabel),
             bazarish::i2p::routingHost(keys.publicBase64(), false), true});
     }
-    return makeEmbeddedTorrentHost(std::move(dest), config);
+    return makeEmbeddedTorrentHost(std::move(dest), config, std::move(lane));
 }
 
 std::shared_ptr<backend::EndpointBackend> EmbeddedRouter::createEndpoint(

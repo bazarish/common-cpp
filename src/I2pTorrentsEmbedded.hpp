@@ -11,7 +11,8 @@ class ClientDestination;
 
 namespace bazarish::i2p {
 
-std::shared_ptr<TorrentHost> makeEmbeddedTorrentHost(
-    std::shared_ptr<::i2p::client::ClientDestination> dest, const TorrentHostConfig& config);
+// lanes runs dest; the host keeps it alive past the router's stop.
+std::shared_ptr<TorrentHost> makeEmbeddedTorrentHost(std::shared_ptr<::i2p::client::ClientDestination> dest,
+    const TorrentHostConfig& config, std::shared_ptr<const void> lanes);
 
 }  // namespace bazarish::i2p

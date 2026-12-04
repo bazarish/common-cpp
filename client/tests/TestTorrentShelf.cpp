@@ -783,7 +783,13 @@ try {
         CHECK_THROWS(folderFilesFromJson(listed({{"a/b.bin", 1}, {"a", 1}})));
     }
 
+    i2p::TorrentHostConfig outlivingConfig;
+    outlivingConfig.stateDir = dir.path() / "outliving";
+    const std::shared_ptr<i2p::TorrentHost> outliving = router.openTorrents(outlivingConfig, i2p::Keys::generate());
     router.stop();
+    CHECK(outliving->states().empty());
+    outliving->stop();
+    std::printf("TestTorrentShelf: a torrent host is asked after its router stopped\n");
     std::fprintf(stderr, "TestTorrentShelf passed\n");
     return 0;
 } catch (...) {
