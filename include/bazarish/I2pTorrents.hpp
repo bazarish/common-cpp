@@ -97,6 +97,9 @@ struct TorrentState {
     std::uint64_t uploadRate = 0;
     int connections = 0;
     std::vector<TorrentPeer> peers;
+    // The most any tracker counted, this host among them once it announced.
+    int swarmSeeders = 0;
+    int swarmLeechers = 0;
     // The data's own file, or the folder its files are in.
     std::filesystem::path root;
     bool folder = false;

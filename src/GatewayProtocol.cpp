@@ -392,6 +392,8 @@ nlohmann::json torrentStateJson(const i2p::TorrentState& state)
         {"uploadRate", state.uploadRate},
         {"connections", state.connections},
         {"peers", peersJson(state.peers)},
+        {"swarmSeeders", state.swarmSeeders},
+        {"swarmLeechers", state.swarmLeechers},
         {"phase", std::string(phase->second)},
         {"error", state.error},
     };
@@ -414,6 +416,8 @@ i2p::TorrentState torrentStateFromJson(const nlohmann::json& json)
         state.peers.push_back(i2p::TorrentPeer{peer.at("host").get<std::string>(),
             peer.at("pieces").get<std::uint32_t>(), peer.at("of").get<std::uint32_t>()});
     }
+    state.swarmSeeders = json.at("swarmSeeders").get<int>();
+    state.swarmLeechers = json.at("swarmLeechers").get<int>();
     state.error = json.at("error").get<std::string>();
     const std::string phase = json.at("phase").get<std::string>();
     const auto named = std::find_if(kPhaseNames.begin(), kPhaseNames.end(),

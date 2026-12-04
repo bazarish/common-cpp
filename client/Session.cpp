@@ -4789,7 +4789,12 @@ std::vector<TorrentItem> Session::downloads()
                 seeds.insert(seeder.host);
             }
         }
-        item.seeders = static_cast<int>(seeds.size());
+        // A tracker counts this host too, once it announced itself.
+        const bool whole = item.state.length > 0 && item.state.left == 0;
+        const int othersSeeding = std::max(0, item.state.swarmSeeders - (whole ? 1 : 0));
+        const int othersFetching = std::max(0, item.state.swarmLeechers - (whole ? 0 : 1));
+        item.seeders = std::max(static_cast<int>(seeds.size()), othersSeeding);
+        item.leecherCount = std::max(static_cast<int>(item.leechers.size()), othersFetching);
     }
     return items;
 }

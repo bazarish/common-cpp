@@ -316,6 +316,10 @@ public:
                 state.prefix = torrent->GetCompletePrefix();
                 state.downloadRate = torrent->GetDownloadRate();
                 state.uploadRate = torrent->GetUploadRate();
+                for (std::size_t tracker = 0; tracker < tunnel->GetNumTrackers(); ++tracker) {
+                    state.swarmSeeders = std::max(state.swarmSeeders, torrent->GetNumSeeders(tracker));
+                    state.swarmLeechers = std::max(state.swarmLeechers, torrent->GetNumLeechers(tracker));
+                }
                 for (const std::shared_ptr<i2pd::torrents::PeerConnection>& peer : torrent->GetConnections()) {
                     ++state.connections;
                     const boost::dynamic_bitset<>& pieces = peer->GetRemoteBitfield();

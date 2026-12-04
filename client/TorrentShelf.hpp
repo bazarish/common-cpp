@@ -86,10 +86,12 @@ struct TorrentItem {
     bool verifiable = false;
     // When its bytes last matched on this run; 0 if they were not checked.
     std::int64_t matchedAtMs = 0;
-    // Peers holding every piece, connected now or seeding it for this account.
+    // Peers holding every piece: connected, seeding it for this account, or counted by a tracker.
     int seeders = 0;
     // The connected peers still fetching it.
     std::vector<bazarish::i2p::TorrentPeer> leechers;
+    // Connected or counted by a tracker, whichever is more.
+    int leecherCount = 0;
     // Names this device as a peer while it is open.
     std::string magnet;
 };
