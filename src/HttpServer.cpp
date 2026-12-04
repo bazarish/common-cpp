@@ -50,9 +50,15 @@ namespace http = boost::beast::http;
 using asio::ip::tcp;
 
 constexpr int kForbidden = 403;
+constexpr int kNotFound = 404;
 constexpr int kMisdirected = 421;
 // RFC 9110, 15.5.15.
 constexpr int kUriTooLong = 414;
+
+Response noSuchRoute()
+{
+    return errorResponse(kNotFound, ErrorCode::eRequestFailed, "no such route");
+}
 
 void denyFraming(const bool deny, Response& response)
 {
@@ -795,9 +801,10 @@ asio::awaitable<void> Server::Impl::serveOn(Stream stream)
                     continue;
                 }
             }
-            http::response<http::string_body> out{http::status::not_found, parsed.version()};
-            out.set(http::field::content_type, "application/json");
-            out.body() = R"({"error":{"code":"DELIVERY_REJECTED","message":"unknown route"}})";
+            const Response unrouted = noSuchRoute();
+            http::response<http::string_body> out{static_cast<http::status>(unrouted.status), parsed.version()};
+            out.set(http::field::content_type, unrouted.contentType);
+            out.body() = unrouted.body;
             out.keep_alive(parsed.keep_alive());
             out.prepare_payload();
             boost::system::error_code writeError;
@@ -939,7 +946,7 @@ void Server::dispatch(const Request& request, Responder respond)
 {
     std::optional<Resolved> resolved = impl_->resolve(request);
     if (!resolved) {
-        respond(errorResponse(404, ErrorCode::eRequestFailed, "no such route"));
+        respond(noSuchRoute());
         return;
     }
     Request routed = request;

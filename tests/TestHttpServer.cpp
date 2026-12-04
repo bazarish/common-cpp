@@ -1,7 +1,10 @@
 // Bazarish project (c) 2026
 #include "bazarish/HttpServer.hpp"
 
+#include "HttpTestUtil.hpp"
 #include "TestUtil.hpp"
+
+#include <nlohmann/json.hpp>
 
 #include <boost/asio/connect.hpp>
 #include <boost/asio/ip/tcp.hpp>
@@ -163,6 +166,17 @@ try {
     tossed.headers["cookie"] = "session=theirs; lang=en; session=mine";
     CHECK(tossed.cookie("session").empty());
     CHECK(tossed.cookie("lang") == "en");
+
+    {
+        http::Server served(http::Server::Options{});
+        served.get("/healthz", echo(captured));
+        const int port = served.start();
+        CHECK(port > 0);
+        const http::ClientResponse unrouted = testutil::call(port, "GET", "/nowhere");
+        CHECK(unrouted.status == kMissing);
+        CHECK(nlohmann::json::parse(unrouted.body).at("error").at("code") == "REQUEST_FAILED");
+        served.stop();
+    }
 
     for (int round = 0; round < kStopRounds; ++round) {
         http::Server served(http::Server::Options{});
