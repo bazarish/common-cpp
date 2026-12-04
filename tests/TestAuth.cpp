@@ -3,6 +3,7 @@
 
 #include "TestUtil.hpp"
 
+#include <limits>
 #include <stdexcept>
 #include <string>
 
@@ -179,6 +180,17 @@ try {
             broken.erase(name);
             CHECK_THROWS(
                 auth::verifyMac(broken, key, kNow, "POST", "/v1/messaging/ack", body));
+        }
+        {
+            auth::Headers trailing = maced;
+            trailing[auth::kHeaderTimestamp] += "x";
+            CHECK_THROWS(auth::verifyMac(trailing, key, kNow, "POST", "/v1/messaging/ack", body));
+            auth::Headers lowest = maced;
+            lowest[auth::kHeaderTimestamp] = std::to_string(std::numeric_limits<std::int64_t>::min());
+            CHECK_THROWS(auth::verifyMac(lowest, key, kNow, "POST", "/v1/messaging/ack", body));
+            auth::Headers seqTail = maced;
+            seqTail[auth::kHeaderSeq] += " ";
+            CHECK_THROWS(auth::verifyMac(seqTail, key, kNow, "POST", "/v1/messaging/ack", body));
         }
         {
             auth::Headers broken = maced;

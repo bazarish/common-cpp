@@ -8,8 +8,9 @@
 
 #include <nlohmann/json.hpp>
 
-#include <cstdlib>
+#include <charconv>
 #include <stdexcept>
+#include <system_error>
 
 namespace {
 
@@ -20,6 +21,18 @@ const std::string& requireHeader(const bazarish::auth::Headers& headers, const c
         throw std::runtime_error(std::string("missing auth header: ") + name);
     }
     return found->second;
+}
+
+template <typename Number>
+Number decimalHeader(const bazarish::auth::Headers& headers, const char* const name)
+{
+    const std::string& text = requireHeader(headers, name);
+    Number value{};
+    const auto [end, failed] = std::from_chars(text.data(), text.data() + text.size(), value);
+    if (failed != std::errc() || end != text.data() + text.size()) {
+        throw std::runtime_error(std::string("auth header is not a decimal number: ") + name);
+    }
+    return value;
 }
 
 }  // namespace
@@ -44,6 +57,16 @@ std::string canonicalFromDigest(const std::int64_t timestamp, const std::string&
 {
     return "v1\n" + std::to_string(timestamp) + "\n" + method + "\n" + target + "\n"
         + bodySha256Hex + "\n";
+}
+
+std::int64_t freshTimestamp(const Headers& headers, const std::int64_t now)
+{
+    const auto timestamp = decimalHeader<std::int64_t>(headers, kHeaderTimestamp);
+    if (timestamp < now - kAuthFreshnessWindowSeconds
+        || timestamp > now + kAuthFreshnessWindowSeconds) {
+        throw std::runtime_error("auth timestamp outside the freshness window");
+    }
+    return timestamp;
 }
 
 }  // namespace
@@ -102,13 +125,8 @@ bool hasSessionHeaders(const Headers& headers)
 std::uint64_t verifyMac(const Headers& headers, const SecretBytes& sessionKey, const std::int64_t now,
     const std::string& method, const std::string& target, const Bytes& body)
 {
-    const std::int64_t timestamp = std::strtoll(
-        requireHeader(headers, kHeaderTimestamp).c_str(), nullptr, 10);
-    if (std::llabs(now - timestamp) > kAuthFreshnessWindowSeconds) {
-        throw std::runtime_error("auth timestamp outside the freshness window");
-    }
-    const std::uint64_t seq
-        = std::strtoull(requireHeader(headers, kHeaderSeq).c_str(), nullptr, 10);
+    const std::int64_t timestamp = freshTimestamp(headers, now);
+    const auto seq = decimalHeader<std::uint64_t>(headers, kHeaderSeq);
     const std::string expected
         = bazarish::service::hmacSha256Hex(sessionKey, macCanonical(timestamp, method, target, body, seq));
     const std::string presented = requireHeader(headers, kHeaderMac);
@@ -161,17 +179,6 @@ Headers signDeviceRequest(const DeviceCredential& credential, const std::int64_t
 
 namespace {
 
-std::int64_t freshTimestamp(const Headers& headers, const std::int64_t now)
-{
-    const std::int64_t timestamp = std::strtoll(
-        requireHeader(headers, kHeaderTimestamp).c_str(), nullptr, 10);
-    if (timestamp < now - kAuthFreshnessWindowSeconds
-        || timestamp > now + kAuthFreshnessWindowSeconds) {
-        throw std::runtime_error("auth timestamp outside the freshness window");
-    }
-    return timestamp;
-}
-
 Bytes signedCanonical(const Headers& headers, const std::int64_t now, const std::string& method,
     const std::string& target, const Bytes& body)
 {
@@ -219,8 +226,7 @@ namespace {
 
 void requireFirstUse(const Headers& headers, const std::int64_t now, ReplayCache& replayCache)
 {
-    const std::int64_t timestamp
-        = std::strtoll(requireHeader(headers, kHeaderTimestamp).c_str(), nullptr, 10);
+    const auto timestamp = decimalHeader<std::int64_t>(headers, kHeaderTimestamp);
     if (!replayCache.checkAndRecord(requireHeader(headers, kHeaderNonce), timestamp, now)) {
         throw std::runtime_error("auth request replay detected");
     }
