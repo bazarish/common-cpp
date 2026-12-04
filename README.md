@@ -13,9 +13,7 @@ component, so there is no duplicated crypto code.
   (with a sealing **prekey** a first-contact sender encrypts to), the alias
   certificate and its delegation chain, and the server card.
 - **Composite sealing** (`Hybrid`) - X25519 **+** ML-KEM-768 into one
-  AES-256-GCM layer, for delivery metadata and E2E payloads. `Cms` keeps the
-  password envelope (RFC 3211 PWRI) that the account backup and file transfer
-  use.
+  AES-256-GCM layer, for delivery metadata and E2E payloads.
 - **I2P transport** - one facade (`bazarish::i2p`) over three engines: libi2pd
   inside the process; a router outside it over **SAM v3** (`bazarish::sam`,
   loopback only), which lets one router serve many processes; and a **private

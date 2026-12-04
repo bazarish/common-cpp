@@ -39,7 +39,6 @@ add_library(bazarish_common STATIC
     src/SecretBytes.cpp
     src/AccountKind.cpp
     src/Crypto.cpp
-    src/Cms.cpp
     src/Hybrid.cpp
     src/Epochs.cpp
     src/Tunnel.cpp
@@ -151,7 +150,6 @@ bazarish_add_test(TestPrivateFile)
 bazarish_add_test(TestCarryReturn)
 bazarish_add_test(TestCrypto)
 bazarish_add_test(TestTls)
-bazarish_add_test(TestCms)
 bazarish_add_test(TestHybrid)
 bazarish_add_test(TestTunnel)
 bazarish_add_test(TestReseedSu3)
