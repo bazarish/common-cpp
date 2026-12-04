@@ -93,7 +93,8 @@ file here.
   padded stream; `Torrent::SetDataDir`, where a magnet's data goes under the torrent's
   name; `TorrentsTunnel::AddTorrent(std::shared_ptr<Torrent>)`, so all of them are set
   before the files open; `Torrent::SetSequential` and `Torrent::GetCompletePrefix`, so
-  a media file is read while it arrives; `TorrentsDHT::AddPeer`, a peer known without
+  a media file is read while it arrives, its pieces asked for only a few past the first one
+  missing; `TorrentsDHT::AddPeer`, a peer known without
   its announce; `TorrentsDHT::Persist`, the port and nodes saved before `Stop`;
   `TorrentStorage`, a torrent's bytes read and written at the torrent offset somewhere
   other than files here, so a gateway runs a torrent whose files stay with its client.

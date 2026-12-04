@@ -1,5 +1,5 @@
 diff --git a/libi2pd_client/Torrents.cpp b/libi2pd_client/Torrents.cpp
-index 582cfe40..ab500332 100644
+index 582cfe40..9903251a 100644
 --- a/libi2pd_client/Torrents.cpp
 +++ b/libi2pd_client/Torrents.cpp
 @@ -219,6 +219,7 @@ namespace torrents
@@ -90,17 +90,24 @@ index 582cfe40..ab500332 100644
  			{
  				Piece& piece = m_Pieces[suggestedIndex];
  				if (!piece.IsComplete () && !piece.IsRequested ())
-@@ -1112,6 +1133,23 @@ namespace torrents
+@@ -1112,6 +1133,30 @@ namespace torrents
  						return { (uint32_t)suggestedIndex, offset, len };
  				}
  			}
 +			if (m_IsSequential)
 +			{
 +				size_t numIncompletedPieces = 0;
-+				for (const auto& it: m_Pieces)
-+					if (!it.IsComplete ()) numIncompletedPieces++;
++				size_t firstIncomplete = m_Pieces.size ();
++				for (size_t i = 0; i < m_Pieces.size (); i++)
++					if (!m_Pieces[i].IsComplete ())
++					{
++						if (!numIncompletedPieces) firstIncomplete = i;
++						numIncompletedPieces++;
++					}
 +				bool isEndOfGame = !skipRequested && numIncompletedPieces == 1;
-+				for (uint32_t ind = 0; ind < m_Pieces.size (); ind++)
++				// in order: nothing past a short window while a gap stays open before it
++				size_t windowEnd = std::min (m_Pieces.size (), firstIncomplete + SEQUENTIAL_WINDOW_PIECES);
++				for (uint32_t ind = (uint32_t)firstIncomplete; ind < windowEnd; ind++)
 +				{
 +					Piece& piece = m_Pieces[ind];
 +					if (piece.IsComplete () || !conn->IsPieceAvailable (ind) || (skipRequested && piece.IsRequested ()))
@@ -114,7 +121,7 @@ index 582cfe40..ab500332 100644
  			// try another piece if not current piece or no more blocks in current piece
  			using PieceNumPeers = std::tuple<uint32_t, size_t, uint_fast32_t>; // (index, num peers, random value)
  			std::set<PieceNumPeers, std::function<bool(const PieceNumPeers&, const PieceNumPeers&)> >
-@@ -1147,6 +1185,18 @@ namespace torrents
+@@ -1147,6 +1192,18 @@ namespace torrents
  		return { 0, 0, 0 };
  	}
  
@@ -133,7 +140,7 @@ index 582cfe40..ab500332 100644
  	bool Torrent::UpdateStatus (uint64_t ts)
  	{
  		auto conns = GetConnections (); // cleanup expired connections
-@@ -1174,8 +1224,66 @@ namespace torrents
+@@ -1174,8 +1231,66 @@ namespace torrents
  			it->Complete ();
  	}
  
@@ -200,7 +207,7 @@ index 582cfe40..ab500332 100644
  		auto [bitfield, have] = CreateBitfield ();
  		if (!have) return; // empty
  		std::filesystem::path resumeFilePath = m_FullPath; resumeFilePath += ".resume";
-@@ -1481,22 +1589,27 @@ namespace torrents
+@@ -1481,22 +1596,27 @@ namespace torrents
  			auto filename = it->GetFullFilePath ();
  			if (it->IsPart ()) filename += ".part";
  			std::ifstream f (filename, std::ifstream::binary);
@@ -231,7 +238,7 @@ index 582cfe40..ab500332 100644
  				nextPieceOffset += len;
  				if (nextPieceOffset == m_Pieces[m_NumPiecesChecked].GetSize ())
  				{
-@@ -1505,6 +1618,7 @@ namespace torrents
+@@ -1505,6 +1625,7 @@ namespace torrents
  					{
  						if (!pieceFailed)
  						{
@@ -240,7 +247,7 @@ index 582cfe40..ab500332 100644
  							EVP_DigestInit_ex (mdCtx, md, nullptr);
  							EVP_DigestUpdate (mdCtx, piece.data (), nextPieceOffset);
 diff --git a/libi2pd_client/Torrents.h b/libi2pd_client/Torrents.h
-index 3bb608e4..6facaf21 100644
+index 3bb608e4..f39ed28a 100644
 --- a/libi2pd_client/Torrents.h
 +++ b/libi2pd_client/Torrents.h
 @@ -28,6 +28,7 @@
@@ -251,7 +258,15 @@ index 3bb608e4..6facaf21 100644
  #include "util.h"
  #include "Streaming.h"
  #include "I2PService.h"
-@@ -131,12 +132,22 @@ namespace torrents
+@@ -81,6 +82,7 @@ namespace torrents
+ 	constexpr size_t MAX_NUM_PIECES = 6;
+ 	constexpr size_t MAX_INCOMING_REQUESTS_QUEUE_SIZE = 32;
+ 	constexpr int PIECE_INACTIVITY_TIMEOUT = 22; // in seconds
++	constexpr size_t SEQUENTIAL_WINDOW_PIECES = 4; // a sequential torrent fetches at most this far past its first missing piece
+ 	constexpr int HANDSHAKE_RECEIVE_TIMEOUT = 20; // in seconds
+ 	constexpr int BANDWIDTH_RATE_SAMPLING_INTERVAL = 1500; // in milliseconds
+ 	constexpr int PEER_INACTIVITY_INTERVAL = 16000; // in milliseconds
+@@ -131,12 +133,22 @@ namespace torrents
  		eMessageTypeExtended = 20
  	};
  
@@ -275,7 +290,7 @@ index 3bb608e4..6facaf21 100644
  				m_LastAccessTime (0), m_LastFlushTime (0) {};
  
  			bool Save (size_t offset, const uint8_t * buf, size_t len);
-@@ -153,11 +164,18 @@ namespace torrents
+@@ -153,11 +165,18 @@ namespace torrents
  			bool IsPart () const { return m_IsPart; }
  			bool IsPadding () const { return m_IsPadding; }
  			void UpdateFullPath (const std::filesystem::path& rootDir);
@@ -295,7 +310,7 @@ index 3bb608e4..6facaf21 100644
  			bool m_IsPart, m_IsPadding;
  			std::fstream m_File;
  			uint64_t m_LastAccessTime, m_LastFlushTime; // monotonic seconds
-@@ -303,6 +321,11 @@ namespace torrents
+@@ -303,6 +322,11 @@ namespace torrents
  			void SetComplete ();
  			bool IsStopped () const { return m_IsStopped; }
  			void SetStopped (bool stopped) { m_IsStopped = stopped; }
@@ -307,7 +322,7 @@ index 3bb608e4..6facaf21 100644
  			bool IsActive () const { return !m_Connections.empty (); }
  			TorrentStatus GetStatus () const;
  			bool IsSingleFile () const { return m_IsSingleFile; }
-@@ -322,6 +345,20 @@ namespace torrents
+@@ -322,6 +346,20 @@ namespace torrents
  			void SetError (TorrentError error) { m_Error = error; }
  			const std::filesystem::path& GetFullPath () const { return m_FullPath; }
  			void SetFullPath (const std::filesystem::path& fullPath) { m_FullPath = fullPath; }
@@ -328,7 +343,7 @@ index 3bb608e4..6facaf21 100644
  			const std::list<std::shared_ptr<TorrentFile> >& GetFiles () const { return m_Files; }
  			std::list<std::shared_ptr<TorrentFile> >& GetFiles () { return m_Files; }
  			size_t GetLength () const { return m_Length; }
-@@ -400,12 +437,18 @@ namespace torrents
+@@ -400,12 +438,18 @@ namespace torrents
  			size_t ParseFiles (std::string_view buf);
  			static std::string AdjustName (std::string_view name); // name field from torrent file before to become file path
  			void CheckTrackerStatsSize (size_t trackerID);
@@ -348,7 +363,7 @@ index 3bb608e4..6facaf21 100644
  			size_t m_Length, m_PieceLength;
  			std::vector<uint8_t> m_Info; // for BEP9
  			std::unique_ptr<Blocks> m_InfoDownloadBlocks;
-@@ -414,6 +457,7 @@ namespace torrents
+@@ -414,6 +458,7 @@ namespace torrents
  			std::vector<TrackerStats> m_TrackerStats;
  			std::unordered_map<i2p::data::IdentHash, std::weak_ptr<PeerConnection> > m_Connections; // remote ident hash -> connection
  			bool m_IsComplete, m_IsStopped, m_IsSingleFile, m_HasPaddings, m_IsVerifying;
