@@ -241,6 +241,13 @@ std::optional<Frame> FrameJoin::take(Frame frame)
     return frame;
 }
 
+void FrameJoin::clear()
+{
+    const std::lock_guard<std::mutex> lock(mutex_);
+    parts_.clear();
+    held_ = 0;
+}
+
 Frame decode(const ByteView data)
 {
     if (data.size() < kFrameHeaderBytes) {

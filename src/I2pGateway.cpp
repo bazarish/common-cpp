@@ -225,7 +225,9 @@ public:
     explicit Link(const bool odd) : ids_(odd) {}
 
     std::uint32_t nextId() { return ids_.next(); }
-    void send(const Bytes& frame, const Pending* call = nullptr);
+    void send(const Bytes& frame);
+    // A call waiting for an answer goes again from the awaited ones when the socket opens.
+    void send(const Bytes& frame, const Pending& call);
     http::SocketPtr socketFor(std::uint32_t flow) const;
     Frame call(const Bytes& frame, std::uint32_t ref, std::chrono::seconds timeout);
     std::shared_ptr<Pending> expect(const Bytes& frame, std::uint32_t ref);
@@ -412,6 +414,8 @@ public:
         tag_.retag(std::move(label), std::move(accountLabel));
     }
     void statusChanged(bool ready, int in, int out, int leases, bool localRoute);
+    // Without telling the listeners: for a caller under the link's mutex, which tells them once it lets go.
+    void noteStatus(bool ready, int in, int out, int leases, bool localRoute);
     void datagramArrived(std::vector<std::uint8_t> payload);
     void callerArrived(std::unique_ptr<GatewayStream> stream, const std::string& peer);
     int inboundTunnels() const { return in_.load(); }
@@ -786,6 +790,13 @@ GatewayEndpoint::~GatewayEndpoint()
 void GatewayEndpoint::statusChanged(
     const bool isReady, const int in, const int out, const int leases, const bool localRoute)
 {
+    noteStatus(isReady, in, out, leases, localRoute);
+    stateSignal->changed();
+}
+
+void GatewayEndpoint::noteStatus(
+    const bool isReady, const int in, const int out, const int leases, const bool localRoute)
+{
     const bool wasReady = ready_.exchange(isReady);
     in_.store(in);
     out_.store(out);
@@ -795,7 +806,6 @@ void GatewayEndpoint::statusChanged(
         bazarish::log::info("i2p: the way to {} goes into I2P: the gateway does not route it",
             bazarish::log::redact(target_));
     }
-    stateSignal->changed();
 }
 
 void GatewayEndpoint::datagramArrived(std::vector<std::uint8_t> payload)
@@ -842,7 +852,7 @@ std::unique_ptr<StreamBackend> GatewayEndpoint::connect(
         stream = std::make_unique<GatewayStream>(link_, id, id_);
         dial = link_->expect(ask, id);
     }
-    link_->send(ask, dial.get());
+    link_->send(ask, *dial);
     const std::optional<Frame> answer = link_->await(dial, id, timeout + kCallTimeout);
     if (!answer) {
         return nullptr;
@@ -1189,6 +1199,7 @@ void GatewayRouter::openControl()
         opened.socket->close();
         throw std::runtime_error("bazarish::i2p: the router is stopping");
     }
+    link_->joined.clear();
     const Bytes hello
         = gateway::encodeJson(FrameType::eHello, id, {{"version", gateway::kProtocolVersion}});
     opened.socket->send(std::vector<unsigned char>(hello.begin(), hello.end()));
@@ -1267,7 +1278,7 @@ void GatewayRouter::openControl()
                     continue;
                 }
                 if (std::shared_ptr<GatewayEndpoint> endpoint = at->second.lock()) {
-                    endpoint->statusChanged(one.value("ready", false), one.value("tunnelsIn", 0),
+                    endpoint->noteStatus(one.value("ready", false), one.value("tunnelsIn", 0),
                         one.value("tunnelsOut", 0), one.value("leaseSets", 0),
                         one.value("localRoute", false));
                     told.push_back(std::move(endpoint));
@@ -1281,6 +1292,9 @@ void GatewayRouter::openControl()
                 }
             }
         }
+    }
+    for (const std::shared_ptr<GatewayEndpoint>& endpoint : told) {
+        endpoint->stateSignal->changed();
     }
     for (const std::shared_ptr<GatewayEndpoint>& endpoint : gone) {
         endpoint->lost();
@@ -1616,18 +1630,25 @@ void GatewayRouter::coverLoop()
     }
 }
 
-void Link::send(const Bytes& frame, const Pending* const call)
+void Link::send(const Bytes& frame, const Pending& call)
 {
     http::SocketPtr socket;
     {
         const std::lock_guard<std::mutex> lock(mutex);
-        if (call != nullptr && call->abandoned.load()) {
+        if (call.abandoned.load() || control == nullptr) {
             return;
         }
-        // A call waiting for an answer goes again from the awaited ones when the socket opens.
-        if (control == nullptr && call != nullptr) {
-            return;
-        }
+        socket = control;
+        lastUse.store(millisNow());
+    }
+    socket->send(std::vector<unsigned char>(frame.begin(), frame.end()));
+}
+
+void Link::send(const Bytes& frame)
+{
+    http::SocketPtr socket;
+    {
+        const std::lock_guard<std::mutex> lock(mutex);
         if (control == nullptr) {
             if (holding || (!frame.empty()
                 && static_cast<FrameType>(frame.front()) != FrameType::eStreamData)) {
@@ -1747,7 +1768,7 @@ void GatewayRouter::reattachOrphans()
 Frame Link::call(const Bytes& frame, const std::uint32_t ref, const std::chrono::seconds timeout)
 {
     const std::shared_ptr<Pending> pending = expect(frame, ref);
-    send(frame, pending.get());
+    send(frame, *pending);
     std::optional<Frame> answer = await(pending, ref, timeout);
     if (answer) {
         return std::move(*answer);
@@ -1939,6 +1960,7 @@ std::shared_ptr<EndpointBackend> GatewayRouter::createEndpoint(const EndpointCon
         config.published, config.bulk || config.realtime, raw && config.realtime, config.label,
         config.accountLabel, config.target, config.keys);
     bool renewAsked = false;
+    bool statusEarly = false;
     {
         // Under the lock, so a status that comes after it lands on top of it.
         const std::lock_guard<std::mutex> lock(link_->mutex);
@@ -1947,11 +1969,15 @@ std::shared_ptr<EndpointBackend> GatewayRouter::createEndpoint(const EndpointCon
         renewAsked = early->second.renewAsked;
         if (early->second.status) {
             const nlohmann::json body = gateway::bodyJson(*early->second.status);
-            endpoint->statusChanged(body.value("ready", false), body.value("tunnelsIn", 0),
+            endpoint->noteStatus(body.value("ready", false), body.value("tunnelsIn", 0),
                 body.value("tunnelsOut", 0), body.value("leaseSets", 0),
                 body.value("localRoute", false));
+            statusEarly = true;
         }
         link_->creating.erase(early);
+    }
+    if (statusEarly) {
+        endpoint->stateSignal->changed();
     }
     if (renewAsked) {
         endpoint->renewDelegation();

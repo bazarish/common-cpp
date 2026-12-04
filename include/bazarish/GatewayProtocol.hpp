@@ -142,6 +142,8 @@ class FrameJoin {
 public:
     // Nothing for a part; a frame with the parts sent before it under its ref.
     std::optional<Frame> take(Frame frame);
+    // Parts held from a connection that is gone never get their last frame.
+    void clear();
 
 private:
     std::mutex mutex_;

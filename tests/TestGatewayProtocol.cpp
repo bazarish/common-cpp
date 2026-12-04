@@ -116,6 +116,10 @@ try {
             CHECK(!full.take(decode(part)).has_value());
         }
         CHECK_THROWS(full.take(decode(part)));
+        full.clear();
+        CHECK(!full.take(decode(part)).has_value());
+        const std::optional<Frame> fresh = full.take(decode(encodeJson(FrameType::eOk, 6, small)));
+        CHECK(fresh.has_value() && bodyJson(*fresh) == small);
     }
     CHECK(!frameTypeFromByte(0xFF).has_value());
 
