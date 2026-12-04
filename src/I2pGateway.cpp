@@ -393,14 +393,6 @@ public:
         }
     }
 
-    void sendDatagram(const std::string&, ByteView) override
-    {
-        notWithAGateway("a repliable datagram");
-    }
-    Datagram receiveDatagram(std::chrono::milliseconds) override
-    {
-        notWithAGateway("a repliable datagram");
-    }
     void sendRawDatagram(const std::string& host, ByteView data) override;
     std::vector<std::uint8_t> receiveRawDatagram(std::chrono::milliseconds timeout) override;
 

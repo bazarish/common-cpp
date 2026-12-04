@@ -219,25 +219,15 @@ public:
         return std::make_unique<SamStream>(std::move(stream));
     }
 
-    void sendDatagram(const std::string& host, const ByteView data) override
-    {
-        datagrams(sam::Style::eDatagram)->sendDatagram(host, data);
-    }
-
-    Datagram receiveDatagram(const std::chrono::milliseconds timeout) override
-    {
-        return datagrams(sam::Style::eDatagram)->receiveDatagram(timeout);
-    }
-
     void sendRawDatagram(const std::string& host, const ByteView data) override
     {
-        datagrams(sam::Style::eRaw)->sendDatagram(host, data);
+        rawDatagrams()->sendDatagram(host, data);
     }
 
     std::vector<std::uint8_t> receiveRawDatagram(
         const std::chrono::milliseconds timeout) override
     {
-        return datagrams(sam::Style::eRaw)->receiveDatagram(timeout).data;
+        return rawDatagrams()->receiveDatagram(timeout);
     }
 
     std::string label() const { return tag_.label(); }
@@ -341,19 +331,17 @@ private:
         return stopped_ ? nullptr : streams_;
     }
 
-    std::shared_ptr<sam::Session> datagrams(const sam::Style style)
+    std::shared_ptr<sam::Session> rawDatagrams()
     {
         const std::lock_guard<std::mutex> lock(datagramMutex_);
-        std::shared_ptr<sam::Session>& session
-            = style == sam::Style::eRaw ? raw_ : repliable_;
-        if (session != nullptr && !session->alive()) {
-            session.reset();
+        if (raw_ != nullptr && !raw_->alive()) {
+            raw_.reset();
         }
-        if (session == nullptr) {
-            session = std::make_shared<sam::Session>(
-                router_, sessionConfigFor(config_, style), kDestinationReadyTimeout);
+        if (raw_ == nullptr) {
+            raw_ = std::make_shared<sam::Session>(
+                router_, sessionConfigFor(config_, sam::Style::eRaw), kDestinationReadyTimeout);
         }
-        return session;
+        return raw_;
     }
 
     const sam::RouterAddress router_;
@@ -372,7 +360,6 @@ private:
     std::thread builder_;
 
     std::mutex datagramMutex_;
-    std::shared_ptr<sam::Session> repliable_;
     std::shared_ptr<sam::Session> raw_;
 };
 

@@ -62,8 +62,8 @@ int main(int argc, char** argv)
         s->close();
     });
     std::thread datagramEcho([&] {
-        const auto got = server->receiveDatagram(milliseconds(300000));
-        if (!got.data.empty()) { server->sendDatagram(got.from, got.data); }
+        const auto got = server->receiveRawDatagram(milliseconds(300000));
+        if (!got.empty()) { server->sendRawDatagram(client->routingHost(), got); }
     });
 
     std::string streamResult = "<none>";
@@ -111,9 +111,9 @@ int main(int argc, char** argv)
     std::string datagramResult = "<none>";
     {
         const std::string ping = "wrapper-datagram-ping";
-        client->sendDatagram(server->routingHost(), bazarish::viewOf(ping));
-        const auto got = client->receiveDatagram(milliseconds(180000));
-        if (!got.data.empty()) { datagramResult.assign(got.data.begin(), got.data.end()); }
+        client->sendRawDatagram(server->routingHost(), bazarish::viewOf(ping));
+        const auto got = client->receiveRawDatagram(milliseconds(180000));
+        if (!got.empty()) { datagramResult.assign(got.begin(), got.end()); }
     }
     std::printf("[smoke] DATAGRAM echo: \"%s\"\n", datagramResult.c_str());
 

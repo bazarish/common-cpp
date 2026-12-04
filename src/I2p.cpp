@@ -648,17 +648,6 @@ std::unique_ptr<Stream> Endpoint::accept(
     return stream;
 }
 
-void Endpoint::sendDatagram(const std::string& host, const ByteView data)
-{
-    validateB32I2pHost(host);
-    impl_->transport->sendDatagram(host, data);
-}
-
-Datagram Endpoint::receiveDatagram(const std::chrono::milliseconds timeout)
-{
-    return impl_->transport->receiveDatagram(timeout);
-}
-
 void Endpoint::sendRawDatagram(const std::string& host, const ByteView data)
 {
     validateB32I2pHost(host);

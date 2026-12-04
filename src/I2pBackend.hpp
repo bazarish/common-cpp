@@ -111,8 +111,6 @@ public:
         std::string& peerBase64, std::chrono::seconds timeout)
         = 0;
 
-    virtual void sendDatagram(const std::string& host, ByteView data) = 0;
-    virtual Datagram receiveDatagram(std::chrono::milliseconds timeout) = 0;
     virtual void sendRawDatagram(const std::string& host, ByteView data) = 0;
     virtual std::vector<std::uint8_t> receiveRawDatagram(std::chrono::milliseconds timeout) = 0;
 

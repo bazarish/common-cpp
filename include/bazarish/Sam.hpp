@@ -53,7 +53,7 @@ private:
     Result result_;
 };
 
-enum class Style { eStream, eDatagram, eRaw };
+enum class Style { eStream, eRaw };
 
 struct SessionConfig {
     std::string privateKeys;
@@ -130,7 +130,7 @@ public:
         std::string& peerDestination, std::chrono::milliseconds timeout);
 
     void sendDatagram(const std::string& destination, ByteView data);
-    i2p::Datagram receiveDatagram(std::chrono::milliseconds timeout);
+    std::vector<std::uint8_t> receiveDatagram(std::chrono::milliseconds timeout);
 
 private:
     struct Impl;

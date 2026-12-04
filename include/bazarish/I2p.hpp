@@ -125,12 +125,6 @@ private:
 
 enum class Traffic { eStream, eRaw };
 
-struct Datagram {
-    // Base64; empty for a raw datagram.
-    std::string from;
-    Bytes data;
-};
-
 struct EndpointConfig {
     std::optional<Keys> keys;
     Privacy privacy = Privacy::eMax;
@@ -175,10 +169,6 @@ public:
     // One attempt: null when the host's lease set is not found in time.
     std::unique_ptr<Stream> connect(const std::string& host, std::chrono::seconds timeout);
     std::unique_ptr<Stream> accept(std::string& peerBase64, std::chrono::seconds timeout);
-
-    // host is ".b32.i2p" or base64.
-    void sendDatagram(const std::string& host, ByteView data);
-    Datagram receiveDatagram(std::chrono::milliseconds timeout);
 
     void sendRawDatagram(const std::string& host, ByteView data);
     std::vector<std::uint8_t> receiveRawDatagram(std::chrono::milliseconds timeout);

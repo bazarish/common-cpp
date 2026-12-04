@@ -583,11 +583,10 @@ void testRawDatagrams()
     CHECK(contains(handed, " " + kB33 + "\n" + payload));
 
     router.forwardDatagramFromElsewhere("forged frame");
-    CHECK(session.receiveDatagram(kStrangerWait).data.empty());
+    CHECK(session.receiveDatagram(kStrangerWait).empty());
     router.forwardDatagram(payload);
-    const i2p::Datagram received = session.receiveDatagram(std::chrono::milliseconds(5000));
-    CHECK(received.from.empty());
-    CHECK(std::string(received.data.begin(), received.data.end()) == payload);
+    const std::vector<std::uint8_t> received = session.receiveDatagram(std::chrono::milliseconds(5000));
+    CHECK(std::string(received.begin(), received.end()) == payload);
 }
 
 void testLeaseSetReaders()
@@ -604,21 +603,6 @@ void testLeaseSetReaders()
     CHECK(contains(create, " i2cp.leaseSetClient.dh.r0=r0:readerA= "));
     CHECK(contains(create, " i2cp.leaseSetClient.dh.r1=r1:readerB= "));
     CHECK(contains(create, " i2cp.leaseSetPrivKey=ownKey= "));
-}
-
-void testRepliableDatagrams()
-{
-    FakeRouter router;
-    sam::SessionConfig config = streamConfig();
-    config.style = sam::Style::eDatagram;
-    sam::Session session(router.address(), config, kReady);
-    CHECK(contains(router.waitForCommand("SESSION CREATE"), "STYLE=DATAGRAM"));
-
-    const std::string payload = "a repliable line";
-    router.forwardDatagram(kDestination + "\n" + payload);
-    const i2p::Datagram received = session.receiveDatagram(std::chrono::milliseconds(5000));
-    CHECK(received.from == kDestination);
-    CHECK(std::string(received.data.begin(), received.data.end()) == payload);
 }
 
 bool waitUntil(const std::function<bool()>& condition)
@@ -971,7 +955,6 @@ try {
     testForwardedAccept();
     testRawDatagrams();
     testLeaseSetReaders();
-    testRepliableDatagrams();
     testSessionIsLostWhenTheRouterDropsIt();
     testEndpointBuildsAnotherSessionAfterADrop();
     testEndpointWaitsOutARouterRestart();

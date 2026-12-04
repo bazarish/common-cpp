@@ -4,6 +4,7 @@
 #include "I2pBackend.hpp"
 #include "I2pTorrentsEmbedded.hpp"
 
+#include "bazarish/Clock.hpp"
 #include "bazarish/I2pAddress.hpp"
 #include "bazarish/Log.hpp"
 #include "bazarish/RawPathChooser.hpp"
@@ -84,7 +85,6 @@ constexpr std::size_t kDateStringBytes = 9;
 constexpr std::size_t kB32SuffixLen = 8;
 constexpr std::size_t kB32LabelBytesMax = 64;
 constexpr std::size_t kIdentHashBytes = 32;
-constexpr std::int64_t kMillisPerSecond = 1000;
 constexpr int kReceivePollSeconds = 5;
 constexpr int kServerShareRatio = 100;
 constexpr int kSessionSnapshotSeconds = 2;
@@ -725,8 +725,6 @@ public:
         const std::string& host, std::chrono::seconds timeout) override;
     std::unique_ptr<backend::StreamBackend> accept(
         std::string& peerBase64, std::chrono::seconds timeout) override;
-    void sendDatagram(const std::string& host, ByteView data) override;
-    Datagram receiveDatagram(std::chrono::milliseconds timeout) override;
     void sendRawDatagram(const std::string& host, ByteView data) override;
     std::vector<std::uint8_t> receiveRawDatagram(std::chrono::milliseconds timeout) override;
     void stop() override;
@@ -745,14 +743,6 @@ public:
     std::mutex acceptMutex;
     std::condition_variable acceptCv;
     std::deque<std::shared_ptr<i2pd::stream::Stream>> acceptQueue;
-
-    struct Incoming {
-        std::string from;
-        std::vector<std::uint8_t> payload;
-    };
-    std::mutex dgMutex;
-    std::condition_variable dgCv;
-    std::deque<Incoming> dgQueue;
 
     std::mutex rawMutex;
     std::condition_variable rawCv;
@@ -822,12 +812,11 @@ std::string EmbeddedEndpoint::routingHost() const { return hostAddress; }
 void EmbeddedEndpoint::stop()
 {
     {
-        const std::scoped_lock lock(acceptMutex, dgMutex, rawMutex, sendWake->mutex);
+        const std::scoped_lock lock(acceptMutex, rawMutex, sendWake->mutex);
         stopped->store(true);
     }
     sendWake->taken.notify_all();
     acceptCv.notify_all();
-    dgCv.notify_all();
     rawCv.notify_all();
     stateSignal->changed();
 }
@@ -853,11 +842,10 @@ std::unique_ptr<backend::StreamBackend> EmbeddedEndpoint::connect(
     if (isB32I2pHost(host))
     {
         const std::string label = host.substr(0, host.size() - kB32SuffixLen);
-        std::uint8_t raw[64];
-        const std::size_t n = i2pd::data::Base32ToByteStream(label, raw, sizeof raw);
-        if (n == 32)
+        std::array<std::uint8_t, kB32LabelBytesMax> raw{};
+        if (i2pd::data::Base32ToByteStream(label, raw.data(), raw.size()) == kIdentHashBytes)
         {
-            const i2pd::data::IdentHash ident(raw);
+            const i2pd::data::IdentHash ident(raw.data());
             issue = [destination, ident](i2pd::client::StreamRequestComplete cb) {
                 destination->CreateStream(cb, ident);
             };
@@ -941,63 +929,6 @@ std::unique_ptr<backend::StreamBackend> EmbeddedEndpoint::accept(
     return wrapped;
 }
 
-void EmbeddedEndpoint::sendDatagram(const std::string& host, const ByteView data)
-{
-    requireDatagrams(datagram);
-    const std::shared_ptr<i2pd::datagram::DatagramDestination> sender = datagram;
-    std::vector<std::uint8_t> copy(data.begin(), data.end());
-    const auto sendTo = [this, &sender, &copy](const i2pd::data::IdentHash& to)
-    {
-        boost::asio::post(dest->GetService(), [sender, copy = std::move(copy), to]()
-        {
-            sender->SendDatagramTo(copy.data(), copy.size(), to);
-        });
-    };
-
-    if (isB32I2pHost(host))
-    {
-        const std::string label = host.substr(0, host.size() - kB32SuffixLen);
-        std::uint8_t raw[64];
-        const std::size_t n = i2pd::data::Base32ToByteStream(label, raw, sizeof raw);
-        if (n == 32)
-        {
-            sendTo(i2pd::data::IdentHash(raw));
-        }
-        else
-        {
-            auto blinded = std::make_shared<i2pd::data::BlindedPublicKey>(std::string_view(label));
-            dest->RequestDestinationWithEncryptedLeaseSet(blinded,
-                [sender, copy = std::move(copy)](std::shared_ptr<i2pd::data::LeaseSet> ls)
-                {
-                    if (ls) { sender->SendDatagramTo(copy.data(), copy.size(), ls->GetIdentHash()); }
-                });
-        }
-    }
-    else
-    {
-        auto identity = std::make_shared<i2pd::data::IdentityEx>();
-        if (identity->FromBase64(host) > 0)
-        {
-            sendTo(identity->GetIdentHash());
-        }
-    }
-}
-
-Datagram EmbeddedEndpoint::receiveDatagram(const std::chrono::milliseconds timeout)
-{
-    requireDatagrams(datagram);
-    std::unique_lock<std::mutex> lock(dgMutex);
-    if (!dgCv.wait_for(lock, timeout, [this] { return !dgQueue.empty() || *stopped; })
-        || dgQueue.empty())
-    {
-        return {};
-    }
-    auto incoming = std::move(dgQueue.front());
-    dgQueue.pop_front();
-    lock.unlock();
-    return {std::move(incoming.from), std::move(incoming.payload)};
-}
-
 void EmbeddedEndpoint::sendRawDatagram(const std::string& host, const ByteView data)
 {
     requireDatagrams(datagram);
@@ -1025,10 +956,10 @@ void EmbeddedEndpoint::sendRawOnLane(const std::shared_ptr<i2pd::client::ClientD
         return;
     }
     const std::string label = host.substr(0, host.size() - kB32SuffixLen);
-    std::uint8_t rawHash[64];
-    if (i2pd::data::Base32ToByteStream(label, rawHash, sizeof rawHash) == 32)
+    std::array<std::uint8_t, kB32LabelBytesMax> rawHash{};
+    if (i2pd::data::Base32ToByteStream(label, rawHash.data(), rawHash.size()) == kIdentHashBytes)
     {
-        deliverRaw(*dest, *datagram, *targets, host, i2pd::data::IdentHash(rawHash), payload);
+        deliverRaw(*dest, *datagram, *targets, host, i2pd::data::IdentHash(rawHash.data()), payload);
         return;
     }
     const auto known = targets->resolved.find(host);
@@ -1878,20 +1809,6 @@ std::shared_ptr<backend::EndpointBackend> EmbeddedRouter::createEndpoint(
         return impl;
     }
     impl->datagram = impl->dest->CreateDatagramDestination();
-    impl->datagram->SetReceiver([weak](const i2pd::data::IdentityEx& from, std::uint16_t,
-        std::uint16_t, const std::uint8_t* buf, std::size_t len, const i2pd::util::Mapping*)
-    {
-        const std::shared_ptr<EmbeddedEndpoint> held = weak.lock();
-        if (!held) { return; }
-        EmbeddedEndpoint::Incoming incoming;
-        incoming.from = from.ToBase64();
-        incoming.payload.assign(buf, buf + len);
-        {
-            std::lock_guard<std::mutex> lock(held->dgMutex);
-            pushBounded(held->dgQueue, std::move(incoming));
-        }
-        held->dgCv.notify_one();
-    });
     impl->datagram->SetRawReceiver([weak](std::uint16_t, std::uint16_t,
         const std::uint8_t* buf, std::size_t len)
     {

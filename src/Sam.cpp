@@ -513,8 +513,6 @@ std::string styleName(const Style style)
     switch (style) {
         case Style::eStream:
             return "STREAM";
-        case Style::eDatagram:
-            return "DATAGRAM";
         case Style::eRaw:
             return "RAW";
     }
@@ -930,7 +928,7 @@ void Session::sendDatagram(const std::string& destination, const ByteView data)
     }
 }
 
-i2p::Datagram Session::receiveDatagram(const std::chrono::milliseconds timeout)
+std::vector<std::uint8_t> Session::receiveDatagram(const std::chrono::milliseconds timeout)
 {
     if (impl_->config.style == Style::eStream) {
         throw Error(Result::eI2pError, "SAM: datagram on a stream session");
@@ -945,14 +943,7 @@ i2p::Datagram Session::receiveDatagram(const std::chrono::milliseconds timeout)
         return {};
     }
     buffer.resize(static_cast<std::size_t>(got));
-    if (impl_->config.style == Style::eRaw) {
-        return {{}, std::move(buffer)};
-    }
-    const auto newline = std::find(buffer.begin(), buffer.end(), '\n');
-    if (newline == buffer.end()) {
-        throw Error(Result::eUnknown, "SAM: a repliable datagram named no sender");
-    }
-    return {std::string(buffer.begin(), newline), Bytes(newline + 1, buffer.end())};
+    return buffer;
 }
 
 }  // namespace bazarish::sam
