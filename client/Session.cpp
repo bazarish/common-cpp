@@ -4330,7 +4330,7 @@ TorrentShelf& Session::torrentShelf()
             throw LocalError(LocalFailure::eNoTorrents,
                 "files over the message limit travel only with an I2P router that runs torrents");
         }
-        torrents_ = std::make_unique<TorrentShelf>(router, torrentStateDirOf(accountPath_),
+        auto shelf = std::make_unique<TorrentShelf>(router, torrentStateDirOf(accountPath_),
             accountLabel(),
             [registry = std::weak_ptr<TransferRegistry>(transfers_)](const TransferEvent& event) {
                 if (const std::shared_ptr<TransferRegistry> held = registry.lock()) {
@@ -4358,14 +4358,23 @@ TorrentShelf& Session::torrentShelf()
                     (*news)();
                 }
             });
+        if (db_->has(kTorrentsRow)) {
+            shelf->restore(db_->text(kTorrentsRow));
+        }
+        torrents_ = std::move(shelf);
     }
     return *torrents_;
 }
 
 void Session::restoreTorrents()
 {
-    if (db_->has(kTorrentsRow) && db_->text(kTorrentsRow) != "[]") {
-        torrentShelf().restore(db_->text(kTorrentsRow));
+    if (!db_->has(kTorrentsRow) || db_->text(kTorrentsRow) == "[]") {
+        return;
+    }
+    try {
+        (void)torrentShelf();
+    } catch (const std::exception& error) {
+        bazarish::log::warn("torrents: the account's torrents wait for a router that runs them: {}", error.what());
     }
 }
 
