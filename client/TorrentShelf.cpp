@@ -319,6 +319,8 @@ struct TorrentShelf::Entry {
     std::vector<std::string> trackers;
     Bytes torrentFile;
     bool done = false;
+    // Its chat was told of the share; a saved one was.
+    bool told = false;
     bool mine = false;
     bool stopped = false;
     // Stopped by the user: a peer's ask does not seed it again.
@@ -500,6 +502,7 @@ void TorrentShelf::restore(const std::string& saved)
         }
         entry->cipher = entry->stored ? nullptr : cipherOf(entry->ticket.key);
         entry->keys = bazarish::i2p::Keys::fromBlob(fromBase64(item.at("keys").get<std::string>()));
+        entry->told = true;
         entries_[entry->fileId] = std::move(entry);
     }
 }
@@ -1119,7 +1122,7 @@ void TorrentShelf::open(Entry& entry)
     config.dht = true;
     config.trackers.assign(kPublicTrackers.begin(), kPublicTrackers.end());
     config.trackers.insert(config.trackers.end(), entry.trackers.begin(), entry.trackers.end());
-    entry.host = router_.openTorrents(config, entry.keys);
+    const std::shared_ptr<bazarish::i2p::TorrentHost> host = router_.openTorrents(config, entry.keys);
     entry.state.phase = entry.torrentFile.empty() ? bazarish::i2p::TorrentPhase::eFetchingInfo
                                                   : bazarish::i2p::TorrentPhase::eChecking;
     bazarish::i2p::TorrentAdd add;
@@ -1144,7 +1147,13 @@ void TorrentShelf::open(Entry& entry)
         add.peers = entry.ticket.peers;
         entry.dialedAtMs = nowMillis();
     }
-    entry.host->add(add);
+    try {
+        host->add(add);
+    } catch (...) {
+        host->stop();
+        throw;
+    }
+    entry.host = host;
     if (entry.kind == kKindFetch && entry.ticket.dht.has_value()) {
         entry.host->findPeers(add.infoHash, *entry.ticket.dht);
     }
@@ -1224,7 +1233,13 @@ void TorrentShelf::poll(const std::int64_t nowMs)
     const std::lock_guard<std::mutex> busy(busy_);
     bool changed = false;
     for (const std::shared_ptr<Entry>& entry : listed()) {
-        changed = settle(entry, nowMs) || changed;
+        try {
+            changed = settle(entry, nowMs) || changed;
+        } catch (const std::exception& error) {
+            bazarish::log::warn("torrents: {} failed: {}", entry->fileId, error.what());
+            fail(*entry, error);
+            changed = true;
+        }
     }
     if (changed) {
         save();
@@ -1288,6 +1303,7 @@ bool TorrentShelf::settle(const std::shared_ptr<Entry>& entry, const std::int64_
             if (!entry->listedOnly()) {
                 onShared_(entry->fileId,
                     SharedFile{entry->ticket, entry->name, entry->sha256, entry->size, entry->files, entry->torrentFile});
+                entry->told = true;
             }
             report(*entry, TransferEvent{entry->fileId, entry->peer, TransferState::eDone, entry->size,
                                entry->size, {}, TransferStage::eNone});
@@ -1426,6 +1442,19 @@ bool TorrentShelf::settle(const std::shared_ptr<Entry>& entry, const std::int64_
     report(*entry, TransferEvent{entry->fileId, entry->peer, TransferState::eRunning, entry->size,
                        entry->size, {}, TransferStage::eReceiving});
     return false;
+}
+
+void TorrentShelf::fail(Entry& entry, const std::exception& error)
+{
+    report(entry, TransferEvent{entry.fileId, entry.peer, TransferState::eFailed, 0, entry.size, error.what(),
+                      TransferStage::eNone, causeOf(error)});
+    if (entry.kind == kKindShare && !entry.listedOnly() && !entry.told) {
+        onShared_(entry.fileId, std::nullopt);
+        dropHeld(entry.fileId);
+        return;
+    }
+    halt(entry, error.what());
+    reportSeeding(entry);
 }
 
 void TorrentShelf::finishFetch(Entry& entry, const std::int64_t nowMs)

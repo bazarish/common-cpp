@@ -12,6 +12,7 @@
 
 #include <chrono>
 #include <cstdint>
+#include <exception>
 #include <filesystem>
 #include <functional>
 #include <map>
@@ -173,6 +174,7 @@ private:
     // A fetch's parts, its files too when whole, and the folders left empty.
     static void removeFetched(const Entry& entry, bool whole);
     void halt(Entry& entry, const std::string& error);
+    void fail(Entry& entry, const std::exception& error);
     void poll(std::int64_t nowMs);
     // True when the saved state changed.
     bool settle(const std::shared_ptr<Entry>& entry, std::int64_t nowMs);

@@ -545,6 +545,18 @@ try {
         Saved saved;
         SharedSeen seen;
         TorrentShelf plainShelf(router, dir.path() / "p", "p", events.sink(), saved.sink(), seen.sink(), asked.sink());
+        const std::filesystem::path empty = dir.path() / "empty.bin";
+        std::ofstream(empty, std::ios::binary).close();
+        plainShelf.seed("z1", empty);
+        plainShelf.share("z2", "bob", empty, "empty.bin", freshKey());
+        CHECK(testutil::waitFor([&]() {
+            const std::optional<TorrentItem> item = itemOf(plainShelf, "z1");
+            return item && item->state.phase == i2p::TorrentPhase::eFailed;
+        }));
+        CHECK(testutil::waitFor([&]() { return seen.told("z2"); }));
+        CHECK(!seen.find("z2").has_value() && !itemOf(plainShelf, "z2").has_value());
+        CHECK(plainShelf.drop("z1"));
+        std::printf("TestTorrentShelf: a torrent the engine refuses fails alone, a share's chat is told\n");
         plainShelf.seed("s1", file);
         CHECK(itemOf(plainShelf, "s1")->preparing);
         CHECK(testutil::waitFor([&]() { return plainShelf.pass("s1").has_value(); }));
