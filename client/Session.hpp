@@ -823,7 +823,7 @@ public:
     void seedDownload(const std::filesystem::path& path, bool encrypted);
     void saveTorrentFile(const std::string& id, const std::filesystem::path& dest);
     void shareDownload(const std::string& peerFingerprint, const std::string& id,
-        const std::string& e2eId, const DeliveryWatch& watch);
+        const std::string& e2eId, const DeliveryWatch& watch, bool forwarded = false);
 
     void setTransferHandler(TransferEventFn handler);
 
@@ -1285,6 +1285,8 @@ private:
         bool own = false;
     };
     std::map<std::string, OfferedFile> offeredFiles_;
+    // A file offered here and never fetched passes on as the ticket it came with.
+    std::optional<SharedFile> offeredShare(const std::string& e2eId) const;
     std::map<std::string, SeederState> seeders_;
     std::function<void(const IncomingMessage&)> localEcho_;
     // Shared with the torrents' thread, which touches nothing of the Session but this.

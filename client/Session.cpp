@@ -4833,12 +4833,15 @@ void Session::saveTorrentFile(const std::string& id, const std::filesystem::path
 }
 
 void Session::shareDownload(const std::string& peerFingerprint, const std::string& id,
-    const std::string& e2eId, const DeliveryWatch& watch)
+    const std::string& e2eId, const DeliveryWatch& watch, const bool forwarded)
 {
     if (isSavedChat(peerFingerprint)) {
         throw std::invalid_argument("a torrent goes to a contact or a group");
     }
-    const std::optional<SharedFile> shared = torrentShelf().pass(id);
+    std::optional<SharedFile> shared = torrentShelf().pass(id);
+    if (!shared.has_value()) {
+        shared = offeredShare(id);
+    }
     if (!shared.has_value()) {
         throw LocalError(LocalFailure::eFileGone, "this download cannot be shared now");
     }
@@ -4857,8 +4860,24 @@ void Session::shareDownload(const std::string& peerFingerprint, const std::strin
     }
     const std::string mime = file.at("mime").get<std::string>();
     nlohmann::json inner = envelope(kTypeFile, sentId, {{"file", file}});
+    addReferences(inner, {}, forwarded, {});
     sendContent(peerFingerprint, std::move(inner), watch, /*establishOnFirstReply=*/true, userAct());
     handToSeeders(*shared, peerFingerprint, shared->name, mime);
+}
+
+std::optional<SharedFile> Session::offeredShare(const std::string& e2eId) const
+{
+    const auto found = offeredFiles_.find(e2eId);
+    if (found == offeredFiles_.end()) {
+        return std::nullopt;
+    }
+    SharedFile shared;
+    shared.ticket = found->second.ticket;
+    shared.name = found->second.name;
+    shared.sha256 = found->second.sha256;
+    shared.size = found->second.size;
+    shared.files = found->second.files;
+    return shared;
 }
 
 void Session::cancelTransfer(const std::string& e2eId)

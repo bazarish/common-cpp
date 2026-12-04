@@ -370,7 +370,7 @@ try {
         if (intact) {
             CHECK(testutil::waitFor([&]() { return saved.text().find("\"done\":true") != std::string::npos; }));
             CHECK(events.savedTo("f9") == copy);
-            CHECK(events.saw("f9", TransferStage::eSeeding) == mine);
+            CHECK(events.saw("f9", TransferStage::eSeeding));
             CHECK(events.fetchingIn("f9", TransferState::eDone));
             CHECK(!streamedAt(note).has_value());
             CHECK((itemOf(checking, "f9")->seedUntilMs > nowMillis() + kAfterFetchSeedReach) == mine);

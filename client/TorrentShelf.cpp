@@ -354,11 +354,6 @@ struct TorrentShelf::Entry {
         return kind == kKindShare || done;
     }
 
-    bool seedsLikeSender() const
-    {
-        return kind == kKindShare || (mine && done);
-    }
-
     std::vector<bazarish::i2p::TorrentDataFile> dataFilesAt(const std::filesystem::path& at) const
     {
         if (at.empty()) {
@@ -1336,15 +1331,12 @@ bool TorrentShelf::settle(const std::shared_ptr<Entry>& entry, const std::int64_
         entry->seedUntilMs = nowMs + kSeedForMs;
         save();
     }
-    if (entry->seedsLikeSender()) {
+    if (entry->seedsData()) {
         if (entry->toldPeers != leechersOf(state) || entry->toldRate != state.uploadRate) {
             entry->toldPeers = leechersOf(state);
             entry->toldRate = state.uploadRate;
             reportSeeding(*entry);
         }
-        return false;
-    }
-    if (entry->done) {
         return false;
     }
     if (state.connections == 0 && nowMs - entry->dialedAtMs >= kRedialMs) {
@@ -1434,7 +1426,7 @@ void TorrentShelf::report(const Entry& entry, TransferEvent event) const
 
 void TorrentShelf::reportSeeding(const Entry& entry) const
 {
-    if (!entry.seedsLikeSender() || entry.work != nullptr) {
+    if (!entry.seedsData() || entry.work != nullptr) {
         return;
     }
     const DataLoss loss = !entry.stopped || entry.lost != DataLoss::eNone ? entry.lost : entry.lossNow();
