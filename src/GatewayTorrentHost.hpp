@@ -78,15 +78,16 @@ private:
     };
 
     void ask(gateway::FrameType type, const nlohmann::json& body);
+    void close(std::uint32_t id);
     void sendAdd(const Held& held, bool whole, const Bytes& have);
-    // Adds a torrent whose files may already hold pieces: those that match their hashes are not fetched again.
+    // Files all there are taken whole, unchecked; of parts, only the pieces that match are not fetched again.
     void sendResumed(const Held& held);
     // The bitfield of the pieces the parts hold, and whether they hold every piece.
     std::pair<Bytes, bool> checkParts(const Held& held) const;
     // False until the torrent's info is known.
     bool place(Held& held) const;
-    // A torrent added by its hash puts its files where nothing is yet; gives why not, or nothing.
-    std::string placeArrived(Held& held) const;
+    // Takes only the info asked for, its files only where nothing is yet; gives why not, or nothing.
+    std::string placeArrived(Held& held, const std::string& torrentBase64) const;
     static bool whole(const Held& held);
     static bool anyPart(const Held& held);
     static void reserve(const Held& held);

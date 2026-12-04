@@ -1737,14 +1737,14 @@ std::shared_ptr<TorrentHost> EmbeddedRouter::openTorrents(const TorrentHostConfi
     }
     auto dest = std::make_shared<i2pd::client::ClientDestination>(
         lane->next(), parseKeys(keys.blob()), true, &params);
-    dest->Start();
+    std::shared_ptr<TorrentHost> host = makeEmbeddedTorrentHost(dest, config, std::move(lane));
     {
         std::lock_guard<std::mutex> lock(destsMutex);
         std::erase_if(dests, [](const DestEntry& entry) { return entry.dest.expired(); });
         dests.push_back(DestEntry{dest, std::make_shared<DestTag>(config.label, config.accountLabel),
             bazarish::i2p::routingHost(keys.publicBase64(), false), true});
     }
-    return makeEmbeddedTorrentHost(std::move(dest), config, std::move(lane));
+    return host;
 }
 
 std::shared_ptr<backend::EndpointBackend> EmbeddedRouter::createEndpoint(

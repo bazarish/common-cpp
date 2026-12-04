@@ -1,5 +1,6 @@
 // Bazarish project (c) 2026
 #include "GatewayTorrentHost.hpp"
+#include "TorrentData.hpp"
 
 #include <bazarish/Bytes.hpp>
 #include <bazarish/Log.hpp>
@@ -18,12 +19,10 @@ namespace bazarish::i2p {
 
 namespace {
 
-constexpr std::string_view kPartSuffix = ".part";
-
 std::filesystem::path partOf(const std::filesystem::path& path)
 {
     std::filesystem::path part = path;
-    part += kPartSuffix;
+    part += kTorrentPartSuffix;
     return part;
 }
 
@@ -57,6 +56,12 @@ GatewayTorrentHost::~GatewayTorrentHost()
 
 std::uint32_t GatewayTorrentHost::open()
 {
+    {
+        const std::lock_guard<std::mutex> lock(mutex_);
+        if (stopped_) {
+            throw std::logic_error("bazarish::i2p: the torrent host has stopped");
+        }
+    }
     const std::uint32_t id = calls_.nextId();
     const nlohmann::json body = {
         {"keys", toBase64(keys_.blob())},
@@ -70,6 +75,15 @@ std::uint32_t GatewayTorrentHost::open()
     }
     const nlohmann::json said = gateway::bodyJson(answer);
     std::vector<Held> known;
+    bool late = false;
+    {
+        const std::lock_guard<std::mutex> lock(mutex_);
+        late = stopped_;
+    }
+    if (late) {
+        close(id);
+        throw std::logic_error("bazarish::i2p: the torrent host stopped while it opened");
+    }
     {
         const std::lock_guard<std::mutex> lock(mutex_);
         id_ = id;
@@ -92,6 +106,12 @@ std::uint32_t GatewayTorrentHost::open()
 void GatewayTorrentHost::reopenLater(std::function<void(std::uint32_t)> reopened)
 {
     post([this, reopened = std::move(reopened)]() {
+        {
+            const std::lock_guard<std::mutex> lock(mutex_);
+            if (stopped_) {
+                return;
+            }
+        }
         try {
             reopened(open());
         } catch (const std::exception& error) {
@@ -235,11 +255,17 @@ bool GatewayTorrentHost::place(Held& held) const
     return true;
 }
 
-std::string GatewayTorrentHost::placeArrived(Held& held) const
+std::string GatewayTorrentHost::placeArrived(Held& held, const std::string& torrentBase64) const
 {
     try {
+        Bytes torrentFile = fromBase64(torrentBase64);
+        if (readTorrentFile(torrentFile).infoHash != held.add.infoHash) {
+            return "the torrent's info is not the one asked for";
+        }
+        held.torrentFile = std::move(torrentFile);
         place(held);
     } catch (const std::invalid_argument& refused) {
+        held.torrentFile.clear();
         held.files.clear();
         return refused.what();
     }
@@ -394,31 +420,48 @@ void GatewayTorrentHost::remove(const TorrentHash& infoHash, const bool deleteDa
         held = std::move(found->second);
         torrents_.erase(found);
     }
-    if (deleteData && !held.root.empty()) {
-        post([root = held.root]() {
-            std::error_code ignored;
-            std::filesystem::remove_all(root, ignored);
-            std::filesystem::remove(partOf(root), ignored);
-        });
+    if (deleteData) {
+        TorrentData data;
+        for (const Placed& file : held.files) {
+            if (!file.padding) {
+                data.files.push_back(file.path);
+            }
+        }
+        data.root = held.root;
+        data.ownRoot = held.folder && held.add.dataPath.empty();
+        post([data]() { removeTorrentData(data); });
     }
 }
 
 void GatewayTorrentHost::stop()
 {
+    std::uint32_t id = 0;
     {
         const std::lock_guard<std::mutex> lock(mutex_);
-        if (stopped_ || id_ == 0) {
-            stopped_ = true;
+        if (stopped_) {
             return;
         }
+        stopped_ = true;
+        id = id_;
     }
+    if (id != 0) {
+        close(id);
+    }
+}
+
+void GatewayTorrentHost::close(const std::uint32_t id)
+{
+    const std::uint32_t ref = calls_.nextId();
     try {
-        ask(gateway::FrameType::eTorrentsStop, nlohmann::json::object());
+        const gateway::Frame answer
+            = calls_.call(gateway::encodeJson(gateway::FrameType::eTorrentsStop, ref, {{"host", id}}), ref);
+        if (answer.type != gateway::FrameType::eOk) {
+            bazarish::log::debug("i2p: the gateway would not stop its torrents: {}",
+                gateway::bodyJson(answer).value("message", std::string()));
+        }
     } catch (const std::exception& error) {
         bazarish::log::debug("i2p: the gateway's torrents did not stop cleanly: {}", error.what());
     }
-    const std::lock_guard<std::mutex> lock(mutex_);
-    stopped_ = true;
 }
 
 void GatewayTorrentHost::tookStates(const nlohmann::json& body)
@@ -434,9 +477,8 @@ void GatewayTorrentHost::tookStates(const nlohmann::json& body)
                 continue;
             }
             Held& held = found->second;
-            if (held.torrentFile.empty() && one.contains("torrent")) {
-                held.torrentFile = fromBase64(one.at("torrent").get<std::string>());
-                held.refusal = placeArrived(held);
+            if (held.torrentFile.empty() && held.refusal.empty() && one.contains("torrent")) {
+                held.refusal = placeArrived(held, one.at("torrent").get<std::string>());
             }
             if (!held.refusal.empty()) {
                 state.phase = TorrentPhase::eFailed;

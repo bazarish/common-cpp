@@ -146,6 +146,13 @@ public:
         return found;
     }
 
+    std::size_t asked(const FrameType type)
+    {
+        const std::lock_guard<std::mutex> lock(mutex_);
+        return static_cast<std::size_t>(
+            std::count_if(asked_.begin(), asked_.end(), [type](const Frame& frame) { return frame.type == type; }));
+    }
+
     nlohmann::json lastAdd()
     {
         const std::lock_guard<std::mutex> lock(mutex_);
@@ -344,6 +351,71 @@ try {
         CHECK(std::filesystem::file_size(root / "fresh" / "sealed.part") == kTorrentBytes);
     }
     std::printf("TestGatewayTorrentHost: a torrent added by its hash never takes files already there\n");
+
+    {
+        i2p::GatewayTorrentHost byHash(gateway.calls(), i2p::TorrentHostConfig{}, i2p::Keys::generate());
+        CHECK(byHash.open() != 0);
+        i2p::TorrentAdd magnet;
+        magnet.infoHash = pairHash;
+        magnet.dataDir = root / "elsewhere";
+        byHash.add(magnet);
+        const i2p::TorrentState swapped = arrive(byHash, pairHash, torrent);
+        CHECK(swapped.phase == i2p::TorrentPhase::eFailed && swapped.files.empty());
+        CHECK(byHash.torrentFile(pairHash).empty() && !std::filesystem::exists(root / "elsewhere"));
+
+        i2p::TorrentAdd other;
+        other.infoHash = hash;
+        other.dataDir = root / "elsewhere";
+        byHash.add(other);
+        i2p::TorrentState garbled;
+        garbled.infoHash = pairHash;
+        nlohmann::json bad = torrentStateJson(garbled);
+        bad["torrent"] = "not base64!";
+        i2p::TorrentState plain;
+        plain.infoHash = hash;
+        plain.phase = i2p::TorrentPhase::eDownloading;
+        byHash.tookStates({{"ready", true}, {"torrents", nlohmann::json::array({bad, torrentStateJson(plain)})}});
+        CHECK(byHash.states().size() == 2);
+    }
+    std::printf("TestGatewayTorrentHost: info that is not the torrent asked for is refused, alone\n");
+
+    {
+        const std::filesystem::path dataDir = root / "removed";
+        i2p::GatewayTorrentHost removing(gateway.calls(), i2p::TorrentHostConfig{}, i2p::Keys::generate());
+        CHECK(removing.open() != 0);
+        i2p::TorrentAdd pairAdd;
+        pairAdd.torrentFile = pair;
+        pairAdd.infoHash = pairHash;
+        pairAdd.dataDir = dataDir;
+        removing.add(pairAdd);
+        CHECK(std::filesystem::exists(dataDir / "pair" / "a.bin.part"));
+        write(dataDir / "pair" / "mine.txt", Bytes{'m'});
+        removing.remove(pairHash, true);
+        CHECK(testutil::waitFor([&]() { return !std::filesystem::exists(dataDir / "pair" / "b.bin.part"); }));
+        CHECK(!std::filesystem::exists(dataDir / "pair" / "a.bin.part"));
+        CHECK(read(dataDir / "pair" / "mine.txt") == Bytes{'m'});
+
+        std::filesystem::remove(dataDir / "pair" / "mine.txt");
+        removing.add(pairAdd);
+        removing.remove(pairHash, true);
+        CHECK(testutil::waitFor([&]() { return !std::filesystem::exists(dataDir / "pair"); }));
+        CHECK(std::filesystem::exists(dataDir));
+    }
+    std::printf("TestGatewayTorrentHost: removing a torrent with its data takes only its own files\n");
+
+    {
+        const std::size_t opened = gateway.asked(FrameType::eTorrentsOpen);
+        bool reopened = false;
+        {
+            i2p::GatewayTorrentHost stopping(gateway.calls(), i2p::TorrentHostConfig{}, i2p::Keys::generate());
+            CHECK(stopping.open() != 0);
+            stopping.stop();
+            CHECK_THROWS(stopping.open());
+            stopping.reopenLater([&reopened](std::uint32_t) { reopened = true; });
+        }
+        CHECK(!reopened && gateway.asked(FrameType::eTorrentsOpen) == opened + 1);
+    }
+    std::printf("TestGatewayTorrentHost: a stopped host is not opened again\n");
 
     std::printf("TestGatewayTorrentHost passed\n");
     return 0;

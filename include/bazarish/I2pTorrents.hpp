@@ -20,6 +20,9 @@ namespace bazarish::i2p {
 inline constexpr std::size_t kInfoHashBytes = 20;
 using TorrentHash = std::array<std::uint8_t, kInfoHashBytes>;
 
+// i2pd keeps a torrent's data under this suffix until it is whole.
+inline constexpr std::string_view kTorrentPartSuffix = ".part";
+
 // Transforms bytes at a torrent offset in place, the same call both ways.
 using TorrentCipherFn = std::function<void(std::uint64_t offset, std::uint8_t* data, std::size_t size)>;
 
@@ -125,6 +128,7 @@ public:
     virtual std::vector<TorrentState> states() const = 0;
     // Empty until the torrent's info is in.
     virtual Bytes torrentFile(const TorrentHash& infoHash) const = 0;
+    // A torrent this host does not hold is already removed; deleteData takes only the torrent's own files.
     virtual void remove(const TorrentHash& infoHash, bool deleteData) = 0;
     virtual void stop() = 0;
 };

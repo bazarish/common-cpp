@@ -1,8 +1,11 @@
 // Bazarish project (c) 2026
 #include "I2pTorrentsEmbedded.hpp"
+#include "TorrentData.hpp"
 
 #include "bazarish/Bytes.hpp"
 #include "bazarish/I2pAddress.hpp"
+#include "bazarish/Log.hpp"
+#include "bazarish/PathText.hpp"
 
 #include <utility>
 
@@ -18,7 +21,9 @@
 
 #include <algorithm>
 #include <cctype>
+#include <functional>
 #include <future>
+#include <set>
 #include <stdexcept>
 #include <string_view>
 #include <system_error>
@@ -67,15 +72,27 @@ i2pd::torrents::Torrent::InfoHash toI2pd(const TorrentHash& hash)
     return out;
 }
 
-// i2pd keeps a part file beside the data until the torrent is whole.
-constexpr std::string_view kPartSuffix = ".part";
-
 std::filesystem::path dataRootOf(const i2pd::torrents::Torrent& torrent, const std::string& name)
 {
     if (!torrent.GetDataPath().empty()) {
         return torrent.GetDataPath();
     }
     return !torrent.GetDataDir().empty() ? torrent.GetDataDir() / std::filesystem::path(name) : torrent.GetFullPath();
+}
+
+void removeLogged(const std::filesystem::path& path)
+{
+    std::error_code failed;
+    std::filesystem::remove(path, failed);
+    if (failed) {
+        bazarish::log::warn("torrents: {} was not removed: {}", utf8OfPath(path), failed.message());
+    }
+}
+
+bool strictlyUnder(const std::filesystem::path& folder, const std::filesystem::path& root)
+{
+    const std::filesystem::path relative = folder.lexically_relative(root);
+    return !relative.empty() && relative != "." && *relative.begin() != "..";
 }
 
 TorrentHash fromI2pd(const i2pd::torrents::Torrent::InfoHash& hash)
@@ -157,6 +174,7 @@ public:
         , host_(dest_->GetIdentHash().ToBase32() + std::string(kB32Suffix))
     {
         clearSavedTorrents(config.stateDir);
+        dest_->Start();
         std::string trackers;
         for (const std::string& tracker : config.trackers) {
             trackers += trackers.empty() ? tracker : "," + tracker;
@@ -243,6 +261,7 @@ public:
         for (const i2pd::data::IdentHash& ident : identsOf(peers)) {
             // A cached lease set may name a peer's previous run: its tunnels are gone until it expires.
             boost::asio::post(tunnel->GetService(), [tunnel, ident, hash = toI2pd(infoHash)]() {
+                // A refusal reaches the callback too, with no lease set.
                 (void)tunnel->GetLocalDestination()->RequestDestination(ident,
                     [tunnel, ident, hash](const std::shared_ptr<i2pd::data::LeaseSet>& found) {
                         if (found == nullptr) {
@@ -369,28 +388,30 @@ public:
     void remove(const TorrentHash& infoHash, const bool deleteData) override
     {
         requireRunning();
-        onService<bool>(*tunnel_, [tunnel = tunnel_, hash = toI2pd(infoHash), deleteData]() {
+        onService<void>(*tunnel_, [tunnel = tunnel_, hash = toI2pd(infoHash), deleteData]() {
             for (const int id : tunnel->GetTorrentIDs()) {
                 const std::shared_ptr<i2pd::torrents::Torrent> torrent = tunnel->FindTorrentByID(id);
                 if (torrent == nullptr || torrent->GetInfoHash() != hash) {
                     continue;
                 }
-                const std::filesystem::path root = dataRootOf(*torrent, std::string(torrent->GetName()));
+                TorrentData data;
+                if (torrent->IsPlaced()) {
+                    for (const std::shared_ptr<i2pd::torrents::TorrentFile>& file : torrent->GetFiles()) {
+                        if (!file->IsPadding()) {
+                            data.files.push_back(file->GetFullFilePath());
+                        }
+                    }
+                    data.root = dataRootOf(*torrent, std::string(torrent->GetName()));
+                    data.ownRoot = !torrent->IsSingleFile() && torrent->GetDataPath().empty();
+                }
                 if (!tunnel->RemoveTorrent(id, false)) {
-                    return false;
+                    throw std::runtime_error("the torrent engine would not remove the torrent");
                 }
                 if (deleteData) {
-                    boost::asio::post(tunnel->GetDiskIOService(), [root]() {
-                        std::error_code ignored;
-                        std::filesystem::remove_all(root, ignored);
-                        std::filesystem::path part = root;
-                        part += kPartSuffix;
-                        std::filesystem::remove(part, ignored);
-                    });
+                    boost::asio::post(tunnel->GetDiskIOService(), [data]() { removeTorrentData(data); });
                 }
-                return true;
+                return;
             }
-            return false;
         });
     }
 
@@ -428,6 +449,30 @@ private:
 };
 
 }  // namespace
+
+void removeTorrentData(const TorrentData& data)
+{
+    std::set<std::filesystem::path, std::greater<>> folders;
+    for (const std::filesystem::path& file : data.files) {
+        removeLogged(file);
+        std::filesystem::path part = file;
+        part += kTorrentPartSuffix;
+        removeLogged(part);
+        for (std::filesystem::path folder = file.parent_path(); strictlyUnder(folder, data.root);
+             folder = folder.parent_path()) {
+            folders.insert(folder);
+        }
+    }
+    if (data.ownRoot) {
+        folders.insert(data.root);
+    }
+    for (const std::filesystem::path& folder : folders) {
+        std::error_code failed;
+        if (std::filesystem::is_empty(folder, failed) && !failed) {
+            removeLogged(folder);
+        }
+    }
+}
 
 std::shared_ptr<TorrentHost> makeEmbeddedTorrentHost(std::shared_ptr<i2pd::client::ClientDestination> dest,
     const TorrentHostConfig& config, std::shared_ptr<const void> lanes)
