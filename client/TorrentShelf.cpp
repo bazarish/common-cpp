@@ -52,6 +52,8 @@ constexpr char kPathSeparator = '/';
 // What i2pd's Torrent::AdjustName changes in a name another client saves.
 constexpr std::string_view kNotInTorrentNames = "\\:<>\"|?*";
 constexpr unsigned char kFirstPrintable = 0x20;
+constexpr std::string_view kStateDirLabel = "bazarish torrent state ";
+constexpr std::size_t kStateDirNameBytes = 16;
 // The trackers i2pd-android offers, by b32: the embedded router keeps no address book.
 constexpr std::array<std::string_view, 4> kPublicTrackers{
     "http://w7tpbzncbcocrqtwwm3nezhnnsw4ozadvi2hmvzdhrqzfxfum7wa.b32.i2p/a",  // opentracker.dg2.i2p
@@ -190,6 +192,14 @@ bazarish::i2p::DhtNode dhtNodeFromJson(const nlohmann::json& json)
         throw std::invalid_argument("a DHT node is a plain b32 and a port");
     }
     return node;
+}
+
+// A file's id is its message's, chosen by the sender: only its digest names a folder.
+std::string stateDirName(const std::string& fileId)
+{
+    const std::string labelled = std::string(kStateDirLabel) + fileId;
+    const Bytes digest = sha256(Bytes(labelled.begin(), labelled.end()));
+    return toHex(Bytes(digest.begin(), digest.begin() + kStateDirNameBytes));
 }
 
 std::shared_ptr<const TorrentCipher> cipherOf(const std::string& key)
@@ -1063,7 +1073,7 @@ std::optional<std::string> TorrentShelf::dropHeld(const std::string& fileId)
         removeStoredMedia(entry->note);
     }
     std::error_code ignored;
-    std::filesystem::remove_all(stateRoot_ / entry->fileId, ignored);
+    std::filesystem::remove_all(stateRoot_ / stateDirName(entry->fileId), ignored);
     save();
     return entry->peer;
 }
@@ -1090,7 +1100,7 @@ void TorrentShelf::open(Entry& entry)
     bazarish::i2p::TorrentHostConfig config;
     config.label = entry.kind == kKindShare ? "Shared file" : "Fetched file";
     config.accountLabel = accountLabel_;
-    config.stateDir = stateRoot_ / entry.fileId;
+    config.stateDir = stateRoot_ / stateDirName(entry.fileId);
     config.dht = true;
     config.trackers.assign(kPublicTrackers.begin(), kPublicTrackers.end());
     config.trackers.insert(config.trackers.end(), entry.trackers.begin(), entry.trackers.end());

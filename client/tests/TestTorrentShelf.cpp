@@ -292,6 +292,16 @@ try {
         CHECK(saved.text() == "[]");
         CHECK(!fetcher.drop("f1"));
 
+        const std::filesystem::path victim = dir.path() / "victim";
+        std::filesystem::create_directories(victim);
+        std::ofstream(victim / "keep.bin", std::ios::binary) << "kept";
+        for (const std::string& hostileId : {victim.string(), std::string("../victim")}) {
+            fetcher.fetch(hostileId, "alice", shared.ticket, "report.bin", shared.sha256, shared.size, {}, dest, false);
+            CHECK(fetcher.drop(hostileId));
+            CHECK(std::filesystem::exists(victim / "keep.bin"));
+        }
+        std::printf("TestTorrentShelf: a message's id never names a folder outside the shelf\n");
+
         const std::filesystem::path kept = dir.path() / "store" / "v1";
         const auto keep = [&]() {
             fetcher.fetchMedia("v1", "alice", shared.ticket, "report.bin", shared.sha256, shared.size, kept);
