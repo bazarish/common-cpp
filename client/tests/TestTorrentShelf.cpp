@@ -470,6 +470,12 @@ try {
         CHECK(passed->files.empty());
         CHECK(passed->ticket.infoHash == seen.find("f2")->ticket.infoHash);
         CHECK(passed->ticket.peers == seen.find("f2")->ticket.peers);
+        lapsing.pause("f2");
+        lapsing.seedAsked(seen.find("f2")->ticket.infoHash);
+        CHECK(itemOf(lapsing, "f2")->state.phase == i2p::TorrentPhase::eStopped);
+        lapsing.resume("f2");
+        CHECK(itemOf(lapsing, "f2")->state.phase != i2p::TorrentPhase::eStopped);
+        std::printf("TestTorrentShelf: a peer's ask to seed does not undo a pause\n");
         std::filesystem::remove(lapse);
         lapsing.seedAgain("f2");
         CHECK(events.saw("f2", TransferStage::eFileMissing));

@@ -321,6 +321,8 @@ struct TorrentShelf::Entry {
     bool done = false;
     bool mine = false;
     bool stopped = false;
+    // Stopped by the user: a peer's ask does not seed it again.
+    bool paused = false;
     bool stored = false;
     // A fetch played while it comes; empty for any other.
     std::filesystem::path note;
@@ -486,13 +488,14 @@ void TorrentShelf::restore(const std::string& saved)
         entry->stamp = item.value("stamp", std::int64_t{0});
         entry->lost = static_cast<DataLoss>(item.value("lost", 0));
         entry->stopped = item.at("stopped").get<bool>();
+        entry->paused = item.value("paused", false);
         entry->error = item.at("error").get<std::string>();
         entry->seedUntilMs = item.at("seedUntil").get<std::int64_t>();
         entry->addedAtMs = item.at("addedAt").get<std::int64_t>();
         entry->stored = item.value("stored", false);
         entry->note = pathFromUtf8(item.value("note", std::string()));
         entry->endless = item.value("forever", false);
-        if (entry->endless && entry->error.empty() && entry->lost == DataLoss::eNone) {
+        if (entry->endless && !entry->paused && entry->error.empty() && entry->lost == DataLoss::eNone) {
             entry->stopped = false;
         }
         entry->cipher = entry->stored ? nullptr : cipherOf(entry->ticket.key);
@@ -746,6 +749,7 @@ std::optional<SharedFile> TorrentShelf::pass(const std::string& id)
             return std::nullopt;
         }
         entry->stopped = false;
+        entry->paused = false;
         open(*entry);
     }
     if (!entry->listedOnly()) {
@@ -797,6 +801,10 @@ void TorrentShelf::seedAsked(const std::string& infoHash)
         }
         entry = found->second;
     }
+    if (entry->paused) {
+        bazarish::log::info("torrents: a peer asked to seed {}, which the user paused", entry->fileId);
+        return;
+    }
     reseed(*entry, nowMillis());
 }
 
@@ -819,6 +827,7 @@ void TorrentShelf::reseed(Entry& entry, const std::int64_t nowMs)
     entry.lost = DataLoss::eNone;
     entry.seedUntilMs = std::max(entry.seedUntilMs, nowMs + kSeedForMs);
     entry.stopped = false;
+    entry.paused = false;
     entry.error.clear();
     save();
     reportSeeding(entry);
@@ -918,6 +927,7 @@ void TorrentShelf::pause(const std::string& fileId)
         return;
     }
     halt(*entry, {});
+    entry->paused = true;
     save();
     if (entry->seedsData()) {
         reportSeeding(*entry);
@@ -946,6 +956,7 @@ void TorrentShelf::resume(const std::string& fileId)
         }
     }
     entry->stopped = false;
+    entry->paused = false;
     save();
 }
 
@@ -1234,6 +1245,7 @@ bool TorrentShelf::settle(const std::shared_ptr<Entry>& entry, const std::int64_
                 entry->matchedAtMs = nowMs;
                 if (work->resume) {
                     entry->stopped = false;
+                    entry->paused = false;
                     entry->error.clear();
                     if (entry->seedsData()) {
                         entry->seedUntilMs = std::max(entry->seedUntilMs, nowMs + kSeedForMs);
@@ -1478,6 +1490,7 @@ void TorrentShelf::save()
                 {"stamp", entry->stamp},
                 {"lost", static_cast<int>(entry->lost)},
                 {"stopped", entry->stopped},
+                {"paused", entry->paused},
                 {"error", entry->error},
                 {"seedUntil", entry->seedUntilMs},
                 {"forever", entry->endless},
