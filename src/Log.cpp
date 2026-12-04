@@ -17,15 +17,21 @@ bazarish::log::Tap gTap;
 
 const bool kUnderJournald = std::getenv("JOURNAL_STREAM") != nullptr;
 
+// RFC 5424 severities.
+constexpr int kSyslogError = 3;
+constexpr int kSyslogWarning = 4;
+constexpr int kSyslogInformational = 6;
+constexpr int kSyslogDebug = 7;
+
 int syslogPriority(const bazarish::log::Level level)
 {
     switch (level) {
-        case bazarish::log::Level::eError: return 3;
-        case bazarish::log::Level::eWarn:  return 4;
-        case bazarish::log::Level::eInfo:  return 6;
-        case bazarish::log::Level::eDebug: return 7;
+        case bazarish::log::Level::eError: return kSyslogError;
+        case bazarish::log::Level::eWarn:  return kSyslogWarning;
+        case bazarish::log::Level::eInfo:  return kSyslogInformational;
+        case bazarish::log::Level::eDebug: return kSyslogDebug;
     }
-    return 6;
+    return kSyslogInformational;
 }
 
 std::string_view levelTag(const bazarish::log::Level level)

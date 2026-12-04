@@ -13,6 +13,7 @@
 #include <openssl/ssl.h>
 #include <openssl/x509.h>
 
+#include <chrono>
 #include <memory>
 #include <stdexcept>
 
@@ -25,7 +26,8 @@ namespace {
 constexpr const char* kCertificateName = "ops-cert.pem";
 constexpr const char* kKeyName = "ops-key.pem";
 constexpr const char* kSubject = "bazarish";
-constexpr long kValiditySeconds = 10 * 365 * 24 * 60 * 60;
+constexpr std::chrono::years kValidity{10};
+constexpr long kValiditySeconds = std::chrono::duration_cast<std::chrono::seconds>(kValidity).count();
 constexpr std::size_t kSerialBytes = 16;
 
 using ossl::BioPtr;

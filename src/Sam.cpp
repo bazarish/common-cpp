@@ -327,7 +327,7 @@ Socket openLocalUdpSocket(std::uint16_t& boundPort, const sockaddr_in& bridge)
         != 0) {
         throw Error(Result::eI2pError, "SAM: could not tie the datagram socket to the router");
     }
-    // Several threads may wait on one session: whoever loses the race must not block in accept.
+    // Several threads may wait on one session: whoever loses the race must not block in recv.
     setBlocking(fd.get(), false);
     return fd.release();
 }
@@ -358,12 +358,12 @@ Socket openLocalListener(std::uint16_t& boundPort)
     return fd.release();
 }
 
-void writeAllSocket(const Socket socket, const void* data, const std::size_t size)
+void writeAllSocket(const Socket socket, const ByteView data)
 {
-    const auto* cursor = static_cast<const unsigned char*>(data);
     std::size_t sent = 0;
-    while (sent < size) {
-        const std::ptrdiff_t written = socketWrite(socket, cursor + sent, size - sent);
+    while (sent < data.size()) {
+        const ByteView rest = data.subspan(sent);
+        const std::ptrdiff_t written = socketWrite(socket, rest.data(), rest.size());
         if (written <= 0) {
             throw Error(Result::eI2pError, "SAM: the connection went away while writing");
         }
@@ -478,7 +478,7 @@ bool hasReplyPrefix(const std::string& line, const std::string& prefix)
 std::map<std::string, std::string> commandSocket(
     const Socket socket, const std::string& line, const std::string& expectedPrefix)
 {
-    writeAllSocket(socket, line.data(), line.size());
+    writeAllSocket(socket, viewOf(line));
     const std::string reply = readLineSocket(socket);
     if (!hasReplyPrefix(reply, expectedPrefix)) {
         throw Error(Result::eUnknown, "SAM: unexpected reply: " + reply);
@@ -622,8 +622,7 @@ std::string probe(const RouterAddress& router)
     }
     std::string reply;
     try {
-        const std::string hello = kHelloCommand;
-        writeAllSocket(control.get(), hello.data(), hello.size());
+        writeAllSocket(control.get(), viewOf(kHelloCommand));
         reply = readLineSocket(control.get());
     } catch (const ReplyTooLong& error) {
         throw ProbeFailed(ProbeFailure::eMalformed, error.what());
@@ -684,7 +683,7 @@ void Stream::writeAll(const ByteView data)
     if (socket_ == kInvalidSocket) {
         throw Error(Result::eI2pError, "SAM: write to a closed stream");
     }
-    writeAllSocket(socket_, data.data(), data.size());
+    writeAllSocket(socket_, data);
 }
 
 std::size_t Stream::pendingBytes() const

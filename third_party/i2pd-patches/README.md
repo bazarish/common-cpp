@@ -101,6 +101,3 @@ file here.
   its announce; `TorrentsDHT::Persist`, the port and nodes saved before `Stop`;
   `TorrentStorage`, a torrent's bytes read and written at the torrent offset somewhere
   other than files here, so a gateway runs a torrent whose files stay with its client.
-- `0009-libi2pd-reseed-exchange-deadline.patch` - every step of a reseed exchange after
-  the connection ends at `RESEED_EXCHANGE_TIMEOUT`: a reseed host that accepted TCP and
-  then stayed silent held `NetDb::Start` inside `StartI2P` forever. Offer upstream.

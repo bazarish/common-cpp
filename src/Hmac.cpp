@@ -1,6 +1,8 @@
 // Bazarish project (c) 2026
 #include "bazarish/Hmac.hpp"
 
+#include "bazarish/Bytes.hpp"
+
 #include <openssl/crypto.h>
 #include <openssl/evp.h>
 #include <openssl/params.h>
@@ -13,7 +15,7 @@ namespace bazarish::service {
 
 namespace {
 
-std::string hmacHex(const unsigned char* const key, const std::size_t keySize, const std::string& data)
+std::string hmacHex(const ByteView key, const std::string& data)
 {
     const std::unique_ptr<EVP_MAC, decltype(&EVP_MAC_free)> mac(
         EVP_MAC_fetch(nullptr, "HMAC", nullptr), &EVP_MAC_free);
@@ -33,7 +35,7 @@ std::string hmacHex(const unsigned char* const key, const std::size_t keySize, c
     unsigned char out[EVP_MAX_MD_SIZE];
     std::size_t outLen = 0;
     const bool ok
-        = EVP_MAC_init(ctx.get(), key, keySize, params)
+        = EVP_MAC_init(ctx.get(), key.data(), key.size(), params)
             == 1
         && EVP_MAC_update(
                ctx.get(), reinterpret_cast<const unsigned char*>(data.data()), data.size())
@@ -42,26 +44,19 @@ std::string hmacHex(const unsigned char* const key, const std::size_t keySize, c
     if (!ok) {
         throw std::runtime_error("HMAC computation failed");
     }
-    static const char* const kHex = "0123456789abcdef";
-    std::string hex;
-    hex.reserve(outLen * 2);
-    for (std::size_t i = 0; i < outLen; ++i) {
-        hex.push_back(kHex[out[i] >> 4]);
-        hex.push_back(kHex[out[i] & 0x0f]);
-    }
-    return hex;
+    return toHex(Bytes(out, out + outLen));
 }
 
 }  // namespace
 
 std::string hmacSha256Hex(const std::string& key, const std::string& data)
 {
-    return hmacHex(reinterpret_cast<const unsigned char*>(key.data()), key.size(), data);
+    return hmacHex(viewOf(key), data);
 }
 
 std::string hmacSha256Hex(const SecretBytes& key, const std::string& data)
 {
-    return hmacHex(key.bytes().data(), key.size(), data);
+    return hmacHex(key.bytes(), data);
 }
 
 bool constantTimeEqual(const std::string& a, const std::string& b)
