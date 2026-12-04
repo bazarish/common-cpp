@@ -4118,20 +4118,28 @@ void Session::sendSharedFiles()
         if (!file.has_value()) {
             continue;
         }
-        nlohmann::json body{
-            {"name", pending.name},
-            {"size", file->size},
-            {"sha256", file->sha256},
-            {"mime", pending.mime},
-            {"torrent", torrentTicketToJson(withSeeders(file->ticket, pending.peer))},
-        };
-        if (!file->files.empty()) {
-            body["files"] = folderFilesToJson(file->files);
+        try {
+            nlohmann::json body{
+                {"name", pending.name},
+                {"size", file->size},
+                {"sha256", file->sha256},
+                {"mime", pending.mime},
+                {"torrent", torrentTicketToJson(withSeeders(file->ticket, pending.peer))},
+            };
+            if (!file->files.empty()) {
+                body["files"] = folderFilesToJson(file->files);
+            }
+            nlohmann::json inner = envelope(pending.type, id, {{"file", std::move(body)}});
+            addMediaExtras(inner, 0, pending.extras);
+            addReferences(inner, pending.replyTo, pending.forwarded, pending.after);
+            sendContent(pending.peer, std::move(inner), pending.watch, /*establishOnFirstReply=*/true, userAct());
+        } catch (const std::exception& error) {
+            bazarish::log::warn("a shared file's message was not sent: {}", error.what());
+            torrents_->drop(id);
+            emitTransferTo(*transfers_, TransferEvent{id, pending.peer, TransferState::eFailed, 0, file->size,
+                                            error.what(), TransferStage::eNone, causeOf(error)});
+            continue;
         }
-        nlohmann::json inner = envelope(pending.type, id, {{"file", std::move(body)}});
-        addMediaExtras(inner, 0, pending.extras);
-        addReferences(inner, pending.replyTo, pending.forwarded, pending.after);
-        sendContent(pending.peer, std::move(inner), pending.watch, /*establishOnFirstReply=*/true, userAct());
         handToSeeders(*file, pending.peer, pending.name, pending.mime);
     }
 }
