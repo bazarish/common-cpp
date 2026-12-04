@@ -39,6 +39,8 @@ int main(int argc, char** argv)
     bazarish::i2p::EndpointConfig serverCfg{transient, bazarish::i2p::Privacy::eMax, 3, true};
     bazarish::i2p::EndpointConfig clientCfg{
         bazarish::i2p::Keys::generate(), bazarish::i2p::Privacy::eMax, 3, true};
+    serverCfg.traffic = bazarish::i2p::Traffic::eRaw;
+    clientCfg.traffic = bazarish::i2p::Traffic::eRaw;
     auto server = router.createEndpoint(serverCfg);
     auto client = router.createEndpoint(clientCfg);
     std::printf("[smoke] server addr=%s offline=%d covered=%d sameAddr=%d\n",

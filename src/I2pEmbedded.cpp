@@ -96,6 +96,23 @@ constexpr std::uint8_t kPathEcho = 2;
 constexpr std::size_t kPathProbeIdOffset = 1;
 constexpr std::size_t kPathProbeBytes = kPathProbeIdOffset + sizeof(std::uint64_t);
 constexpr std::chrono::seconds kPathPeerActive{5};
+constexpr std::size_t kMaxQueuedDatagrams = 256;
+
+template <typename Queue>
+void pushBounded(Queue& queue, typename Queue::value_type item)
+{
+    if (queue.size() >= kMaxQueuedDatagrams) {
+        queue.pop_front();
+    }
+    queue.push_back(std::move(item));
+}
+
+void requireDatagrams(const std::shared_ptr<i2pd::datagram::DatagramDestination>& datagram)
+{
+    if (!datagram) {
+        throw std::logic_error("bazarish::i2p: a destination that carries streams takes no datagrams");
+    }
+}
 
 // libi2pd's crypto state must be initialised once before any key operation.
 void ensureCryptoInit()
@@ -907,7 +924,7 @@ std::unique_ptr<backend::StreamBackend> EmbeddedEndpoint::accept(
 
 void EmbeddedEndpoint::sendDatagram(const std::string& host, const ByteView data)
 {
-    if (!datagram) { return; }
+    requireDatagrams(datagram);
     const std::shared_ptr<i2pd::datagram::DatagramDestination> sender = datagram;
     std::vector<std::uint8_t> copy(data.begin(), data.end());
     const auto sendTo = [this, &sender, &copy](const i2pd::data::IdentHash& to)
@@ -949,6 +966,7 @@ void EmbeddedEndpoint::sendDatagram(const std::string& host, const ByteView data
 
 Datagram EmbeddedEndpoint::receiveDatagram(const std::chrono::milliseconds timeout)
 {
+    requireDatagrams(datagram);
     std::unique_lock<std::mutex> lock(dgMutex);
     if (!dgCv.wait_for(lock, timeout, [this] { return !dgQueue.empty() || *stopped; })
         || dgQueue.empty())
@@ -963,7 +981,7 @@ Datagram EmbeddedEndpoint::receiveDatagram(const std::chrono::milliseconds timeo
 
 void EmbeddedEndpoint::sendRawDatagram(const std::string& host, const ByteView data)
 {
-    if (!datagram) { return; }
+    requireDatagrams(datagram);
     // libi2pd keeps a destination's garlic state for the one thread that runs it.
     boost::asio::post(dest->GetService(),
         [destination = dest, sender = datagram, targets = rawTargets, host,
@@ -1127,6 +1145,7 @@ void EmbeddedEndpoint::answerPathProbe(const ByteView frame)
 
 std::vector<std::uint8_t> EmbeddedEndpoint::receiveRawDatagram(std::chrono::milliseconds timeout)
 {
+    requireDatagrams(datagram);
     std::unique_lock<std::mutex> lock(rawMutex);
     if (!rawCv.wait_for(lock, timeout, [this] { return !rawQueue.empty() || *stopped; })
         || rawQueue.empty())
@@ -1828,6 +1847,10 @@ std::shared_ptr<backend::EndpointBackend> EmbeddedRouter::createEndpoint(
         held->acceptCv.notify_one();
     });
 
+    if (config.traffic != Traffic::eRaw)
+    {
+        return impl;
+    }
     impl->datagram = impl->dest->CreateDatagramDestination();
     impl->datagram->SetReceiver([weak](const i2pd::data::IdentityEx& from, std::uint16_t,
         std::uint16_t, const std::uint8_t* buf, std::size_t len, const i2pd::util::Mapping*)
@@ -1839,7 +1862,7 @@ std::shared_ptr<backend::EndpointBackend> EmbeddedRouter::createEndpoint(
         incoming.payload.assign(buf, buf + len);
         {
             std::lock_guard<std::mutex> lock(held->dgMutex);
-            held->dgQueue.push_back(std::move(incoming));
+            pushBounded(held->dgQueue, std::move(incoming));
         }
         held->dgCv.notify_one();
     });
@@ -1850,7 +1873,7 @@ std::shared_ptr<backend::EndpointBackend> EmbeddedRouter::createEndpoint(
         if (!held) { return; }
         {
             std::lock_guard<std::mutex> lock(held->rawMutex);
-            held->rawQueue.emplace_back(buf, buf + len);
+            pushBounded(held->rawQueue, std::vector<std::uint8_t>(buf, buf + len));
         }
         held->rawCv.notify_one();
     });

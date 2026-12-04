@@ -12,6 +12,7 @@
 #include <chrono>
 #include <filesystem>
 #include <future>
+#include <memory>
 
 namespace fs = std::filesystem;
 
@@ -50,6 +51,16 @@ try {
         CHECK(!::i2p::transport::transports.IsOnline());
         bazarish::i2p::networkChanged();
         CHECK(::i2p::transport::transports.IsOnline());
+
+        {
+            const std::shared_ptr<bazarish::i2p::Endpoint> streams = router.createEndpoint({});
+            CHECK_THROWS(streams->sendRawDatagram(streams->routingHost(), bazarish::ByteView()));
+            CHECK_THROWS(streams->receiveRawDatagram(std::chrono::milliseconds::zero()));
+            bazarish::i2p::EndpointConfig rawConfig;
+            rawConfig.traffic = bazarish::i2p::Traffic::eRaw;
+            const std::shared_ptr<bazarish::i2p::Endpoint> raw = router.createEndpoint(rawConfig);
+            CHECK(raw->receiveRawDatagram(std::chrono::milliseconds::zero()).empty());
+        }
 
         router.stop();
         CHECK(!router.running());
