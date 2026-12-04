@@ -467,6 +467,7 @@ try {
         }));
         const std::optional<SharedFile> passed = lapsing.pass("f2");
         CHECK(passed.has_value() && passed->name == "report.bin" && !passed->ticket.key.empty());
+        CHECK(passed->files.empty());
         CHECK(passed->ticket.infoHash == seen.find("f2")->ticket.infoHash);
         CHECK(passed->ticket.peers == seen.find("f2")->ticket.peers);
         std::filesystem::remove(lapse);

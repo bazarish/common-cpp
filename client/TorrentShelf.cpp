@@ -760,8 +760,9 @@ std::optional<SharedFile> TorrentShelf::pass(const std::string& id)
     shared.name = entry->name.empty() ? entry->state.name : entry->name;
     shared.sha256 = entry->sha256;
     shared.size = size;
-    shared.files = entry->files.empty() && entry->state.folder ? filesUnder(entry->state.root, entry->state.files)
-                                                               : entry->files;
+    shared.files = entry->files.empty() && entry->cipher == nullptr && entry->state.folder
+        ? filesUnder(entry->state.root, entry->state.files)
+        : entry->files;
     shared.torrentFile = entry->torrentFile;
     requireFitsMessage(shared.files);
     return shared;
