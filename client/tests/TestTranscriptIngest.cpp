@@ -7,6 +7,8 @@
 
 #include "TestUtil.hpp"
 
+#include <bazarish/Limits.hpp>
+
 #include <algorithm>
 #include <chrono>
 #include <cstdint>
@@ -29,6 +31,8 @@ constexpr const char* kPeer = "peer";
 constexpr const char* kPeerDevice = "peerdev234";
 constexpr const char* kOtherOwnDevice = "tabdev2345";
 constexpr std::int64_t kDeliveryLagMs = 3000;
+// Far above a linear pass over a message, far below a quadratic one.
+constexpr std::chrono::seconds kMentionFloodLimit{5};
 
 class Notes final : public IngestNotes {
 public:
@@ -168,6 +172,15 @@ void checkMentionRules()
     CHECK(mentioned("x\xC2\xA0@Anna", names) == Names{"Anna"});
     const std::vector<MentionSpan> spans = findMentions("hey @Anna_Maria.", names);
     CHECK(spans.size() == 1 && spans[0].offset == 4 && spans[0].length == 11);
+    std::string opened;
+    while (opened.size() < kMaxMessagePayloadBytes) {
+        opened += "(@";
+    }
+    const auto floodStarted = std::chrono::steady_clock::now();
+    CHECK(mentioned("@" + std::string(kMaxMessagePayloadBytes, '.'), names).empty());
+    CHECK(mentioned(opened, names).empty());
+    CHECK(mentioned("@Anna" + std::string(kMaxMessagePayloadBytes, '.'), names) == Names{"Anna"});
+    CHECK(std::chrono::steady_clock::now() - floodStarted < kMentionFloodLimit);
     CHECK(mentionsName("ping @Me", {}, "Me"));
     CHECK(!mentionsName("ping @Me", {"Me"}, ""));
 

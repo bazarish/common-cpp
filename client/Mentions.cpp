@@ -4,7 +4,9 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <functional>
 #include <map>
+#include <string_view>
 #include <utility>
 
 namespace bazarish::client {
@@ -123,10 +125,14 @@ std::string mentionForm(const std::string& name)
 std::vector<MentionSpan> findMentions(
     const std::string& text, const std::vector<std::string>& names)
 {
-    std::map<std::string, std::string> byForm;
+    std::map<std::string, std::string, std::less<>> byForm;
+    std::size_t longestForm = 0;
     for (const std::string& name : names) {
-        byForm.emplace(mentionForm(name), name);
+        std::string form = mentionForm(name);
+        longestForm = std::max(longestForm, form.size());
+        byForm.emplace(std::move(form), name);
     }
+    const std::string_view view(text);
     std::vector<MentionSpan> spans;
     bool opens = true;
     std::size_t at = 0;
@@ -139,17 +145,25 @@ std::vector<MentionSpan> findMentions(
         }
         const std::size_t runStart = at + 1;
         std::size_t runEnd = runStart;
+        bool closable = true;
         while (runEnd < text.size()) {
             const Point next = pointAt(text, runEnd);
             if (isWhiteSpace(next.value)) {
+                break;
+            }
+            // Past the longest form a mention is followed only by closers.
+            if (runEnd - runStart >= longestForm && !isOneOf(kClosers, next.value)) {
+                closable = false;
                 break;
             }
             runEnd += next.bytes;
         }
         std::size_t candidateEnd = runEnd;
         bool found = false;
-        while (candidateEnd > runStart) {
-            const auto named = byForm.find(text.substr(runStart, candidateEnd - runStart));
+        while (closable && candidateEnd > runStart) {
+            const auto named = candidateEnd - runStart <= longestForm
+                ? byForm.find(view.substr(runStart, candidateEnd - runStart))
+                : byForm.end();
             if (named != byForm.end()) {
                 spans.push_back({at, candidateEnd - at, named->second});
                 found = true;
