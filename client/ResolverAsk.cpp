@@ -3,6 +3,7 @@
 
 #include "LinkFailure.hpp"
 
+#include <bazarish/Certificates.hpp>
 #include <bazarish/JsonRead.hpp>
 #include <bazarish/ResolverChannel.hpp>
 
@@ -26,9 +27,14 @@ std::mutex& heldKeysMutex()
     return mutex;
 }
 
-std::map<std::string, Bytes>& heldKeys()
+struct HeldKey {
+    Bytes publicDer;
+    std::int64_t notAfter = 0;
+};
+
+std::map<std::string, HeldKey>& heldKeys()
 {
-    static std::map<std::string, Bytes> keys;
+    static std::map<std::string, HeldKey> keys;
     return keys;
 }
 
@@ -47,11 +53,14 @@ Key fetchChannelKey(const ResolverCoordinate& resolver, const FetchTransport& tr
         throw LinkError(LinkFailure::eServerRefused, reason);
     }
     std::optional<Key> checked;
+    std::int64_t notAfter = 0;
     try {
         const nlohmann::json held
             = parseJson(std::string(answer.sealed.begin(), answer.sealed.end()));
-        checked = verifyChannelKey(fromBase64(held.at("key").get<std::string>()),
-            fromBase64(held.at("delegation").get<std::string>()), resolver.rootFingerprint, now);
+        const Bytes delegation = fromBase64(held.at("delegation").get<std::string>());
+        checked = verifyChannelKey(
+            fromBase64(held.at("key").get<std::string>()), delegation, resolver.rootFingerprint, now);
+        notAfter = DelegationCertificate::verify(delegation).notAfter;
     } catch (const std::exception& error) {
         std::string reason = "the alias registry's channel key does not read: ";
         reason += error.what();
@@ -59,18 +68,22 @@ Key fetchChannelKey(const ResolverCoordinate& resolver, const FetchTransport& tr
     }
     Key key = std::move(*checked);
     const std::lock_guard<std::mutex> lock(heldKeysMutex());
-    heldKeys().insert_or_assign(keyIndex(resolver), key.publicDer());
+    heldKeys().insert_or_assign(keyIndex(resolver), HeldKey{key.publicDer(), notAfter});
     return key;
 }
 
-std::optional<Key> heldKey(const ResolverCoordinate& resolver)
+std::optional<Key> heldKey(const ResolverCoordinate& resolver, const std::int64_t now)
 {
     const std::lock_guard<std::mutex> lock(heldKeysMutex());
     const auto found = heldKeys().find(keyIndex(resolver));
     if (found == heldKeys().end()) {
         return std::nullopt;
     }
-    return Key::fromPublicDer(found->second);
+    if (now > found->second.notAfter) {
+        heldKeys().erase(found);
+        return std::nullopt;
+    }
+    return Key::fromPublicDer(found->second.publicDer);
 }
 
 FetchOutcome outcomeOf(const ChannelReply& reply)
@@ -99,7 +112,7 @@ FetchOutcome outcomeOf(const ChannelReply& reply)
 FetchOutcome askResolver(const ResolverCoordinate& resolver, const FetchTransport& transport,
     const std::string& op, const Bytes& body, const std::int64_t now)
 {
-    std::optional<Key> held = heldKey(resolver);
+    std::optional<Key> held = heldKey(resolver, now);
     const bool wasHeld = held.has_value();
     const Key key = wasHeld ? std::move(*held) : fetchChannelKey(resolver, transport, now);
     SealedChannelRequest sealed = sealChannelRequest({op, body}, key);
