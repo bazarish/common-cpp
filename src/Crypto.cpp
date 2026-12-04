@@ -9,7 +9,6 @@
 #include <openssl/bio.h>
 #include <nlohmann/json.hpp>
 
-#include <openssl/err.h>
 #include <openssl/core_names.h>
 #include <openssl/evp.h>
 #include <openssl/kdf.h>
@@ -17,7 +16,9 @@
 #include <openssl/pem.h>
 #include <openssl/x509.h>
 
+#include <algorithm>
 #include <array>
+#include <cctype>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -31,15 +32,17 @@ constexpr std::size_t kHashChunkBytes = 64 * 1024;
 
 using bazarish::Bytes;
 
-int passphraseCallback(char* const buffer, const int size, int, void* const userdata)
+// pem_password_cb: a negative length refuses, so an encrypted PEM fails instead of asking a terminal.
+constexpr int kNoPassphrase = -1;
+
+int refusePassphrase(char*, int, int, void*)
 {
-    const auto* const passphrase = static_cast<const std::string*>(userdata);
-    if (passphrase == nullptr || passphrase->empty() || buffer == nullptr
-        || passphrase->size() > static_cast<std::size_t>(size)) {
-        return -1;
-    }
-    std::memcpy(buffer, passphrase->data(), passphrase->size());
-    return static_cast<int>(passphrase->size());
+    return kNoPassphrase;
+}
+
+bool blank(const bazarish::ByteView text)
+{
+    return std::all_of(text.begin(), text.end(), [](const unsigned char c) { return std::isspace(c) != 0; });
 }
 
 bazarish::KeyPtr generateNamed(const char* const algorithm)
@@ -125,33 +128,38 @@ Key Key::fromRawX25519Private(const Bytes& rawPrivate)
     return Key(KeyPtr(key), true);
 }
 
-Key Key::fromPrivatePem(const std::string& pem, const std::string& passphrase)
+Key Key::fromPrivatePem(const std::string& pem)
 {
-    return fromPemBuffer(pem.data(), pem.size(), passphrase);
+    return fromPemBuffer(viewOf(pem));
 }
 
 Key Key::fromPrivatePem(const SecretBytes& pem)
 {
-    return fromPemBuffer(pem.bytes().data(), pem.size(), {});
+    return fromPemBuffer(pem.bytes());
 }
 
-Key Key::fromPemBuffer(const void* const pem, const std::size_t size, const std::string& passphrase)
+Key Key::fromPemBuffer(const ByteView pem)
 {
-    const BioPtr bio(BIO_new_mem_buf(pem, static_cast<int>(size)));
+    const BioPtr bio(BIO_new_mem_buf(pem.data(), static_cast<int>(pem.size())));
     if (bio == nullptr) {
         throw std::runtime_error("BIO_new_mem_buf failed");
     }
-    void* const password = const_cast<std::string*>(&passphrase);
-    EVP_PKEY* const key = PEM_read_bio_PrivateKey(bio.get(), nullptr, passphraseCallback, password);
-    if (key == nullptr) {
+    KeyPtr first(PEM_read_bio_PrivateKey(bio.get(), nullptr, refusePassphrase, nullptr));
+    if (first == nullptr) {
         throw std::runtime_error("PEM_read_bio_PrivateKey failed");
     }
-    EVP_PKEY* const second = PEM_read_bio_PrivateKey(bio.get(), nullptr, passphraseCallback, password);
-    if (second == nullptr) {
-        ERR_clear_error();
-        return Key(KeyPtr(key), true);
+    const int left = BIO_pending(bio.get());
+    if (left < 0) {
+        throw std::runtime_error("BIO_pending failed");
     }
-    return Key(KeyPtr(key), KeyPtr(second), true);
+    if (blank(pem.last(static_cast<std::size_t>(left)))) {
+        return Key(std::move(first), true);
+    }
+    KeyPtr second(PEM_read_bio_PrivateKey(bio.get(), nullptr, refusePassphrase, nullptr));
+    if (second == nullptr) {
+        throw std::runtime_error("PEM: the key after the first one does not read");
+    }
+    return Key(std::move(first), std::move(second), true);
 }
 
 namespace {
@@ -163,18 +171,18 @@ constexpr const char* kSealingPairTag = "bzsk1";
 namespace {
 
 // One key has one encoding: anything but its canonical DER would give it a second fingerprint.
-KeyPtr exactPublicKey(const unsigned char* const der, const std::size_t size)
+KeyPtr exactPublicKey(const ByteView der)
 {
-    const unsigned char* cursor = der;
-    KeyPtr key(d2i_PUBKEY(nullptr, &cursor, static_cast<long>(size)));
-    if (key == nullptr || cursor != der + size) {
+    const unsigned char* cursor = der.data();
+    KeyPtr key(d2i_PUBKEY(nullptr, &cursor, static_cast<long>(der.size())));
+    if (key == nullptr || cursor != der.data() + der.size()) {
         throw std::runtime_error("a public key does not parse as exactly one DER key");
     }
     unsigned char* encoded = nullptr;
     const int length = i2d_PUBKEY(key.get(), &encoded);
     const ossl::BlockPtr owned(encoded);
-    if (length <= 0 || static_cast<std::size_t>(length) != size
-        || std::memcmp(encoded, der, size) != 0) {
+    if (length <= 0 || static_cast<std::size_t>(length) != der.size()
+        || std::memcmp(encoded, der.data(), der.size()) != 0) {
         throw std::runtime_error("a public key is not in its canonical DER encoding");
     }
     return key;
@@ -192,31 +200,24 @@ Key Key::fromPublicDer(const Bytes& spkiDer)
             if (pair.is_object() && pair.value("t", std::string()) == kSealingPairTag) {
                 const nlohmann::json::binary_t& classical = pair.at("c").get_binary();
                 const nlohmann::json::binary_t& kem = pair.at("q").get_binary();
-                return Key(exactPublicKey(classical.data(), classical.size()),
-                    exactPublicKey(kem.data(), kem.size()), false);
+                return Key(exactPublicKey(classical), exactPublicKey(kem), false);
             }
         }
     }
-    return Key(exactPublicKey(spkiDer.data(), spkiDer.size()), false);
+    return Key(exactPublicKey(spkiDer), false);
 }
 
-std::string Key::privatePem(const std::string& passphrase) const
+std::string Key::privatePem() const
 {
     if (!hasPrivate_) {
         throw std::logic_error("key has no private part");
     }
     const BioPtr bio = makeMemoryBio();
-    const EVP_CIPHER* const cipher = passphrase.empty() ? nullptr : EVP_aes_256_cbc();
-    unsigned char* const pass = passphrase.empty()
-        ? nullptr
-        : reinterpret_cast<unsigned char*>(const_cast<char*>(passphrase.data()));
-    if (PEM_write_bio_PrivateKey(bio.get(), key_.get(), cipher, pass,
-            static_cast<int>(passphrase.size()), nullptr, nullptr)
-        != 1) {
+    if (PEM_write_bio_PrivateKey(bio.get(), key_.get(), nullptr, nullptr, 0, nullptr, nullptr) != 1) {
         throw std::runtime_error("PEM_write_bio_PrivateKey failed");
     }
     const Bytes data = bioToBytes(bio.get());
-    return std::string(data.begin(), data.end()) + (kem_ ? kem_->privatePem(passphrase) : "");
+    return std::string(data.begin(), data.end()) + (kem_ ? kem_->privatePem() : "");
 }
 
 SecretBytes Key::privatePemSecret() const
@@ -612,19 +613,18 @@ Identity Identity::generate()
     return Identity(Key::generateSigning(), Key::generateSigningPq());
 }
 
-Identity Identity::fromPrivatePem(const std::string& pem, const std::string& passphrase)
+Identity Identity::fromPrivatePem(const std::string& pem)
 {
     const BioPtr bio(BIO_new_mem_buf(pem.data(), static_cast<int>(pem.size())));
     if (bio == nullptr) {
         throw std::runtime_error("BIO_new_mem_buf failed");
     }
-    void* const password = const_cast<std::string*>(&passphrase);
-    EVP_PKEY* const first = PEM_read_bio_PrivateKey(bio.get(), nullptr, passphraseCallback, password);
+    EVP_PKEY* const first = PEM_read_bio_PrivateKey(bio.get(), nullptr, refusePassphrase, nullptr);
     if (first == nullptr) {
         throw std::runtime_error("identity PEM: first key unreadable");
     }
     Key classical(KeyPtr(first), true);
-    EVP_PKEY* const second = PEM_read_bio_PrivateKey(bio.get(), nullptr, passphraseCallback, password);
+    EVP_PKEY* const second = PEM_read_bio_PrivateKey(bio.get(), nullptr, refusePassphrase, nullptr);
     if (second == nullptr) {
         throw std::runtime_error("identity PEM: second key unreadable");
     }
@@ -642,9 +642,9 @@ const Key& Identity::pq() const
     return pq_;
 }
 
-std::string Identity::privatePem(const std::string& passphrase) const
+std::string Identity::privatePem() const
 {
-    return classical_.privatePem(passphrase) + pq_.privatePem(passphrase);
+    return classical_.privatePem() + pq_.privatePem();
 }
 
 std::string Identity::fingerprint() const

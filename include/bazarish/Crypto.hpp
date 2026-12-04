@@ -37,12 +37,12 @@ public:
     static Key generateX25519();
     static Key fromRawX25519Private(const Bytes& rawPrivate);
 
-    static Key fromPrivatePem(const std::string& pem, const std::string& passphrase = {});
+    static Key fromPrivatePem(const std::string& pem);
     static Key fromPrivatePem(const SecretBytes& pem);
     static Key fromPublicDer(const Bytes& spkiDer);
 
-    std::string privatePem(const std::string& passphrase = {}) const;
-    // The unencrypted PEM in a buffer that is wiped, written through OpenSSL's secure-memory BIO.
+    std::string privatePem() const;
+    // The PEM in a buffer that is wiped, written through OpenSSL's secure-memory BIO.
     SecretBytes privatePemSecret() const;
     Bytes publicDer() const;
     std::string fingerprint() const;
@@ -59,7 +59,7 @@ private:
     friend class Identity;
 
     explicit Key(KeyPtr key, bool hasPrivate);
-    static Key fromPemBuffer(const void* pem, std::size_t size, const std::string& passphrase);
+    static Key fromPemBuffer(ByteView pem);
     Key(KeyPtr classical, KeyPtr kem, bool hasPrivate);
 
     KeyPtr key_;
@@ -108,12 +108,12 @@ class Identity {
 public:
     static Identity generate();
     // Two PEM blocks: Ed25519 first, ML-DSA second.
-    static Identity fromPrivatePem(const std::string& pem, const std::string& passphrase = {});
+    static Identity fromPrivatePem(const std::string& pem);
     Identity(Key classical, Key pq);
 
     const Key& classical() const;
     const Key& pq() const;
-    std::string privatePem(const std::string& passphrase = {}) const;
+    std::string privatePem() const;
     std::string fingerprint() const;
 
 private:

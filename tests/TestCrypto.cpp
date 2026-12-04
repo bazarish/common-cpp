@@ -4,6 +4,10 @@
 
 #include "TestUtil.hpp"
 
+#include <openssl/bio.h>
+#include <openssl/evp.h>
+#include <openssl/pem.h>
+
 #include <filesystem>
 #include <fstream>
 #include <stdexcept>
@@ -15,6 +19,22 @@ namespace {
 
 // SHA-256("abc") XOR SHA3-256("abc"), computed with Python's hashlib.
 const std::string kAbcKeyDigest = "80e04b18c0e3ea58451d57f3367db29e355c69cda88a28c7f2af1d24e343009f";
+
+std::string encryptedPemOf(const Key& key)
+{
+    std::string passphrase = "correct horse battery staple";
+    BIO* const bio = BIO_new(BIO_s_mem());
+    CHECK(bio != nullptr);
+    CHECK(PEM_write_bio_PrivateKey(bio, key.raw(), EVP_aes_256_cbc(),
+              reinterpret_cast<unsigned char*>(passphrase.data()), static_cast<int>(passphrase.size()), nullptr,
+              nullptr)
+        == 1);
+    char* data = nullptr;
+    const long size = BIO_get_mem_data(bio, &data);
+    std::string pem(data, static_cast<std::size_t>(size));
+    BIO_free(bio);
+    return pem;
+}
 
 }  // namespace
 
@@ -97,20 +117,23 @@ try {
     CHECK(restoredIdentity.fingerprint() == identity.fingerprint());
     CHECK_THROWS(Identity(Key::generateSigningPq(), Key::generateSigning()));
 
-    const std::string passphrase = "correct horse battery staple";
-    const std::string encryptedPem = signing.privatePem(passphrase);
-    CHECK(encryptedPem != signing.privatePem());
+    const std::string encryptedPem = encryptedPemOf(signing);
     CHECK(encryptedPem.find("ENCRYPTED") != std::string::npos);
-    const Key fromEncrypted = Key::fromPrivatePem(encryptedPem, passphrase);
-    CHECK(fromEncrypted.fingerprint() == fingerprint);
-    CHECK_THROWS(Key::fromPrivatePem(encryptedPem, "wrong"));
     CHECK_THROWS(Key::fromPrivatePem(encryptedPem));
+    CHECK_THROWS(Identity::fromPrivatePem(encryptedPem + encryptedPemOf(identity.pq())));
 
-    const std::string encryptedIdentityPem = identity.privatePem(passphrase);
-    const Identity fromEncryptedIdentity
-        = Identity::fromPrivatePem(encryptedIdentityPem, passphrase);
-    CHECK(fromEncryptedIdentity.fingerprint() == identity.fingerprint());
-    CHECK_THROWS(Identity::fromPrivatePem(encryptedIdentityPem, "wrong"));
+    {
+        const std::string pair = Key::generateSealing().privatePem();
+        const std::size_t second = pair.find("-----BEGIN", 1);
+        CHECK(second != std::string::npos);
+        CHECK(Key::fromPrivatePem(pair + "\n").hasKem());
+        CHECK(!Key::fromPrivatePem(pair.substr(0, second) + "\n").hasKem());
+        std::string damaged = pair;
+        damaged[pair.find('\n', second) + 1] = '*';
+        CHECK_THROWS(Key::fromPrivatePem(damaged));
+        CHECK_THROWS(Key::fromPrivatePem(pair.substr(0, pair.rfind("-----END"))));
+        CHECK_THROWS(Key::fromPrivatePem(pair.substr(0, second) + "garbage"));
+    }
 
     const Bytes abc = {'a', 'b', 'c'};
     CHECK(toHex(sha256(abc))
