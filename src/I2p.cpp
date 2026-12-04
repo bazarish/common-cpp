@@ -80,11 +80,6 @@ namespace {
 
 std::atomic<I2pLogLevel> g_i2pLogLevel{I2pLogLevel::eNone};
 std::atomic<std::uint64_t> g_carryReturns{0};
-std::mutex g_carryListenerMutex;
-// Held while the listeners run, so a watch going away waits out a call already under way.
-std::mutex g_carryCalling;
-std::map<std::uint64_t, std::function<void()>> g_carryListeners;
-std::uint64_t g_nextCarryWatch = 0;
 std::atomic<std::uint64_t> g_networkChanges{0};
 std::atomic<std::uint64_t> g_linkLosses{0};
 std::atomic<bool> g_networkDown{false};
@@ -134,19 +129,12 @@ private:
 };
 
 Listeners<> g_lossListeners;
+Listeners<> g_carryListeners;
 Listeners<> g_transportListeners;
 Listeners<> g_activityListeners;
 Listeners<AskedLookup> g_askedLookupListeners;
 std::mutex g_activityMutex;
 shape::ActivityState g_activity;
-
-std::uint64_t addCarryListener(std::function<void()> listener)
-{
-    const std::lock_guard<std::mutex> lock(g_carryListenerMutex);
-    const std::uint64_t id = ++g_nextCarryWatch;
-    g_carryListeners.emplace(id, std::move(listener));
-    return id;
-}
 
 }  // namespace
 
@@ -461,17 +449,13 @@ std::uint64_t backend::userActions()
 }
 
 CarryWatch::CarryWatch(std::function<void()> listener)
-    : id_(addCarryListener(std::move(listener)))
+    : id_(g_carryListeners.add(std::move(listener)))
 {
 }
 
 CarryWatch::~CarryWatch()
 {
-    {
-        const std::lock_guard<std::mutex> lock(g_carryListenerMutex);
-        g_carryListeners.erase(id_);
-    }
-    const std::lock_guard<std::mutex> waited(g_carryCalling);
+    g_carryListeners.remove(id_);
 }
 
 backend::LossWatch::LossWatch(std::function<void()> listener)
@@ -495,17 +479,7 @@ void backend::noteGatewayReach(const bool reachable)
 void backend::noteCarryReturned()
 {
     ++g_carryReturns;
-    const std::lock_guard<std::mutex> calling(g_carryCalling);
-    std::vector<std::function<void()>> listeners;
-    {
-        const std::lock_guard<std::mutex> lock(g_carryListenerMutex);
-        for (const auto& [id, listener] : g_carryListeners) {
-            listeners.push_back(listener);
-        }
-    }
-    for (const std::function<void()>& listener : listeners) {
-        listener();
-    }
+    g_carryListeners.call();
 }
 
 struct Stream::Impl {
