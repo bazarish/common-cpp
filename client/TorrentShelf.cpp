@@ -52,6 +52,7 @@ constexpr char kPathSeparator = '/';
 // What i2pd's Torrent::AdjustName changes in a name another client saves.
 constexpr std::string_view kNotInTorrentNames = "\\:<>\"|?*";
 constexpr unsigned char kFirstPrintable = 0x20;
+constexpr char kTorrentsDirName[] = ".torrents";
 constexpr std::string_view kStateDirLabel = "bazarish torrent state ";
 constexpr std::size_t kStateDirNameBytes = 16;
 // The trackers i2pd-android offers, by b32: the embedded router keeps no address book.
@@ -208,6 +209,11 @@ std::shared_ptr<const TorrentCipher> cipherOf(const std::string& key)
 }
 
 }  // namespace
+
+std::filesystem::path torrentStateDirOf(const std::filesystem::path& accountDb)
+{
+    return accountDb.parent_path() / kTorrentsDirName / accountDb.stem();
+}
 
 std::uint64_t folderSize(const std::vector<FolderFile>& files)
 {

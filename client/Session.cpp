@@ -4285,7 +4285,7 @@ std::shared_ptr<bazarish::i2p::TorrentHost> Session::openGroupDht()
     bazarish::i2p::TorrentHostConfig config;
     config.label = "Group files";
     config.accountLabel = accountLabel();
-    config.stateDir = accountPath_.parent_path() / ".torrents" / accountPath_.stem() / "group-dht";
+    config.stateDir = torrentStateDirOf(accountPath_) / "group-dht";
     config.dht = true;
     fs::create_directories(config.stateDir);
     return router.openTorrents(config, bazarish::i2p::Keys::fromBlob(fromBase64(db_->text(kGroupDhtKeysRow))));
@@ -4330,7 +4330,7 @@ TorrentShelf& Session::torrentShelf()
             throw LocalError(LocalFailure::eNoTorrents,
                 "files over the message limit travel only with an I2P router that runs torrents");
         }
-        torrents_ = std::make_unique<TorrentShelf>(router, accountPath_.parent_path() / ".torrents" / accountPath_.stem(),
+        torrents_ = std::make_unique<TorrentShelf>(router, torrentStateDirOf(accountPath_),
             accountLabel(),
             [registry = std::weak_ptr<TransferRegistry>(transfers_)](const TransferEvent& event) {
                 if (const std::shared_ptr<TransferRegistry> held = registry.lock()) {

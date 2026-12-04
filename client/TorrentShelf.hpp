@@ -37,6 +37,8 @@ struct TorrentTicket {
 nlohmann::json torrentTicketToJson(const TorrentTicket& ticket);
 TorrentTicket torrentTicketFromJson(const nlohmann::json& json);
 
+std::filesystem::path torrentStateDirOf(const std::filesystem::path& accountDb);
+
 // freedesktop.org shared-mime-info: a folder.
 inline constexpr char kFolderMime[] = "inode/directory";
 

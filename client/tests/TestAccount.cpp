@@ -1,7 +1,9 @@
 // Bazarish project (c) 2026
 #include "AccountDb.hpp"
 #include "AccountManager.hpp"
+#include "MediaStore.hpp"
 #include "Session.hpp"
+#include "TorrentShelf.hpp"
 
 #include <bazarish/Bytes.hpp>
 #include "AccountKey.hpp"
@@ -262,8 +264,13 @@ try {
             CHECK(costRefused);
         }
 
+        const fs::path bFile = manager.fileFor(b.id);
+        fs::create_directories(torrentStateDirOf(bFile) / "state");
+        fs::create_directories(mediaDirOf(bFile));
+        std::ofstream(mediaDirOf(bFile) / "kept", std::ios::binary) << "media";
         manager.remove(b.id);
         CHECK(!manager.exists(b.id));
+        CHECK(!fs::exists(torrentStateDirOf(bFile)) && !fs::exists(mediaDirOf(bFile)));
         CHECK(manager.list().size() == 4);
     }
 

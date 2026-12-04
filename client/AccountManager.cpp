@@ -4,6 +4,8 @@
 
 #include "AccountDb.hpp"
 #include "AccountKey.hpp"
+#include "MediaStore.hpp"
+#include "TorrentShelf.hpp"
 
 #include <bazarish/Limits.hpp>
 #include <bazarish/PrivateFile.hpp>
@@ -288,7 +290,10 @@ AccountInfo AccountManager::import(const std::string& name, const fs::path& bund
 
 void AccountManager::remove(const std::string& id)
 {
-    removePair(fileFor(id));
+    const fs::path file = fileFor(id);
+    removePair(file);
+    fs::remove_all(torrentStateDirOf(file));
+    fs::remove_all(mediaDirOf(file));
 }
 
 }  // namespace bazarish::client
