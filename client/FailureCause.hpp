@@ -21,7 +21,6 @@ enum class LocalFailure {
     eAccountTooLarge,
     ePairingBusy,
     eStopped,
-    eStoppedThere,
     eFileGone,
     eFileUnreadable,
     eFileUnwritable,
