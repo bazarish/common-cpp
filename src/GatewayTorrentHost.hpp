@@ -73,6 +73,8 @@ private:
         std::filesystem::path root;
         bool folder = false;
         std::optional<TorrentState> state;
+        // Why the files its info named were not taken; the torrent reads as failed.
+        std::string refusal;
     };
 
     void ask(gateway::FrameType type, const nlohmann::json& body);
@@ -83,6 +85,8 @@ private:
     std::pair<Bytes, bool> checkParts(const Held& held) const;
     // False until the torrent's info is known.
     bool place(Held& held) const;
+    // A torrent added by its hash puts its files where nothing is yet; gives why not, or nothing.
+    std::string placeArrived(Held& held) const;
     static bool whole(const Held& held);
     static bool anyPart(const Held& held);
     static void reserve(const Held& held);

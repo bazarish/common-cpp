@@ -214,6 +214,7 @@ public:
             }
         }
         torrent->SetDataPath(wanted.dataPath);
+        torrent->SetFresh(wanted.torrentFile.empty());
         torrent->SetSequential(wanted.sequential);
         torrent->SetDataDir(wanted.dataDir);
         if (!wanted.layout.empty()) {
@@ -222,6 +223,9 @@ public:
                 layout.emplace_back(path, static_cast<std::size_t>(length));
             }
             torrent->SetLayout(layout);
+            if (torrent->GetError() != i2pd::torrents::eTorrentErrorNoError) {
+                throw std::invalid_argument("the torrent is not one file to lay out");
+            }
         }
         const auto [added, id] = tunnel_->AddTorrent(torrent);
         if (added == nullptr || id == 0) {
@@ -329,7 +333,7 @@ public:
                             static_cast<std::uint32_t>(pieces.count()), static_cast<std::uint32_t>(pieces.size())});
                     }
                 }
-                if (torrent->IsValid()) {
+                if (torrent->IsPlaced()) {
                     for (const std::shared_ptr<i2pd::torrents::TorrentFile>& file : torrent->GetFiles()) {
                         if (!file->IsPadding()) {
                             state.files.push_back(TorrentDataFile{file->GetFullFilePath(), file->GetDataLength()});

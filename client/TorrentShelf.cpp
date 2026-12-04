@@ -700,6 +700,9 @@ void TorrentShelf::addTorrentFile(const std::string& id, const Bytes& torrentFil
     const std::filesystem::path& folder)
 {
     const bazarish::i2p::TorrentMeta meta = bazarish::i2p::readTorrentFile(torrentFile);
+    if (std::filesystem::exists(folder / pathFromUtf8(meta.name))) {
+        throw LocalError(LocalFailure::eFileUnwritable, "a download is saved where nothing is yet");
+    }
     const std::lock_guard<std::mutex> busy(busy_);
     auto entry = std::make_shared<Entry>();
     entry->kind = kKindFetch;

@@ -78,7 +78,9 @@ std::uint32_t GatewayTorrentHost::open()
         ready_ = false;
         for (auto& [hash, held] : torrents_) {
             held.state.reset();
-            known.push_back(held);
+            if (held.refusal.empty()) {
+                known.push_back(held);
+            }
         }
     }
     for (const Held& held : known) {
@@ -209,6 +211,9 @@ bool GatewayTorrentHost::place(Held& held) const
             layout.emplace_back(path, static_cast<std::size_t>(length));
         }
         parsed.SetLayout(layout);
+        if (parsed.GetError() != i2pd::torrents::eTorrentErrorNoError) {
+            throw std::invalid_argument("the torrent is not one file to lay out");
+        }
     }
     const std::filesystem::path base = !held.add.dataPath.empty()
         ? held.add.dataPath
@@ -228,6 +233,26 @@ bool GatewayTorrentHost::place(Held& held) const
     held.folder = !parsed.IsSingleFile();
     held.root = held.folder || held.files.empty() ? base : held.files.front().path;
     return true;
+}
+
+std::string GatewayTorrentHost::placeArrived(Held& held) const
+{
+    try {
+        place(held);
+    } catch (const std::invalid_argument& refused) {
+        held.files.clear();
+        return refused.what();
+    }
+    std::error_code ignored;
+    if (std::any_of(held.files.begin(), held.files.end(),
+            [&](const Placed& file) { return !file.padding && std::filesystem::exists(file.path, ignored); })) {
+        held.files.clear();
+        held.folder = false;
+        held.root.clear();
+        return "the torrent would take files already there";
+    }
+    reserve(held);
+    return {};
 }
 
 bool GatewayTorrentHost::whole(const Held& held)
@@ -411,9 +436,11 @@ void GatewayTorrentHost::tookStates(const nlohmann::json& body)
             Held& held = found->second;
             if (held.torrentFile.empty() && one.contains("torrent")) {
                 held.torrentFile = fromBase64(one.at("torrent").get<std::string>());
-                if (place(held)) {
-                    reserve(held);
-                }
+                held.refusal = placeArrived(held);
+            }
+            if (!held.refusal.empty()) {
+                state.phase = TorrentPhase::eFailed;
+                state.error = held.refusal;
             }
             if (state.length > 0 && state.left == 0 && state.phase == TorrentPhase::eSeeding) {
                 completed.push_back(state.infoHash);

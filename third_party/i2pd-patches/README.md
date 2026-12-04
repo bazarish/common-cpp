@@ -90,7 +90,10 @@ file here.
   plaintext stays on disk while peers get ciphertext; `Torrent::SetDataPath`, data
   seeded from where it is; `Torrent::SetLayout`, a single-file torrent kept on disk as
   several files, the last one read as zeros past its end, so a folder travels as one
-  padded stream; `Torrent::SetDataDir`, where a magnet's data goes under the torrent's
+  padded stream, and the info of more than one file is malformed under a layout;
+  `Torrent::SetFresh`, a torrent added by its hash whose info names files already there
+  fails with `eTorrentErrorDataExists` instead of taking them as its data;
+  `Torrent::IsPlaced`, set once the files have their paths on disk; `Torrent::SetDataDir`, where a magnet's data goes under the torrent's
   name; `TorrentsTunnel::AddTorrent(std::shared_ptr<Torrent>)`, so all of them are set
   before the files open; `Torrent::SetSequential` and `Torrent::GetCompletePrefix`, so
   a media file is read while it arrives, its pieces asked for only a few past the first one

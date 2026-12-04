@@ -41,7 +41,7 @@ struct TorrentHostConfig {
 };
 
 struct TorrentAdd {
-    // The .torrent, or empty: then the info is fetched from peers by infoHash.
+    // The .torrent, or empty: then the info is fetched from peers by infoHash and refused if its files are there.
     Bytes torrentFile;
     TorrentHash infoHash{};
     // Shown until the info comes, for a torrent added by its hash.

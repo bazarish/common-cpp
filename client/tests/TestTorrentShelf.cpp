@@ -575,7 +575,7 @@ try {
 
         const BuiltTorrent built = buildTorrent(file, {}, "report.bin");
         CHECK(bazarish::i2p::torrentHashText(built.infoHash) == passed.ticket.infoHash);
-        CHECK(refusedAsListed([&]() { plainShelf.addTorrentFile("t1", built.content, dir.path()); }));
+        CHECK(refusedAsListed([&]() { plainShelf.addTorrentFile("t1", built.content, dir.path() / "elsewhere"); }));
         CHECK(plainShelf.drop("s1") == std::optional<std::string>(""));
         CHECK(std::filesystem::exists(file));
 
@@ -701,6 +701,7 @@ try {
         CHECK(passed.sha256 == toHex(sha256(albumBytes)));
         const BuiltTorrent built = buildTorrent(album, albumFiles, "album");
         CHECK(bazarish::i2p::torrentHashText(built.infoHash) == passed.ticket.infoHash);
+        const std::string seededText = saved.text();
         CHECK(plainShelf.drop("s2"));
         {
             i2p::TorrentHostConfig config;
@@ -714,26 +715,31 @@ try {
             CHECK(i2p::readTorrentFile(host->torrentFile(built.infoHash)).infoHash == built.infoHash);
             CHECK(host->torrentFile(i2p::TorrentHash{}).empty());
             host->stop();
+            const std::shared_ptr<i2p::TorrentHost> laying = router.openTorrents(config, i2p::Keys::generate());
+            add.dataDir.clear();
+            add.dataPath = dir.path() / "laid-out";
+            add.layout = {{"one.bin", kFileBytes}};
+            CHECK_THROWS(laying->add(add));
+            laying->stop();
+            std::printf("TestTorrentShelf: a layout takes only a torrent of one file\n");
         }
 
         const std::filesystem::path folder = dir.path() / "plain-downloads";
         std::filesystem::create_directories(folder);
         std::filesystem::copy(album, folder / "album", std::filesystem::copy_options::recursive);
-        plainShelf.addTorrentFile("t3", built.content, folder);
-        CHECK(testutil::waitFor([&]() {
-            const std::optional<SharedFile> again = plainShelf.pass("t3");
-            return again && again->files == albumFiles;
-        }));
-        const TorrentItem item = *itemOf(plainShelf, "t3");
-        CHECK(item.folder && item.path == folder / "album" && !item.encrypted);
+        CHECK(failsWith([&]() { plainShelf.addTorrentFile("t3", built.content, folder); },
+            LocalFailure::eFileUnwritable));
+        CHECK(!itemOf(plainShelf, "t3").has_value() && std::filesystem::exists(folder / "album" / "two.bin"));
+        std::printf("TestTorrentShelf: a .torrent never takes files already in the folder\n");
 
-        nlohmann::json chatFetched = nlohmann::json::parse(saved.text());
+        nlohmann::json chatFetched = nlohmann::json::parse(seededText);
         CHECK(chatFetched.size() == 1);
         const std::string source = std::string(kB32Chars, 'a') + ".b32.i2p";
+        chatFetched[0]["kind"] = "fetch";
+        chatFetched[0]["done"] = true;
         chatFetched[0]["fileId"] = "t4";
         chatFetched[0]["ticket"]["peers"] = {source};
         chatFetched[0]["ticket"]["dht"] = {{"host", source}, {"port", kDhtPort}};
-        CHECK(plainShelf.drop("t3"));
         Saved passedSaved;
         TorrentShelf passing(router, dir.path() / "r", "r", events.sink(), passedSaved.sink(), seen.sink(), asked.sink());
         passing.restore(chatFetched.dump());

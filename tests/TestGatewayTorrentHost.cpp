@@ -67,6 +67,22 @@ Bytes torrentOf(const std::string& name, const Bytes& content)
     return Bytes(torrent.begin(), torrent.end());
 }
 
+// BEP 3: a torrent of two files, a.bin and b.bin.
+Bytes twoFileTorrentOf(const Bytes& first, const Bytes& second)
+{
+    Bytes content = first;
+    content.insert(content.end(), second.begin(), second.end());
+    std::string pieces;
+    for (std::size_t at = 0; at < content.size(); at += kPieceBytes) {
+        pieces += sha1(content.data() + at, std::min(kPieceBytes, content.size() - at));
+    }
+    const std::string info = "d5:filesld6:lengthi" + std::to_string(first.size()) + "e4:pathl5:a.bineed6:lengthi"
+        + std::to_string(second.size()) + "e4:pathl5:b.bineee4:name4:pair12:piece lengthi"
+        + std::to_string(kPieceBytes) + "e6:pieces" + std::to_string(pieces.size()) + ":" + pieces + "e";
+    const std::string torrent = "d4:info" + info + "e";
+    return Bytes(torrent.begin(), torrent.end());
+}
+
 Bytes filled(const std::size_t size, const unsigned char seed)
 {
     Bytes bytes(size);
@@ -275,6 +291,59 @@ try {
     CHECK(missing.type == FrameType::eStorageDone
         && bodyJson(missing).value("fault", std::string()) == kStorageFaultMissing);
     std::printf("TestGatewayTorrentHost: a read of a file that is gone says so\n");
+
+    const Bytes pair = twoFileTorrentOf(first, second);
+    const i2p::TorrentHash pairHash = i2p::readTorrentFile(pair).infoHash;
+    const auto arrive = [](i2p::GatewayTorrentHost& byHash, const i2p::TorrentHash& infoHash, const Bytes& info) {
+        i2p::TorrentState arriving;
+        arriving.infoHash = infoHash;
+        arriving.phase = i2p::TorrentPhase::eDownloading;
+        nlohmann::json one = torrentStateJson(arriving);
+        one["torrent"] = toBase64(info);
+        byHash.tookStates({{"ready", true}, {"torrents", nlohmann::json::array({one})}});
+        const std::vector<i2p::TorrentState> held = byHash.states();
+        CHECK(held.size() == 1);
+        return held.front();
+    };
+    {
+        i2p::GatewayTorrentHost sealedHost(gateway.calls(), i2p::TorrentHostConfig{}, i2p::Keys::generate());
+        CHECK(sealedHost.open() != 0);
+        i2p::TorrentAdd laidOut = share;
+        laidOut.torrentFile = pair;
+        laidOut.infoHash = pairHash;
+        laidOut.dataPath = root / "laid-out";
+        CHECK_THROWS(sealedHost.add(laidOut));
+        laidOut.torrentFile.clear();
+        sealedHost.add(laidOut);
+        const i2p::TorrentState refused = arrive(sealedHost, pairHash, pair);
+        CHECK(refused.phase == i2p::TorrentPhase::eFailed && refused.files.empty());
+        CHECK(!std::filesystem::exists(root / "laid-out"));
+    }
+    std::printf("TestGatewayTorrentHost: a layout takes only a torrent of one file\n");
+
+    {
+        const std::filesystem::path downloads = root / "downloads";
+        const Bytes mine{'m', 'i', 'n', 'e'};
+        write(downloads / "sealed", mine);
+        i2p::GatewayTorrentHost byHash(gateway.calls(), i2p::TorrentHostConfig{}, i2p::Keys::generate());
+        CHECK(byHash.open() != 0);
+        i2p::TorrentAdd magnet;
+        magnet.infoHash = hash;
+        magnet.dataDir = downloads;
+        byHash.add(magnet);
+        const i2p::TorrentState refused = arrive(byHash, hash, torrent);
+        CHECK(refused.phase == i2p::TorrentPhase::eFailed && refused.files.empty() && refused.root.empty());
+        CHECK(read(downloads / "sealed") == mine && !std::filesystem::exists(downloads / "sealed.part"));
+
+        i2p::GatewayTorrentHost freshHost(gateway.calls(), i2p::TorrentHostConfig{}, i2p::Keys::generate());
+        CHECK(freshHost.open() != 0);
+        magnet.dataDir = root / "fresh";
+        freshHost.add(magnet);
+        const i2p::TorrentState placed = arrive(freshHost, hash, torrent);
+        CHECK(placed.phase == i2p::TorrentPhase::eDownloading && placed.files.size() == 1);
+        CHECK(std::filesystem::file_size(root / "fresh" / "sealed.part") == kTorrentBytes);
+    }
+    std::printf("TestGatewayTorrentHost: a torrent added by its hash never takes files already there\n");
 
     std::printf("TestGatewayTorrentHost passed\n");
     return 0;
