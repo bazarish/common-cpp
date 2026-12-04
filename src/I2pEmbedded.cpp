@@ -1842,6 +1842,13 @@ std::shared_ptr<backend::EndpointBackend> EmbeddedRouter::createEndpoint(
         if (!held || !stream) { return; }
         {
             std::lock_guard<std::mutex> lock(held->acceptMutex);
+            // The acceptor takes i2pd's own backlog away, so its bound holds here.
+            if (held->acceptQueue.size() >= i2pd::stream::MAX_PENDING_INCOMING_BACKLOG)
+            {
+                bazarish::log::debug("i2p: an incoming stream past the backlog is closed");
+                stream->AsyncClose();
+                return;
+            }
             held->acceptQueue.push_back(std::move(stream));
         }
         held->acceptCv.notify_one();
