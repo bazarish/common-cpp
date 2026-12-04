@@ -2639,9 +2639,11 @@ void Session::removeContact(const std::string& peerFingerprint)
         return;
     }
     // A seeder still gets what was sent to it: the last of it tells it to drop this account's files.
-    const bool seeder = found->second.kind == AccountKind::eSeeder;
-    contacts_.erase(found);
-    if (!seeder) {
+    if (found->second.kind == AccountKind::eSeeder) {
+        keepAddressOfDeparted(peerFingerprint, letterAddressOf(found->second));
+        contacts_.erase(found);
+    } else {
+        contacts_.erase(found);
         withdrawDeliveries(peerFingerprint);
     }
     if (seeders_.erase(peerFingerprint) > 0) {
@@ -2909,9 +2911,25 @@ std::string Session::deliveryIdFor(
     return bazarish::client::deliveryIdFor(deliveryIdSeed_, e2eId, mailbox);
 }
 
+Session::LetterAddress Session::letterAddressOf(const Contact& contact)
+{
+    return LetterAddress{
+        contact.epochs, contact.dest, contact.servingSealingB64, contact.displayName, contact.exchangedAt};
+}
+
+void Session::keepAddressOfDeparted(const std::string& peerFingerprint, const LetterAddress& address)
+{
+    for (auto& [seq, entry] : outbox_) {
+        if (entry.peer == peerFingerprint && !entry.own) {
+            entry.departed = address;
+            db_->put(kOutboxEntryPrefix + std::to_string(seq), outboxEntryBytes(entry));
+        }
+    }
+}
+
 Bytes Session::outboxEntryBytes(const OutboxEntry& entry)
 {
-    const nlohmann::json stored = {
+    nlohmann::json stored = {
         {"peer", entry.peer},
         {"own", entry.own},
         {"toDevice", entry.toDevice},
@@ -2930,6 +2948,15 @@ Bytes Session::outboxEntryBytes(const OutboxEntry& entry)
         {"status", entry.terms.statusDigest},
         {"echoes", entry.echoes},
     };
+    if (entry.departed.has_value()) {
+        stored["departed"] = {
+            {"epochs", epochsJson(entry.departed->epochs)},
+            {"dest", entry.departed->dest},
+            {"servingSealingB64", entry.departed->servingSealingB64},
+            {"displayName", entry.departed->displayName},
+            {"exchangedAt", entry.departed->exchangedAt},
+        };
+    }
     return nlohmann::json::to_cbor(stored);
 }
 
@@ -2954,6 +2981,12 @@ Session::OutboxEntry Session::outboxEntryFrom(const Bytes& stored)
     entry.terms.avatarDigest = held.at("avatar").get<std::string>();
     entry.terms.statusDigest = held.at("status").get<std::string>();
     entry.echoes = held.at("echoes").get<std::vector<nlohmann::json>>();
+    if (held.contains("departed")) {
+        const nlohmann::json& departed = held.at("departed");
+        entry.departed = LetterAddress{epochsFromJson(departed.at("epochs")), departed.at("dest").get<std::string>(),
+            departed.at("servingSealingB64").get<std::string>(), departed.at("displayName").get<std::string>(),
+            departed.at("exchangedAt").get<std::int64_t>()};
+    }
     return entry;
 }
 
@@ -3022,14 +3055,15 @@ Letter Session::letterFor(const std::uint64_t seq, const OutboxEntry& entry) con
         }
         return letter;
     }
-    const Contact& contact = contacts_.at(entry.peer);
-    letter.sealTo = contact.epochs;
-    letter.route = contact.dest;
-    letter.servingSealingDer = fromBase64(contact.servingSealingB64);
-    letter.peerName = contact.displayName.empty()
+    const auto contact = contacts_.find(entry.peer);
+    const LetterAddress address = contact != contacts_.end() ? letterAddressOf(contact->second) : entry.departed.value();
+    letter.sealTo = address.epochs;
+    letter.route = address.dest;
+    letter.servingSealingDer = fromBase64(address.servingSealingB64);
+    letter.peerName = address.displayName.empty()
         ? entry.peer.substr(0, std::min(entry.peer.size(), kShortFingerprintChars))
-        : contact.displayName;
-    letter.exchangedAt = contact.exchangedAt;
+        : address.displayName;
+    letter.exchangedAt = address.exchangedAt;
     if (!routingCarrier_.is_null() && entry.deliveryClass == kContentDeliveryClass) {
         std::vector<nlohmann::json> items = decodedBody(entry.plain);
         const JsonWipe itemsWiped(items);
@@ -3153,7 +3187,7 @@ void Session::loadOutbox()
             throw std::runtime_error("the outbox names a letter this profile does not hold");
         }
         OutboxEntry entry = outboxEntryFrom(*stored);
-        if (!entry.own && contacts_.count(entry.peer) == 0) {
+        if (!entry.own && contacts_.count(entry.peer) == 0 && !entry.departed.has_value()) {
             bazarish::log::warn("a {} to a removed contact was withdrawn", entry.kind);
             db_->erase(key);
             dropped = true;

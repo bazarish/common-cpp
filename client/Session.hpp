@@ -1136,6 +1136,13 @@ private:
     void recordCall(const std::string& peer, const std::string& callId, bool incoming,
         std::int64_t invitedAtMs, CallOutcome outcome, std::int64_t durationSec);
 
+    struct LetterAddress {
+        std::vector<EpochPublic> epochs;
+        std::string dest;
+        std::string servingSealingB64;
+        std::string displayName;
+        std::int64_t exchangedAt = 0;
+    };
     struct OutboxEntry {
         std::string peer;
         bool own = false;
@@ -1149,7 +1156,11 @@ private:
         bool establishes = false;
         LetterTerms terms;
         std::vector<nlohmann::json> echoes;
+        // A removed seeder's address, kept until what was sent to it is out.
+        std::optional<LetterAddress> departed;
     };
+    static LetterAddress letterAddressOf(const Contact& contact);
+    void keepAddressOfDeparted(const std::string& peerFingerprint, const LetterAddress& address);
     static Bytes outboxEntryBytes(const OutboxEntry& entry);
     static OutboxEntry outboxEntryFrom(const Bytes& stored);
     std::uint64_t deliver(OutboxEntry entry, const DeliveryWatch& watch);
