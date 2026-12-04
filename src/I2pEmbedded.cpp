@@ -408,6 +408,17 @@ void noteAnswered(std::atomic<bool>& answered, const std::weak_ptr<i2pd::stream:
     }
 }
 
+template <typename Read>
+auto readOnStreamLane(const std::shared_ptr<i2pd::stream::Stream>& stream, Read read)
+{
+    using Result = decltype(read(std::as_const(*stream)));
+    auto promise = std::make_shared<std::promise<Result>>();
+    std::future<Result> result = promise->get_future();
+    boost::asio::post(stream->GetService(),
+        [stream, promise, read = std::move(read)]() { promise->set_value(read(std::as_const(*stream))); });
+    return result.get();
+}
+
 bool takesWrites(const i2pd::stream::StreamStatus status)
 {
     return status == i2pd::stream::eStreamStatusNew || status == i2pd::stream::eStreamStatusOpen;
@@ -481,18 +492,19 @@ std::size_t EmbeddedStream::readSome(const ByteBuffer buffer)
     while (!closed && !(stopped && *stopped))
     {
         const std::shared_ptr<i2pd::stream::Stream>& live = stream;
-        auto promise = std::make_shared<std::promise<std::size_t>>();
+        auto promise = std::make_shared<std::promise<std::pair<std::size_t, bool>>>();
         auto future = promise->get_future();
         live->AsyncReceive(boost::asio::buffer(buffer.data(), buffer.size()),
             [promise, heard = peerAnswered, weak = std::weak_ptr(stream)](
                 const boost::system::error_code&, std::size_t received)
             {
                 noteAnswered(*heard, weak, received);
-                promise->set_value(received);
+                const std::shared_ptr<i2pd::stream::Stream> held = weak.lock();
+                promise->set_value({received, held == nullptr || isClosedStatus(held->GetStatus())});
             }, kReceivePollSeconds);
-        const std::size_t received = future.get();
+        const auto [received, ended] = future.get();
         if (received > 0) { return received; }
-        if (isClosedStatus(live->GetStatus())) { return 0; }
+        if (ended) { return 0; }
         tellRenewedLeaseSet(live);
         if (timeout.count() > 0 && std::chrono::steady_clock::now() - started >= timeout)
         {
@@ -508,7 +520,8 @@ void EmbeddedStream::writeAll(const ByteView data)
     if (data.empty()) { return; }
     {
         const std::shared_ptr<i2pd::stream::Stream>& live = stream;
-        if (closed || !takesWrites(live->GetStatus()))
+        if (closed || *stopped
+            || !readOnStreamLane(live, [](const i2pd::stream::Stream& held) { return takesWrites(held.GetStatus()); }))
         {
             throw std::runtime_error("bazarish::i2p: write on a closed stream");
         }
@@ -538,7 +551,12 @@ void EmbeddedStream::writeAll(const ByteView data)
     while (!wake->taken.wait_for(lock, std::chrono::seconds(kReceivePollSeconds),
         [this]() { return sending->unsent == 0 || sending->failed || *stopped; }))
     {
-        if (isClosedStatus(stream->GetStatus())) { break; }
+        // The send handler takes this lock on the stream's thread.
+        lock.unlock();
+        const bool ended
+            = readOnStreamLane(stream, [](const i2pd::stream::Stream& held) { return isClosedStatus(held.GetStatus()); });
+        lock.lock();
+        if (ended) { break; }
     }
     if (sending->failed || (sending->unsent > 0 && !*stopped))
     {
@@ -552,11 +570,12 @@ void EmbeddedStream::writeAll(const ByteView data)
 
 std::size_t EmbeddedStream::pendingBytes() const
 {
-    if (closed) {
+    if (closed || *stopped) {
         return 0;
     }
-    return stream->GetSendBufferSize()
-        + stream->GetSendQueueSize() * i2pd::stream::STREAMING_MTU;
+    return readOnStreamLane(stream, [](const i2pd::stream::Stream& held) {
+        return held.GetSendBufferSize() + held.GetSendQueueSize() * i2pd::stream::STREAMING_MTU;
+    });
 }
 
 void EmbeddedStream::close()
