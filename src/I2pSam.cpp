@@ -378,8 +378,11 @@ public:
     void start() override
     {
         (void)sam::probe(address_);
+        {
+            const std::lock_guard<std::mutex> lock(probeMutex_);
+            probedAt_ = std::chrono::steady_clock::now();
+        }
         running_ = true;
-        probedAt_ = std::chrono::steady_clock::now();
         reachable_ = true;
         bazarish::log::info("i2p: using the router at {}:{} over SAM", address_.host,
             address_.controlPort);
@@ -406,20 +409,26 @@ public:
             return false;
         }
         const auto now = std::chrono::steady_clock::now();
-        const std::lock_guard<std::mutex> lock(probeMutex_);
-        if (now - probedAt_ < kProbeInterval) {
-            return reachable_;
+        {
+            const std::lock_guard<std::mutex> lock(probeMutex_);
+            if (probing_ || now - probedAt_ < kProbeInterval) {
+                return reachable_;
+            }
+            probing_ = true;
+            probedAt_ = now;
         }
-        probedAt_ = now;
+        bool answered = true;
         try {
             (void)sam::probe(address_);
-            reachable_ = true;
         } catch (const std::exception& error) {
             bazarish::log::warn("i2p: the router at {}:{} did not answer: {}", address_.host,
                 address_.controlPort, error.what());
-            reachable_ = false;
+            answered = false;
         }
-        return reachable_;
+        const std::lock_guard<std::mutex> lock(probeMutex_);
+        reachable_ = answered;
+        probing_ = false;
+        return answered;
     }
 
     int knownRouters() const override { notWithAnExternalRouter("the netDb count"); }
@@ -492,7 +501,6 @@ public:
         std::erase_if(endpoints_,
             [](const std::weak_ptr<SamEndpoint>& held) { return held.expired(); });
         endpoints_.push_back(endpoint);
-        endpoint->retag(config.label, config.accountLabel);
         return endpoint;
     }
 
@@ -515,6 +523,7 @@ private:
     mutable std::atomic<bool> reachable_{false};
     mutable std::mutex probeMutex_;
     mutable std::chrono::steady_clock::time_point probedAt_{};
+    mutable bool probing_ = false;
 
     mutable std::mutex mutex_;
     std::vector<std::weak_ptr<SamEndpoint>> endpoints_;
