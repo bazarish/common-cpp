@@ -142,7 +142,7 @@ public:
         const std::string& peer, std::int64_t afterId, int limit) const;
     std::vector<StoredMessage> messagesAround(
         const std::string& peer, std::int64_t id, int perSide) const;
-    StoredMessage nextVoiceAfter(const std::string& peer, std::int64_t afterId) const;
+    StoredMessage nextOfTypeAfter(const std::string& peer, std::int64_t afterId, const std::string& type) const;
     StoredMessage pictureBeside(const std::string& peer, std::int64_t id, bool later) const;
     bool hasMessagesBefore(const std::string& peer, std::int64_t id) const;
     bool hasMessagesAfter(const std::string& peer, std::int64_t id) const;

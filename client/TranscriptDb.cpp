@@ -613,15 +613,15 @@ std::vector<StoredMessage> TranscriptReader::olderMessages(
     return readMessageRows(query);
 }
 
-StoredMessage TranscriptReader::nextVoiceAfter(
-    const std::string& peer, const std::int64_t afterId) const
+StoredMessage TranscriptReader::nextOfTypeAfter(
+    const std::string& peer, const std::int64_t afterId, const std::string& type) const
 {
     Query query(db_);
     query.prepare("SELECT " + kMessageColumns
         + " FROM messages WHERE peer = ? AND id > ? AND type = ? ORDER BY id ASC LIMIT 1");
     query.bind(peer);
     query.bind(afterId);
-    query.bind(kTypeAudio);
+    query.bind(type);
     return readOneMessage(query);
 }
 
