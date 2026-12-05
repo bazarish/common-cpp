@@ -48,6 +48,10 @@ inline constexpr std::chrono::seconds kMaxDialDeadline{90};
 inline constexpr std::size_t kMaxDialsPerSession = 64;
 inline constexpr std::size_t kMaxEndpointsPerSession = 256;
 inline constexpr std::size_t kMaxStreamsPerSession = 1024;
+inline constexpr std::size_t kMaxTorrentHostsPerSession = 64;
+inline constexpr std::size_t kMaxTorrentsPerSession = 256;
+inline constexpr std::size_t kMaxTorrentPeers = 64;
+inline constexpr std::size_t kMaxTorrentTrackers = 32;
 
 // A decoy asked with this query is answered as a resource; without it, as a page.
 inline constexpr std::string_view kDecoyResourceKey = "fast";

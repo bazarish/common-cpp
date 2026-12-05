@@ -1,6 +1,7 @@
 // Bazarish project (c) 2026
 #include "bazarish/GatewayProtocol.hpp"
 #include "bazarish/JsonRead.hpp"
+#include "bazarish/PlainText.hpp"
 
 #include <algorithm>
 #include <array>
@@ -233,6 +234,9 @@ std::optional<Frame> FrameJoin::take(Frame frame)
     }
     const auto found = parts_.find(frame.ref);
     if (found != parts_.end()) {
+        if (!carriesJson(frame.type)) {
+            throw ProtocolError(Fault::eBadFrame, "parts end only in a frame that carries JSON");
+        }
         held_ -= found->second.size();
         found->second.insert(found->second.end(), frame.body.begin(), frame.body.end());
         frame.body = std::move(found->second);
@@ -389,7 +393,7 @@ nlohmann::json torrentStateJson(const i2p::TorrentState& state)
         [&](const auto& named) { return named.first == state.phase; });
     return {
         {"infohash", i2p::torrentHashText(state.infoHash)},
-        {"name", state.name},
+        {"name", repairedUtf8(state.name)},
         {"length", state.length},
         {"left", state.left},
         {"prefix", state.prefix},

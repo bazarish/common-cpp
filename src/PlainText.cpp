@@ -41,6 +41,7 @@ constexpr unsigned kUtf8PayloadBits = 6;
 constexpr unsigned long kMaxCodePoint = 0x10FFFF;
 constexpr unsigned long kFirstSurrogate = 0xD800;
 constexpr unsigned long kLastSurrogate = 0xDFFF;
+constexpr std::string_view kReplacementCharacter = "\xEF\xBF\xBD";
 
 struct Utf8Lead {
     unsigned char mask;
@@ -126,6 +127,22 @@ std::optional<Utf8CodePoint> nextUtf8CodePoint(const std::string_view text)
         return std::nullopt;
     }
     return Utf8CodePoint{value, lead->length};
+}
+
+std::string repairedUtf8(std::string_view text)
+{
+    std::string repaired;
+    while (!text.empty()) {
+        const std::optional<Utf8CodePoint> codePoint = nextUtf8CodePoint(text);
+        if (!codePoint) {
+            repaired.append(kReplacementCharacter);
+            text.remove_prefix(1);
+            continue;
+        }
+        repaired.append(text.substr(0, codePoint->length));
+        text.remove_prefix(codePoint->length);
+    }
+    return repaired;
 }
 
 std::optional<std::size_t> plainCodePoints(std::string_view text)

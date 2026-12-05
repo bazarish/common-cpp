@@ -94,6 +94,9 @@ try {
         nlohmann::json odd = torrentStateJson(state);
         odd["phase"] = "dancing";
         CHECK_THROWS(torrentStateFromJson(odd));
+        state.name = "Dok\xE4ment\xC3";
+        const std::vector<Bytes> sent = encodeJsonParts(FrameType::eTorrentStates, 3, torrentStateJson(state));
+        CHECK(torrentStateFromJson(bodyJson(decode(sent.back()))).name == "Dok\xEF\xBF\xBDment\xEF\xBF\xBD");
     }
     {
         const nlohmann::json small = {{"infohash", "ab"}};
@@ -120,6 +123,9 @@ try {
         CHECK(!full.take(decode(part)).has_value());
         const std::optional<Frame> fresh = full.take(decode(encodeJson(FrameType::eOk, 6, small)));
         CHECK(fresh.has_value() && bodyJson(*fresh) == small);
+        FrameJoin raw;
+        CHECK(!raw.take(decode(encode(FrameType::ePart, 10, Bytes(kMaxBodyBytes, 'x')))).has_value());
+        CHECK_THROWS(raw.take(decode(encodeRawSend(10, "peer.b32.i2p", Bytes{1, 2}))));
     }
     CHECK(!frameTypeFromByte(0xFF).has_value());
 

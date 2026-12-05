@@ -19,6 +19,9 @@ struct Utf8CodePoint {
 // RFC 3629: none for a truncated, overlong, surrogate or out-of-range sequence.
 std::optional<Utf8CodePoint> nextUtf8CodePoint(std::string_view text);
 
+// Each byte that does not read as UTF-8 becomes U+FFFD.
+std::string repairedUtf8(std::string_view text);
+
 // The code point count; none for invalid UTF-8 or a forbidden code point.
 std::optional<std::size_t> plainCodePoints(std::string_view text);
 
