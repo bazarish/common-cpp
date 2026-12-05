@@ -20,6 +20,8 @@ namespace bazarish::client {
 inline constexpr char kHaveSuffix[] = ".have";
 // Beside the have note of a file fetched for playing: where that file is being saved.
 inline constexpr char kAtSuffix[] = ".at";
+// Beside a file shared under a key: the length and digest of the content the key was first used on.
+inline constexpr char kSharedSuffix[] = ".shared";
 
 enum class Playable { eNone, eAudio, eVideo };
 
@@ -31,7 +33,7 @@ struct StoredMedia {
     std::string sha256;
 };
 
-// An MP4 or MOV goes in with its index first; anything else as it is.
+// An MP4 or MOV goes in with its index first; a source differing from bytes already at dest fails as changed.
 StoredMedia storeMedia(const FileVault& vault, const std::filesystem::path& source, const SecretBytes& key,
     const std::filesystem::path& dest, const std::stop_token& stop = {}, const BuildProgressFn& progress = {});
 bool storedMediaMatches(const FileVault& vault, const std::filesystem::path& file, const SecretBytes& key,
@@ -40,6 +42,9 @@ void readStoredMedia(const FileVault& vault, const std::filesystem::path& file, 
     std::uint64_t size, const std::function<void(ByteView chunk)>& sink);
 
 bool hasStoredMedia(const std::filesystem::path& file);
+std::optional<StoredMedia> sharedContent(const FileVault& vault, const std::filesystem::path& file);
+// Notes content as the first under file's key; fails as changed when other content was.
+void bindSharedContent(const FileVault& vault, const std::filesystem::path& file, const StoredMedia& content);
 std::uint64_t storedMediaHave(const FileVault& vault, const std::filesystem::path& file);
 void noteStoredMediaHave(const FileVault& vault, const std::filesystem::path& file, std::uint64_t have);
 void noteStreamedAt(const FileVault& vault, const std::filesystem::path& note, const std::filesystem::path& data);

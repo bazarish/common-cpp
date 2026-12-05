@@ -25,6 +25,8 @@ namespace fs = std::filesystem;
 
 constexpr std::size_t kChunkBytes = 1024 * 1024;
 constexpr std::size_t kHaveBytes = sizeof(std::uint64_t);
+// SHA-256 as hex.
+constexpr std::size_t kDigestHexChars = 64;
 
 fs::path withSuffix(const fs::path& file, const std::string_view suffix)
 {
@@ -43,12 +45,20 @@ bool removeEachPart(const fs::path& file)
     return any;
 }
 
+std::uint64_t keptBytes(const fs::path& file)
+{
+    std::error_code absent;
+    const std::uintmax_t size = fs::file_size(file, absent);
+    return absent ? 0 : size;
+}
+
 class Output {
 public:
     Output(const FileVault& vault, const fs::path& dest, const SecretBytes& key)
         : vault_(vault)
         , dest_(dest)
         , cipher_(key)
+        , kept_(keptBytes(dest))
     {
     }
 
@@ -58,6 +68,7 @@ public:
             digest_.update(chunk);
         }
         cipher_.apply(written_, chunk);
+        requireAsKept(chunk);
         if (!vault_.write(dest_, written_, chunk)) {
             throw LocalError(LocalFailure::eFileUnwritable, "the media store cannot be written");
         }
@@ -68,12 +79,36 @@ public:
     std::string digest() { return toHex(digest_.digest()); }
 
 private:
+    void requireAsKept(const ByteView sealed) const
+    {
+        if (written_ >= kept_) {
+            return;
+        }
+        const auto overlap = static_cast<std::size_t>(std::min<std::uint64_t>(kept_ - written_, sealed.size()));
+        Bytes before(overlap);
+        if (!vault_.read(dest_, written_, before)) {
+            throw LocalError(LocalFailure::eFileUnreadable, "the media store cannot be read back");
+        }
+        if (!std::equal(before.begin(), before.end(), sealed.begin())) {
+            throw LocalError(LocalFailure::eFileChanged, "the media differs from what was stored under its key");
+        }
+    }
+
     const FileVault& vault_;
     const fs::path dest_;
     TorrentCipher cipher_;
+    const std::uint64_t kept_;
     Sha256 digest_;
     std::uint64_t written_ = 0;
 };
+
+void noteSharedContent(const FileVault& vault, const fs::path& file, const StoredMedia& content)
+{
+    Bytes note(kHaveBytes);
+    putBigEndian(note, content.size);
+    note.insert(note.end(), content.sha256.begin(), content.sha256.end());
+    vault.putNote(withSuffix(file, kSharedSuffix), note);
+}
 
 bool readEach(const FileVault& vault, const fs::path& file, const SecretBytes& key, const std::uint64_t size,
     const std::stop_token& stop, const std::function<void(ByteView chunk)>& sink)
@@ -164,6 +199,31 @@ bool hasStoredMedia(const fs::path& file)
 {
     std::error_code ignored;
     return fs::is_regular_file(file, ignored);
+}
+
+std::optional<StoredMedia> sharedContent(const FileVault& vault, const fs::path& file)
+{
+    const std::optional<Bytes> note = vault.note(withSuffix(file, kSharedSuffix));
+    if (!note.has_value()) {
+        return std::nullopt;
+    }
+    if (note->size() != kHaveBytes + kDigestHexChars) {
+        throw LocalError(LocalFailure::eFileUnreadable, "the content a key was first used on is noted malformed");
+    }
+    return StoredMedia{getBigEndian(ByteView(*note).first(kHaveBytes)),
+        std::string(note->begin() + kHaveBytes, note->end())};
+}
+
+void bindSharedContent(const FileVault& vault, const fs::path& file, const StoredMedia& content)
+{
+    const std::optional<StoredMedia> first = sharedContent(vault, file);
+    if (!first.has_value()) {
+        noteSharedContent(vault, file, content);
+        return;
+    }
+    if (first->sha256 != content.sha256) {
+        throw LocalError(LocalFailure::eFileChanged, "the file differs from what was first sent under its key");
+    }
 }
 
 std::uint64_t storedMediaHave(const FileVault& vault, const fs::path& file)

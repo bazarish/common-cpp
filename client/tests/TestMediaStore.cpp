@@ -1,4 +1,5 @@
 // Bazarish project (c) 2026
+#include "FailureCause.hpp"
 #include "MediaStore.hpp"
 #include "Mp4Faststart.hpp"
 
@@ -7,8 +8,10 @@
 #include <bazarish/Crypto.hpp>
 
 #include <cstdint>
+#include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <iterator>
 #include <string>
 
@@ -24,6 +27,8 @@ constexpr std::size_t kMediaBytes = 64;
 constexpr std::size_t kBigBytes = 3 * 1024 * 1024 + 17;
 constexpr int kBitsPerByte = 8;
 constexpr std::size_t kWordBytes = 4;
+// Past the first chunk storeMedia writes, short of the whole file: a preparation cut off midway.
+constexpr std::uint64_t kCutAt = 3 * 1024 * 1024 / 2;
 
 void putWord(std::string& out, std::uint32_t value)
 {
@@ -67,6 +72,16 @@ void decryptTo(const FileVault& vault, const fs::path& stored, const SecretBytes
         out.write(reinterpret_cast<const char*>(chunk.data()), static_cast<std::streamsize>(chunk.size()));
     });
     CHECK(static_cast<bool>(out));
+}
+
+bool failsAsChanged(const std::function<void()>& run)
+{
+    try {
+        run();
+    } catch (const LocalError& error) {
+        return error.failure == LocalFailure::eFileChanged;
+    }
+    return false;
 }
 
 }  // namespace
@@ -143,6 +158,31 @@ try {
     CHECK(readAll(fs::path(note).concat(kAtSuffix)).find("song.mp3") == std::string::npos);
     removeStoredMedia(note);
     CHECK(!streamedAt(vault, note).has_value());
+
+    const fs::path cut = vault.fileFor("e2e-4");
+    const StoredMedia whole = storeMedia(vault, notMp4, key, cut);
+    fs::resize_file(cut, kCutAt);
+    const std::string kept = readAll(cut);
+    const fs::path other = dir / "other.flac";
+    write(other, "fLaC" + std::string(kBigBytes, 'y'));
+    CHECK(failsAsChanged([&]() { storeMedia(vault, other, key, cut); }));
+    CHECK(readAll(cut) == kept);
+    const StoredMedia resumed = storeMedia(vault, notMp4, key, cut);
+    CHECK(resumed.sha256 == whole.sha256 && fs::file_size(cut) == paddedTorrentLength(whole.size));
+    const fs::path resumedOut = dir / "resumed.flac";
+    decryptTo(vault, cut, key, resumed.size, resumedOut);
+    CHECK(readAll(resumedOut) == readAll(notMp4));
+    std::printf("TestMediaStore: a cut-off copy is finished only from the same source\n");
+
+    const fs::path bound = vault.fileFor("e2e-5");
+    CHECK(!sharedContent(vault, bound).has_value());
+    bindSharedContent(vault, bound, whole);
+    bindSharedContent(vault, bound, whole);
+    CHECK(sharedContent(vault, bound)->size == whole.size && sharedContent(vault, bound)->sha256 == whole.sha256);
+    CHECK(failsAsChanged([&]() { bindSharedContent(vault, bound, StoredMedia{whole.size, media.sha256}); }));
+    CHECK(sharedContent(vault, bound)->sha256 == whole.sha256);
+    CHECK(readAll(fs::path(bound).concat(kSharedSuffix)).find(whole.sha256) == std::string::npos);
+    std::printf("TestMediaStore: a key stays bound to the content it was first used on\n");
     return 0;
 } catch (...) {
     return testutil::failed();

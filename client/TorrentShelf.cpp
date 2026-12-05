@@ -564,10 +564,11 @@ void TorrentShelf::shareMedia(const std::string& fileId, const std::string& peer
     entry->name = name;
     entry->path = stored;
     entry->stored = true;
-    entry->size = std::filesystem::file_size(source);
+    const std::optional<StoredMedia> kept = sharedContent(*vault_, stored);
+    entry->size = kept.has_value() ? kept->size : std::filesystem::file_size(source);
     entry->ticket.key = toHex(key.bytes());
     entry->work = std::make_shared<Work>();
-    entry->worker = std::jthread([work = entry->work, vault = vault_, source, stored, key, torrentName =
+    entry->worker = std::jthread([work = entry->work, vault = vault_, source, stored, key, kept, torrentName =
                                      encryptedTorrentName(key, name), onEvent = onEvent_, fileId,
                                      peer](const std::stop_token& stop) {
         auto shown = std::chrono::steady_clock::now();
@@ -581,7 +582,8 @@ void TorrentShelf::shareMedia(const std::string& fileId, const std::string& peer
         };
         runWork(work,
             [&](const std::stop_token& asked) {
-                work->media = storeMedia(*vault, source, key, stored, asked, progress);
+                work->media = kept.has_value() ? *kept : storeMedia(*vault, source, key, stored, asked, progress);
+                bindSharedContent(*vault, stored, *work->media);
                 work->built = buildTorrent(paddedTorrentLength(work->media->size),
                     [&](const std::uint64_t offset, const ByteBuffer out) {
                         if (!vault->read(stored, offset, out)) {
@@ -648,7 +650,8 @@ void TorrentShelf::build(const std::shared_ptr<Entry>& entry, const std::string&
     entry->work = std::make_shared<Work>();
     entry->worker = std::jthread([work = entry->work, root = entry->path, files = entry->files, torrentName,
                                      cipher = entry->cipher, onEvent = onEvent_, fileId = entry->fileId,
-                                     peer = entry->peer](const std::stop_token& stop) {
+                                     peer = entry->peer, vault = vault_,
+                                     size = entry->size](const std::stop_token& stop) {
         auto shown = std::chrono::steady_clock::now();
         const BuildProgressFn progress = [&](const std::uint64_t read, const std::uint64_t total) {
             const auto now = std::chrono::steady_clock::now();
@@ -660,9 +663,12 @@ void TorrentShelf::build(const std::shared_ptr<Entry>& entry, const std::string&
         };
         runWork(work,
             [&](const std::stop_token& asked) {
-                work->built = cipher != nullptr
-                    ? buildTorrent(root, files, torrentName, *cipher, asked, progress)
-                    : buildTorrent(root, files, torrentName, asked, progress);
+                if (cipher == nullptr) {
+                    work->built = buildTorrent(root, files, torrentName, asked, progress);
+                    return;
+                }
+                work->built = buildTorrent(root, files, torrentName, *cipher, asked, progress);
+                bindSharedContent(*vault, vault->fileFor(fileId), StoredMedia{size, work->built->sha256});
             },
             stop);
     });

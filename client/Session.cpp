@@ -3991,7 +3991,7 @@ void Session::sendFile(const std::string& peerFingerprint, const std::string& lo
     const bool forwarded, const std::string& after, const MediaExtras& extras, const std::string& key)
 {
     const std::string name = files_->name(location);
-    if (name.size() <= kMaxMediaNameBytes && !fs::is_directory(pathFromUtf8(location))) {
+    if (key.empty() && name.size() <= kMaxMediaNameBytes && !fs::is_directory(pathFromUtf8(location))) {
         const std::unique_ptr<FileInput> input = files_->open(location);
         Bytes whole;
         std::array<unsigned char, kHashChunkBytes> buffer{};
@@ -4776,13 +4776,15 @@ void Session::sendMedia(const std::string& peerFingerprint, const std::string& l
         throw std::runtime_error("media cannot be kept in Saved messages");
     }
     const fs::path file = pathFromUtf8(location);
-    if (!fs::is_regular_file(file)) {
+    const std::string id = e2eId.empty() ? newMessageId() : e2eId;
+    const fs::path stored = fileVault_->fileFor(id);
+    const bool kept = sharedContent(*fileVault_, stored).has_value();
+    if (!kept && !fs::is_regular_file(file)) {
         throw LocalError(LocalFailure::eFileUnreadable, "media is sent from a file on this device");
     }
-    const std::string id = e2eId.empty() ? newMessageId() : e2eId;
     const std::string name = files_->name(location);
     const std::string mime = guessMime(file);
-    if (fs::file_size(file) <= kMaxMediaBytes && name.size() <= kMaxMediaNameBytes) {
+    if (!kept && fs::file_size(file) <= kMaxMediaBytes && name.size() <= kMaxMediaNameBytes) {
         const std::unique_ptr<FileInput> input = files_->open(location);
         Bytes whole;
         std::array<unsigned char, kHashChunkBytes> buffer{};
@@ -4795,7 +4797,7 @@ void Session::sendMedia(const std::string& peerFingerprint, const std::string& l
         sendContent(peerFingerprint, std::move(inner), watch, /*establishOnFirstReply=*/true, userAct());
         return;
     }
-    torrentShelf().shareMedia(id, peerFingerprint, file, name, key, fileVault_->fileFor(id));
+    torrentShelf().shareMedia(id, peerFingerprint, file, name, key, stored);
     pendingShares_[id] = PendingShare{peerFingerprint, type, name, mime, watch, replyTo, forwarded, after, {}};
 }
 

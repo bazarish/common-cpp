@@ -17,6 +17,7 @@
 #include <cstdio>
 #include <functional>
 #include <fstream>
+#include <iterator>
 #include <map>
 #include <mutex>
 #include <optional>
@@ -63,6 +64,18 @@ std::optional<TorrentItem> itemOf(TorrentShelf& shelf, const std::string& id)
         }
     }
     return std::nullopt;
+}
+
+Bytes readAll(const std::filesystem::path& path)
+{
+    std::ifstream in(path, std::ios::binary);
+    return Bytes(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+}
+
+void overwrite(const std::filesystem::path& path, const Bytes& bytes)
+{
+    std::ofstream(path, std::ios::binary | std::ios::trunc)
+        .write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
 }
 
 bool failsWith(const std::function<void()>& run, const LocalFailure failure)
@@ -116,6 +129,17 @@ public:
             }
         }
         return false;
+    }
+
+    std::optional<FailureCause> failure(const std::string& id)
+    {
+        const std::lock_guard<std::mutex> lock(mutex_);
+        for (const TransferEvent& event : events_) {
+            if (event.e2eId == id && event.state == TransferState::eFailed) {
+                return event.cause;
+            }
+        }
+        return std::nullopt;
     }
 
     std::filesystem::path savedTo(const std::string& id)
@@ -176,6 +200,12 @@ public:
         const std::lock_guard<std::mutex> lock(mutex_);
         const auto found = told_.find(fileId);
         return found == told_.end() ? std::nullopt : found->second;
+    }
+
+    void forget(const std::string& fileId)
+    {
+        const std::lock_guard<std::mutex> lock(mutex_);
+        told_.erase(fileId);
     }
 
 private:
@@ -836,6 +866,70 @@ try {
         CHECK_THROWS(folderFilesFromJson(listed({{"a.bin", 1}, {"A.BIN", 1}})));
         CHECK_THROWS(folderFilesFromJson(listed({{"a", 1}, {"a/b.bin", 1}})));
         CHECK_THROWS(folderFilesFromJson(listed({{"a/b.bin", 1}, {"a", 1}})));
+    }
+
+    {
+        Recorder events;
+        Saved saved;
+        SharedSeen seen;
+        const std::shared_ptr<const FileVault> vault = vaultIn(dir.path() / "r");
+        TorrentShelf resending(router, vault, "r", events.sink(), saved.sink(), seen.sink(), asked.sink());
+        const auto sentAgain = [&](const std::string& id, const std::function<void()>& send) {
+            seen.forget(id);
+            send();
+            CHECK(testutil::waitFor([&]() { return seen.told(id); }));
+            return seen.find(id);
+        };
+
+        const std::filesystem::path sent = dir.path() / "sent.bin";
+        overwrite(sent, plain);
+        const SecretBytes fileKey = freshKey();
+        const auto sendFile = [&]() { resending.share("r1", "bob", sent, "sent.bin", fileKey); };
+        const std::optional<SharedFile> first = sentAgain("r1", sendFile);
+        CHECK(first && first->sha256 == toHex(sha256(plain)));
+        const std::optional<SharedFile> unchanged = sentAgain("r1", sendFile);
+        CHECK(unchanged && unchanged->sha256 == first->sha256 && unchanged->ticket.key == first->ticket.key);
+        std::printf("TestTorrentShelf: a file sent again unchanged is shared as before\n");
+
+        Bytes edited = plain;
+        edited.back() ^= 1;
+        overwrite(sent, edited);
+        CHECK(!sentAgain("r1", sendFile).has_value());
+        CHECK(events.failure("r1") == localCause(LocalFailure::eFileChanged));
+        CHECK(!itemOf(resending, "r1").has_value());
+        CHECK(sharedContent(*vault, vault->fileFor("r1"))->sha256 == first->sha256);
+        std::printf("TestTorrentShelf: a file changed since it was sent is refused under its key\n");
+
+        const std::filesystem::path folder = dir.path() / "resent-folder";
+        std::filesystem::create_directories(folder);
+        overwrite(folder / "one.bin", plain);
+        overwrite(folder / "two.bin", plain);
+        const SecretBytes folderKey = freshKey();
+        const auto sendFolder = [&]() { resending.share("r2", "bob", folder, "resent-folder", folderKey); };
+        CHECK(sentAgain("r2", sendFolder).has_value());
+        CHECK(sentAgain("r2", sendFolder).has_value());
+        overwrite(folder / "two.bin", edited);
+        CHECK(!sentAgain("r2", sendFolder).has_value());
+        CHECK(events.failure("r2") == localCause(LocalFailure::eFileChanged));
+        std::printf("TestTorrentShelf: a folder changed since it was sent is refused under its key\n");
+
+        const std::filesystem::path clip = dir.path() / "clip.bin";
+        overwrite(clip, plain);
+        const SecretBytes clipKey = freshKey();
+        const std::filesystem::path stored = vault->fileFor("r3");
+        const auto sendClip = [&]() { resending.shareMedia("r3", "bob", clip, "clip.bin", clipKey, stored); };
+        const std::optional<SharedFile> clipFirst = sentAgain("r3", sendClip);
+        CHECK(clipFirst && clipFirst->sha256 == toHex(sha256(plain)));
+        const Bytes storedBytes = readAll(stored);
+        const std::filesystem::file_time_type storedAt = std::filesystem::last_write_time(stored);
+        overwrite(clip, edited);
+        const std::optional<SharedFile> fromStore = sentAgain("r3", sendClip);
+        CHECK(fromStore && fromStore->sha256 == clipFirst->sha256 && fromStore->size == clipFirst->size);
+        std::filesystem::remove(clip);
+        const std::optional<SharedFile> sourceGone = sentAgain("r3", sendClip);
+        CHECK(sourceGone && sourceGone->sha256 == clipFirst->sha256);
+        CHECK(readAll(stored) == storedBytes && std::filesystem::last_write_time(stored) == storedAt);
+        std::printf("TestTorrentShelf: a video sent again comes from its stored copy, its source unread\n");
     }
 
     const std::shared_ptr<i2p::TorrentHost> outliving = router.openTorrents({}, i2p::Keys::generate());
