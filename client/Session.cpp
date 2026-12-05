@@ -4991,6 +4991,7 @@ void Session::relocateDownload(const std::string& id, const std::filesystem::pat
 
 void Session::forgetSentFilesFor(const std::string& peerFingerprint)
 {
+    std::erase_if(pendingShares_, [&](const auto& entry) { return entry.second.peer == peerFingerprint; });
     if (torrents_ != nullptr) {
         torrents_->dropAllFor(peerFingerprint);
     }
