@@ -28,7 +28,7 @@ struct GatewayCalls {
     std::function<void(const Bytes& frame)> send;
 };
 
-// Torrents run by the gateway; their bytes stay in files here and travel as storage reads and writes.
+// Torrents run by the gateway; their bytes stay here, in files or a store, and travel as storage reads and writes.
 class GatewayTorrentHost final : public TorrentHost {
 public:
     GatewayTorrentHost(GatewayCalls calls, TorrentHostConfig config, Keys keys);
@@ -51,6 +51,7 @@ public:
     void connect(const TorrentHash& infoHash, const std::vector<std::string>& peers) override;
     void findPeers(const TorrentHash& infoHash, const DhtNode& node) override;
     std::optional<DhtNode> dhtNode() const override;
+    Bytes dhtState() const override;
     void addDhtPeer(const TorrentHash& infoHash, const std::string& peer) override;
     std::vector<TorrentState> states() const override;
     Bytes torrentFile(const TorrentHash& infoHash) const override;

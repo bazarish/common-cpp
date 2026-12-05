@@ -98,6 +98,11 @@ file here.
   before the files open; `Torrent::SetSequential` and `Torrent::GetCompletePrefix`, so
   a media file is read while it arrives, its pieces asked for only a few past the first one
   missing; `TorrentsDHT::AddPeer`, a peer known without
-  its announce; `TorrentsDHT::Persist`, the port and nodes saved before `Stop`;
+  its announce; `TorrentsDHT::Export` and `TorrentsDHT::Import`, the port and nodes
+  handed to and taken from the embedder, which keeps them in place of a DHT file;
   `TorrentStorage`, a torrent's bytes read and written at the torrent offset somewhere
-  other than files here, so a gateway runs a torrent whose files stay with its client.
+  other than files here, so a gateway runs a torrent whose files stay with its client;
+  a `TorrentsTunnel` with no torrents folder writes, reads and removes no `.torrent` or
+  `.magnet` file, and `Torrent::SetResume` gives a torrent its pieces in place of a
+  `.resume` file, which it then never writes, so the embedder keeps all of that in its
+  own encrypted store.

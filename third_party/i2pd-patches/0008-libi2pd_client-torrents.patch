@@ -1,5 +1,5 @@
 diff --git a/libi2pd_client/Torrents.cpp b/libi2pd_client/Torrents.cpp
-index 582cfe40..26d54262 100644
+index 582cfe40..b8672095 100644
 --- a/libi2pd_client/Torrents.cpp
 +++ b/libi2pd_client/Torrents.cpp
 @@ -219,6 +219,7 @@ namespace torrents
@@ -209,7 +209,7 @@ index 582cfe40..26d54262 100644
 +
  	void Torrent::SaveTorrentResumeFile ()
  	{
-+		if (m_Storage) return;
++		if (m_Storage || m_HasResume) return;
  		auto [bitfield, have] = CreateBitfield ();
  		if (!have) return; // empty
  		std::filesystem::path resumeFilePath = m_FullPath; resumeFilePath += ".resume";
@@ -253,7 +253,7 @@ index 582cfe40..26d54262 100644
  							EVP_DigestInit_ex (mdCtx, md, nullptr);
  							EVP_DigestUpdate (mdCtx, piece.data (), nextPieceOffset);
 diff --git a/libi2pd_client/Torrents.h b/libi2pd_client/Torrents.h
-index 3bb608e4..9e2ee990 100644
+index 3bb608e4..004f3262 100644
 --- a/libi2pd_client/Torrents.h
 +++ b/libi2pd_client/Torrents.h
 @@ -28,6 +28,7 @@
@@ -349,7 +349,7 @@ index 3bb608e4..9e2ee990 100644
  			bool IsActive () const { return !m_Connections.empty (); }
  			TorrentStatus GetStatus () const;
  			bool IsSingleFile () const { return m_IsSingleFile; }
-@@ -322,6 +353,20 @@ namespace torrents
+@@ -322,6 +353,24 @@ namespace torrents
  			void SetError (TorrentError error) { m_Error = error; }
  			const std::filesystem::path& GetFullPath () const { return m_FullPath; }
  			void SetFullPath (const std::filesystem::path& fullPath) { m_FullPath = fullPath; }
@@ -365,12 +365,16 @@ index 3bb608e4..9e2ee990 100644
 +			void SetStorage (std::shared_ptr<const TorrentStorage> storage, bool whole);
 +			const std::shared_ptr<const TorrentStorage>& GetStorage () const { return m_Storage; }
 +			bool IsStoredWhole () const { return m_IsStoredWhole; }
++			// the pieces held, as a bitfield the embedder kept; with it no .resume file is read or written
++			void SetResume (std::vector<uint8_t> bitfield) { m_Resume = std::move (bitfield); m_HasResume = true; }
++			bool HasResume () const { return m_HasResume; }
++			const std::vector<uint8_t>& GetResume () const { return m_Resume; }
 +			// a single-file torrent kept on disk as these files one after another, the rest padding
 +			void SetLayout (const std::vector<std::pair<std::filesystem::path, size_t> >& layout);
  			const std::list<std::shared_ptr<TorrentFile> >& GetFiles () const { return m_Files; }
  			std::list<std::shared_ptr<TorrentFile> >& GetFiles () { return m_Files; }
  			size_t GetLength () const { return m_Length; }
-@@ -400,12 +445,18 @@ namespace torrents
+@@ -400,12 +449,20 @@ namespace torrents
  			size_t ParseFiles (std::string_view buf);
  			static std::string AdjustName (std::string_view name); // name field from torrent file before to become file path
  			void CheckTrackerStatsSize (size_t trackerID);
@@ -386,11 +390,13 @@ index 3bb608e4..9e2ee990 100644
 +			TorrentFile::Cipher m_Cipher;
 +			std::shared_ptr<const TorrentStorage> m_Storage;
 +			bool m_IsStoredWhole = false;
++			std::vector<uint8_t> m_Resume;
++			bool m_HasResume = false;
 +			std::vector<std::pair<std::filesystem::path, size_t> > m_Layout;
  			size_t m_Length, m_PieceLength;
  			std::vector<uint8_t> m_Info; // for BEP9
  			std::unique_ptr<Blocks> m_InfoDownloadBlocks;
-@@ -414,6 +465,9 @@ namespace torrents
+@@ -414,6 +471,9 @@ namespace torrents
  			std::vector<TrackerStats> m_TrackerStats;
  			std::unordered_map<i2p::data::IdentHash, std::weak_ptr<PeerConnection> > m_Connections; // remote ident hash -> connection
  			bool m_IsComplete, m_IsStopped, m_IsSingleFile, m_HasPaddings, m_IsVerifying;
@@ -401,10 +407,134 @@ index 3bb608e4..9e2ee990 100644
  			size_t m_Uploaded, m_Downloaded;
  			uint64_t m_NextUpdateStatusTime, m_NextUpdateResumeFileTime, m_NextReconnectTime,
 diff --git a/libi2pd_client/TorrentsDHT.cpp b/libi2pd_client/TorrentsDHT.cpp
-index 84e5a429..0df8b0f4 100644
+index 84e5a429..44d2107d 100644
 --- a/libi2pd_client/TorrentsDHT.cpp
 +++ b/libi2pd_client/TorrentsDHT.cpp
-@@ -1257,6 +1257,17 @@ namespace torrents
+@@ -12,6 +12,7 @@
+ #include <string.h>
+ #include <vector>
+ #include <fstream>
++#include <sstream>
+ #include "I2PEndian.h"
+ #include "Timestamp.h"
+ #include "FS.h"
+@@ -428,24 +429,30 @@ namespace torrents
+ 		{
+ 			std::ofstream f(file, std::ofstream::binary);
+ 			if (f.is_open ())
++				Save (f);
++		}
++	}
++
++	void TorrentsDHT::Save (std::ostream& f)
++	{
++		if (m_RoutingTable)
++		{
++			auto dest = m_Tunnel.GetLocalDestination ();
++			if (dest)
+ 			{
+-				auto dest = m_Tunnel.GetLocalDestination ();
+-				if (dest)
+-				{
+-					// save our nodeInfo first
+-					NodeInfo nodeInfo = Node (m_NodeID, dest->GetIdentHash (), m_Port).GetNodeInfo ();
+-					f.write ((const char *)nodeInfo.data (), nodeInfo.size ());
+-				}
+-				int numSaved = 0;
+-				for (auto it: m_RoutingTable->GetNodes ())
+-				{
+-					auto nodeInfo = it->GetNodeInfo ();
+-					if (f.write ((const char *)nodeInfo.data (), nodeInfo.size ()))
+-						numSaved++;
+-				}
+-				if (numSaved > 0)
+-					LogPrint (eLogInfo, "TorrentsDHT: ", numSaved, " DHT nodes saved");
++				// save our nodeInfo first
++				NodeInfo nodeInfo = Node (m_NodeID, dest->GetIdentHash (), m_Port).GetNodeInfo ();
++				f.write ((const char *)nodeInfo.data (), nodeInfo.size ());
++			}
++			int numSaved = 0;
++			for (auto it: m_RoutingTable->GetNodes ())
++			{
++				auto nodeInfo = it->GetNodeInfo ();
++				if (f.write ((const char *)nodeInfo.data (), nodeInfo.size ()))
++					numSaved++;
+ 			}
++			if (numSaved > 0)
++				LogPrint (eLogInfo, "TorrentsDHT: ", numSaved, " DHT nodes saved");
+ 		}
+ 	}
+ 
+@@ -453,40 +460,43 @@ namespace torrents
+ 	{
+ 		std::ifstream f (file, std::ifstream::in | std::ifstream::binary);
+ 		if (f.is_open ())
++			Load (f);
++	}
++
++	void TorrentsDHT::Load (std::istream& f)
++	{
++		NodeInfo nodeInfo;
++		if (f.read ((char *)nodeInfo.data (), nodeInfo.size ()))
+ 		{
+-			NodeInfo nodeInfo;
+-			if (f.read ((char *)nodeInfo.data (), nodeInfo.size ()))
++			auto dest = m_Tunnel.GetLocalDestination ();
++			if (dest)
+ 			{
+-				auto dest = m_Tunnel.GetLocalDestination ();
+-				if (dest)
++				Node node (nodeInfo);
++				if (Node (nodeInfo).peer == dest->GetIdentHash ()) // first nodeInfo is ours
+ 				{
+-					Node node (nodeInfo);
+-					if (Node (nodeInfo).peer == dest->GetIdentHash ()) // first nodeInfo is ours
+-					{
+-						m_NodeID = node.id;
+-						m_Port = node.port;
+-					}
+-					else
+-						f.seekg (0, std::ios::beg);
++					m_NodeID = node.id;
++					m_Port = node.port;
+ 				}
++				else
++					f.seekg (0, std::ios::beg);
+ 			}
+-			else
+-				return;
++		}
++		else
++			return;
+ 
+-			m_RoutingTable = std::make_unique<RoutingTable> (m_NodeID);
+-			while (f.read ((char *)nodeInfo.data (), nodeInfo.size ()))
++		m_RoutingTable = std::make_unique<RoutingTable> (m_NodeID);
++		while (f.read ((char *)nodeInfo.data (), nodeInfo.size ()))
++		{
++			auto bytesRead = f.gcount();
++			if (bytesRead == nodeInfo.size ())
+ 			{
+-				auto bytesRead = f.gcount();
+-				if (bytesRead == nodeInfo.size ())
+-				{
+-					auto node = std::make_shared<Node>(nodeInfo);
+-					if (node->VerifyID ())
+-						m_RoutingTable->AddNode (node);
+-				}
++				auto node = std::make_shared<Node>(nodeInfo);
++				if (node->VerifyID ())
++					m_RoutingTable->AddNode (node);
+ 			}
+-			LogPrint (eLogInfo, "TorrentsDHT: ", m_RoutingTable->GetNumNodes (),
+-				" DHT nodes loaded to ", m_RoutingTable->GetNumBuckets (), " buckets");
+ 		}
++		LogPrint (eLogInfo, "TorrentsDHT: ", m_RoutingTable->GetNumNodes (),
++			" DHT nodes loaded to ", m_RoutingTable->GetNumBuckets (), " buckets");
+ 	}
+ 
+ 	size_t TorrentsDHT::ParseKRPCMessage (const uint8_t * buf, size_t len, char& type, std::string_view& transactionID,
+@@ -1257,6 +1267,25 @@ namespace torrents
  		}
  	}
  
@@ -413,39 +543,76 @@ index 84e5a429..0df8b0f4 100644
 +		m_Torrents.emplace (infoHash, std::make_shared<DHTTorrent>()).first->second->AddPeer (peer);
 +	}
 +
-+	void TorrentsDHT::Persist ()
++	std::vector<uint8_t> TorrentsDHT::Export ()
 +	{
-+		if (m_DHTFileName[0])
-+			Save (GetDHTFilePath (m_DHTFileName));
++		std::ostringstream s;
++		Save (s);
++		const std::string saved = s.str ();
++		return std::vector<uint8_t> (saved.begin (), saved.end ());
++	}
++
++	void TorrentsDHT::Import (const std::vector<uint8_t>& state)
++	{
++		std::istringstream s (std::string (state.begin (), state.end ()));
++		Load (s);
 +	}
 +
  	void TorrentsDHT::GetPeersAndAnnounce (std::shared_ptr<Torrent> torrent)
  	{
  		if (!torrent || !m_RoutingTable) return;
 diff --git a/libi2pd_client/TorrentsDHT.h b/libi2pd_client/TorrentsDHT.h
-index c14343aa..05d305c4 100644
+index c14343aa..918bfbe8 100644
 --- a/libi2pd_client/TorrentsDHT.h
 +++ b/libi2pd_client/TorrentsDHT.h
-@@ -233,6 +233,8 @@ namespace torrents
+@@ -26,6 +26,7 @@
+ #include <utility>
+ #include <optional>
+ #include <filesystem>
++#include <iosfwd>
+ #include <boost/asio.hpp>
+ #include "Base.h"
+ #include "Identity.h"
+@@ -233,6 +234,9 @@ namespace torrents
  
  			void SendPingQuery (const i2p::data::IdentHash& toIdent, uint16_t toPort);
  			void GetPeersAndAnnounce (std::shared_ptr<Torrent> torrent);
 +			void AddPeer (const Torrent::InfoHash& infoHash, const i2p::data::IdentHash& peer); // as if it announced itself
-+			void Persist (); // saves the port and nodes now, not only at Stop
++			std::vector<uint8_t> Export (); // the port and nodes as a file keeps them, for an embedder that keeps them itself
++			void Import (const std::vector<uint8_t>& state); // before Start, in place of the file
  
  			size_t GetNumBuckets () const { return m_RoutingTable ? m_RoutingTable->GetNumBuckets () : 0; }
  			size_t GetNumNodes () const { return m_RoutingTable ? m_RoutingTable->GetNumNodes () : 0; }
+@@ -282,7 +286,9 @@ namespace torrents
+ 
+ 			std::filesystem::path GetDHTFilePath (std::string_view filename) const;
+ 			void Save (const std::filesystem::path& file);
++			void Save (std::ostream& f);
+ 			void Load (const std::filesystem::path& file);
++			void Load (std::istream& f);
+ 			void Explore ();
+ 			std::shared_ptr<Node> UpdateNode (std::shared_ptr<Node> node); // return true if added
+ 			void UpdateHeardFrom (const NodeID& nodeID);
 diff --git a/libi2pd_client/TorrentsTunnel.cpp b/libi2pd_client/TorrentsTunnel.cpp
-index c396636c..7b2e9d12 100644
+index c396636c..9e96f998 100644
 --- a/libi2pd_client/TorrentsTunnel.cpp
 +++ b/libi2pd_client/TorrentsTunnel.cpp
-@@ -178,25 +178,43 @@ namespace torrents
+@@ -163,7 +163,7 @@ namespace torrents
+ 
+ 	void TorrentsTunnel::SaveTorrentFile (std::shared_ptr<Torrent> torrent)
+ 	{
+-		if (!torrent) return;
++		if (!torrent || m_TorrentsDir.empty ()) return;
+ 		auto torrentFilePath = torrent->GetFullPath (); torrentFilePath += ".torrent";
+ 		std::ofstream f(torrentFilePath, std::ofstream::binary);
+ 		if (f)
+@@ -178,29 +178,53 @@ namespace torrents
  	void TorrentsTunnel::InitTorrentFiles (std::shared_ptr<Torrent> torrent)
  	{
  		if (!torrent || torrent->GetError () == eTorrentErrorMalformedMetaInfo) return;
 +		if (torrent->GetStorage ())
 +		{
-+			if (torrent->IsStoredWhole ()) torrent->SetComplete ();
++			if (torrent->IsStoredWhole () || (!torrent->GetResume ().empty () && torrent->ApplyBitfield (torrent->GetResume ())))
++				torrent->SetComplete ();
 +			return;
 +		}
  
@@ -486,7 +653,26 @@ index c396636c..7b2e9d12 100644
  		if (completed) torrent->SetComplete ();
  
  		auto resumeFilePath = torrent->GetFullPath (); resumeFilePath += ".resume";
-@@ -322,7 +340,9 @@ namespace torrents
+-		if (std::filesystem::exists (resumeFilePath))
++		if (torrent->HasResume ())
++		{
++			if (!torrent->IsComplete () && !torrent->GetResume ().empty () && torrent->ApplyBitfield (torrent->GetResume ()))
++				CompleteTorrent (torrent);
++		}
++		else if (std::filesystem::exists (resumeFilePath))
+ 		{
+ 			if (!torrent->IsComplete ())
+ 			{
+@@ -265,7 +289,7 @@ namespace torrents
+ 
+ 	void TorrentsTunnel::SaveMagnetFile (std::shared_ptr<Torrent> torrent)
+ 	{
+-		if (!torrent) return;
++		if (!torrent || m_TorrentsDir.empty ()) return;
+ 		auto filename = m_TorrentsDir/(torrent->GetInfoHash ().ToHexString () + ".magnet");
+ 		boost::property_tree::ptree pt;
+ 		pt.put ("dn", torrent->GetName ());
+@@ -322,7 +346,9 @@ namespace torrents
  			bool completed = true;
  			for (auto it: torrent->GetFiles ())
  			{
@@ -497,7 +683,7 @@ index c396636c..7b2e9d12 100644
  				{
  					auto partFilePath = it->GetFullFilePath (); partFilePath += ".part";
  					if (std::filesystem::exists (partFilePath))
-@@ -368,6 +388,11 @@ namespace torrents
+@@ -368,6 +394,11 @@ namespace torrents
  	void TorrentsTunnel::VerifyAndCompleteTorrent (std::shared_ptr<Torrent> torrent)
  	{
  		if (!torrent || torrent->IsComplete ()) return;
@@ -509,7 +695,7 @@ index c396636c..7b2e9d12 100644
  		boost::asio::post (GetDiskIOService (), [this, torrent]()
  		{
  			// we start verification from disk I/O thread to make sure all pending pieces get written
-@@ -439,7 +464,26 @@ namespace torrents
+@@ -439,7 +470,26 @@ namespace torrents
  
  	std::pair<std::shared_ptr<Torrent>, int> TorrentsTunnel::AddTorrent (std::string_view torrentFileContent)
  	{
@@ -537,6 +723,23 @@ index c396636c..7b2e9d12 100644
  		auto it = m_Torrents.find (torrent->GetInfoHash ());
  		if (it == m_Torrents.end ())
  		{
+@@ -636,6 +686,7 @@ namespace torrents
+ 	{
+ 		if (!torrent) return;
+ 		StopTorrent (torrent);
++		if (m_TorrentsDir.empty ()) return; // nothing of it is kept here, its data is the embedder's
+ 		boost::asio::post (GetDiskIOService (), [this, torrent, deleteFiles]()
+ 			{
+ 				// delete torrent file
+@@ -849,7 +900,7 @@ namespace torrents
+ 				InitTorrentFiles (torrent);
+ 				// delete magnet file
+ 				auto filename = m_TorrentsDir/(torrent->GetInfoHash ().ToHexString () + ".magnet");
+-				if (std::filesystem::exists (filename))
++				if (!m_TorrentsDir.empty () && std::filesystem::exists (filename))
+ 					std::filesystem::remove (filename);
+ 			});
+ 	}
 diff --git a/libi2pd_client/TorrentsTunnel.h b/libi2pd_client/TorrentsTunnel.h
 index 8bea6d59..5a2cada5 100644
 --- a/libi2pd_client/TorrentsTunnel.h

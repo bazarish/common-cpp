@@ -4,7 +4,9 @@
 #include "bazarish/Bytes.hpp"
 #include "bazarish/SecretBytes.hpp"
 
+#include <array>
 #include <cstddef>
+#include <cstdint>
 #include <filesystem>
 #include <memory>
 #include <optional>
@@ -85,6 +87,12 @@ std::optional<SecretBytes> aeadOpen(
     const Bytes& key, const Bytes& nonce, const Bytes& sealed, const Bytes& associated);
 Bytes chachaSeal(const Bytes& key, const Bytes& nonce, const Bytes& plaintext);
 std::optional<SecretBytes> chachaOpen(const Bytes& key, const Bytes& nonce, const Bytes& sealed);
+
+inline constexpr std::size_t kAesCtrKeyBytes = 32;
+inline constexpr std::size_t kAesBlockBytes = 16;
+using AesCounter = std::array<unsigned char, kAesBlockBytes>;
+// NIST SP 800-38A CTR, the 128-bit big-endian counter at start + offset / 16.
+void aes256CtrAt(const SecretBytes& key, const AesCounter& start, std::uint64_t offset, ByteBuffer data);
 
 Bytes hkdfSha256(
     const Bytes& secret, const Bytes& salt, const std::string& info, std::size_t size);

@@ -1,4 +1,5 @@
 // Bazarish project (c) 2026
+#include "FileVault.hpp"
 #include "TorrentBuild.hpp"
 #include "TorrentShelf.hpp"
 
@@ -98,15 +99,20 @@ void reportShelf(bazarish::client::TorrentShelf& shelf, const steady_clock::time
 
 }  // namespace
 
-// torrent_smoke share <routerDir> <stateDir> <file|folder> <ticket.json>
-// torrent_smoke take <routerDir> <stateDir> <ticket.json> <dest>
-// torrent_smoke seed-plain <routerDir> <stateDir> <file>
-// torrent_smoke magnet <routerDir> <stateDir> <magnet> <folder>
-// torrent_smoke seed <routerDir> <stateDir> <file>
-// torrent_smoke fetch <routerDir> <stateDir> <torrent|-> <infohash> <keyhex> <peer.b32.i2p> <out> <size>
+// torrent_smoke share <routerDir> <vaultDir> <file|folder> <ticket.json>
+// torrent_smoke take <routerDir> <vaultDir> <ticket.json> <dest>
+// torrent_smoke seed-plain <routerDir> <vaultDir> <file>
+// torrent_smoke magnet <routerDir> <vaultDir> <magnet> <folder>
+// torrent_smoke seed <routerDir> <file>
+// torrent_smoke fetch <routerDir> <torrent|-> <infohash> <keyhex> <peer.b32.i2p> <out> <size>
 SecretBytes freshKey()
 {
     return SecretBytes(bazarish::randomBytes(bazarish::client::kTorrentKeyBytes));
+}
+
+std::shared_ptr<const client::FileVault> vaultAt(const std::filesystem::path& dir)
+{
+    return std::make_shared<const client::FileVault>(dir, freshKey());
 }
 
 int main(int argc, char** argv)
@@ -116,7 +122,7 @@ int main(int argc, char** argv)
     if (mode == "share" && argc == 6) {
         const auto router = startRouter(argv[2]);
         const std::string out = argv[5];
-        client::TorrentShelf shelf(*router, argv[3], "torrent smoke", [](const client::TransferEvent&) {},
+        client::TorrentShelf shelf(*router, vaultAt(argv[3]), "torrent smoke", [](const client::TransferEvent&) {},
             [](const std::string&) {},
             [out](const std::string&, const std::optional<client::SharedFile>& shared) {
                 if (!shared) {
@@ -143,7 +149,7 @@ int main(int argc, char** argv)
         std::ifstream in(argv[4]);
         const nlohmann::json ticket = nlohmann::json::parse(in);
         std::atomic<int> ended{0};
-        client::TorrentShelf shelf(*router, argv[3], "torrent smoke",
+        client::TorrentShelf shelf(*router, vaultAt(argv[3]), "torrent smoke",
             [&ended](const client::TransferEvent& event) {
                 if (event.state == client::TransferState::eDone) {
                     ended = 1;
@@ -169,7 +175,7 @@ int main(int argc, char** argv)
     }
     if (mode == "seed-plain" && argc == 5) {
         const auto router = startRouter(argv[2]);
-        client::TorrentShelf shelf(*router, argv[3], "torrent smoke", [](const client::TransferEvent&) {},
+        client::TorrentShelf shelf(*router, vaultAt(argv[3]), "torrent smoke", [](const client::TransferEvent&) {},
             [](const std::string&) {}, [](const std::string&, const std::optional<client::SharedFile>&) {}, noAsk);
         shelf.seed("s", argv[4]);
         bool told = false;
@@ -187,7 +193,7 @@ int main(int argc, char** argv)
     }
     if (mode == "magnet" && argc == 6) {
         const auto router = startRouter(argv[2]);
-        client::TorrentShelf shelf(*router, argv[3], "torrent smoke", [](const client::TransferEvent&) {},
+        client::TorrentShelf shelf(*router, vaultAt(argv[3]), "torrent smoke", [](const client::TransferEvent&) {},
             [](const std::string&) {}, [](const std::string&, const std::optional<client::SharedFile>&) {}, noAsk);
         shelf.addMagnet("m", argv[4], argv[5]);
         for (;;) {
@@ -201,9 +207,9 @@ int main(int argc, char** argv)
             std::this_thread::sleep_for(kReportEvery);
         }
     }
-    if (mode == "seed" && argc == 5) {
+    if (mode == "seed" && argc == 4) {
         const auto router = startRouter(argv[2]);
-        const std::filesystem::path file = argv[4];
+        const std::filesystem::path file = argv[3];
         const SecretBytes key(randomBytes(client::kTorrentKeyBytes));
         const client::TorrentCipher cipher(key);
         const client::BuiltTorrent built = client::buildTorrent(
@@ -213,7 +219,6 @@ int main(int argc, char** argv)
                 static_cast<std::streamsize>(built.content.size()));
         i2p::TorrentHostConfig config;
         config.label = "torrent smoke seed";
-        config.stateDir = argv[3];
         const auto host = router->openTorrents(config, i2p::Keys::generate());
         i2p::TorrentAdd add;
         add.torrentFile = built.content;
@@ -229,25 +234,24 @@ int main(int argc, char** argv)
             std::this_thread::sleep_for(kReportEvery);
         }
     }
-    if (mode == "fetch" && argc == 10) {
+    if (mode == "fetch" && argc == 9) {
         const auto router = startRouter(argv[2]);
-        const SecretBytes key(fromHex(argv[6]));
+        const SecretBytes key(fromHex(argv[5]));
         const client::TorrentCipher cipher(key);
         i2p::TorrentHostConfig config;
         config.label = "torrent smoke fetch";
-        config.stateDir = argv[3];
         const auto host = router->openTorrents(config, i2p::Keys::generate());
         i2p::TorrentAdd add;
-        if (std::string(argv[4]) != "-") {
-            std::ifstream in(argv[4], std::ios::binary);
+        if (std::string(argv[3]) != "-") {
+            std::ifstream in(argv[3], std::ios::binary);
             add.torrentFile = Bytes(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
         }
-        add.infoHash = i2p::torrentHashFromText(argv[5]);
-        const std::filesystem::path dest = argv[8];
+        add.infoHash = i2p::torrentHashFromText(argv[4]);
+        const std::filesystem::path dest = argv[7];
         add.dataPath = dest.parent_path();
-        add.layout = {{dest.filename(), std::stoull(argv[9])}};
+        add.layout = {{dest.filename(), std::stoull(argv[8])}};
         add.cipher = [&cipher](const std::uint64_t offset, const ByteBuffer data) { cipher.apply(offset, data); };
-        add.peers = {argv[7]};
+        add.peers = {argv[6]};
         host->add(add);
         std::printf("[torrent] host=%s\n", host->host().c_str());
         for (;;) {

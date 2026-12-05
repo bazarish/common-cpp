@@ -67,6 +67,11 @@ BuiltTorrent buildTorrent(const std::filesystem::path& root, const std::vector<F
     const std::string& name, const TorrentCipher& cipher, const std::stop_token& stop = {},
     const BuildProgressFn& progress = {});
 
+using TorrentReadFn = std::function<void(std::uint64_t offset, ByteBuffer out)>;
+
+BuiltTorrent buildTorrent(std::uint64_t length, const TorrentReadFn& read, const std::string& name,
+    const std::stop_token& stop = {});
+
 // Padme (Nikitin et al., PURBs, 2019): only the top ~log2(log2 L) bits of the length stay.
 std::uint64_t paddedTorrentLength(std::uint64_t length);
 

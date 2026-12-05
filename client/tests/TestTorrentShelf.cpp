@@ -50,6 +50,11 @@ SecretBytes freshKey()
     return SecretBytes(randomBytes(kTorrentKeyBytes));
 }
 
+std::shared_ptr<const FileVault> vaultIn(const std::filesystem::path& dir)
+{
+    return std::make_shared<const FileVault>(dir, freshKey());
+}
+
 std::optional<TorrentItem> itemOf(TorrentShelf& shelf, const std::string& id)
 {
     for (const TorrentItem& item : shelf.items()) {
@@ -222,7 +227,7 @@ try {
     std::string sharerText;
     {
         SharedSeen seen;
-        TorrentShelf sharer(router, dir.path() / "a", "a", sharerEvents.sink(), sharerSaved.sink(), seen.sink(), asked.sink());
+        TorrentShelf sharer(router, vaultIn(dir.path() / "a"), "a", sharerEvents.sink(), sharerSaved.sink(), seen.sink(), asked.sink());
         sharer.share("f1", "bob", file, "report.bin", freshKey());
         CHECK(sharerEvents.saw("f1", TransferStage::eEncrypting));
         CHECK(testutil::waitFor([&]() { return seen.find("f1").has_value(); }));
@@ -265,7 +270,8 @@ try {
         Recorder events;
         Saved saved;
         SharedSeen none;
-        TorrentShelf fetcher(router, dir.path() / "b", "b", events.sink(), saved.sink(), none.sink(), asked.sink());
+        const std::shared_ptr<const FileVault> fetcherVault = vaultIn(dir.path() / "b");
+        TorrentShelf fetcher(router, fetcherVault, "b", events.sink(), saved.sink(), none.sink(), asked.sink());
         const std::filesystem::path dest = dir.path() / "copy.bin";
         const std::filesystem::path part = std::filesystem::path(dest).concat(".part");
         CHECK(failsWith([&]() {
@@ -311,12 +317,13 @@ try {
         }
         std::printf("TestTorrentShelf: a message's id never names a folder outside the shelf\n");
 
-        const std::filesystem::path kept = dir.path() / "store" / "v1";
+        const std::filesystem::path kept = fetcherVault->fileFor("v1");
         const auto keep = [&]() {
             fetcher.fetchMedia("v1", "alice", shared.ticket, "report.bin", shared.sha256, shared.size, kept);
         };
         keep();
         const std::int64_t firstAdded = itemOf(fetcher, "v1")->addedAtMs;
+        std::filesystem::create_directories(kept.parent_path());
         std::ofstream(kept, std::ios::binary) << "whole";
         std::this_thread::sleep_for(kPollWindow);
         keep();
@@ -332,7 +339,7 @@ try {
         Recorder events;
         Saved saved;
         SharedSeen none;
-        TorrentShelf restored(router, dir.path() / "a", "a", events.sink(), saved.sink(), none.sink(), asked.sink());
+        TorrentShelf restored(router, vaultIn(dir.path() / "a"), "a", events.sink(), saved.sink(), none.sink(), asked.sink());
         restored.restore(sharerText);
         restored.tellSeeding();
         CHECK(events.saw("f1", TransferStage::eSeeding));
@@ -350,7 +357,7 @@ try {
         Recorder events;
         Saved saved;
         SharedSeen seen;
-        TorrentShelf refusing(router, dir.path() / "f", "f", events.sink(), saved.sink(), seen.sink(), asked.sink());
+        TorrentShelf refusing(router, vaultIn(dir.path() / "f"), "f", events.sink(), saved.sink(), seen.sink(), asked.sink());
         refusing.share("f4", "bob", locked, "locked.bin", freshKey());
         CHECK(testutil::waitFor([&]() { return seen.told("f4"); }));
         CHECK(!seen.find("f4").has_value());
@@ -372,14 +379,14 @@ try {
         fetched[0]["path"] = copy.string();
         fetched[0]["done"] = false;
         fetched[0]["mine"] = mine;
-        const std::filesystem::path note = dir.path() / "notes" / ("f9-" + std::to_string(intact) + std::to_string(mine));
-        std::filesystem::create_directories(note.parent_path());
-        noteStreamedAt(note, copy);
+        const std::shared_ptr<const FileVault> vault = vaultIn(dir.path() / "e");
+        const std::filesystem::path note = vault->fileFor("f9-" + std::to_string(intact) + std::to_string(mine));
+        noteStreamedAt(*vault, note, copy);
         fetched[0]["note"] = note.string();
         Recorder events;
         Saved saved;
         SharedSeen none;
-        TorrentShelf checking(router, dir.path() / "e", "e", events.sink(), saved.sink(), none.sink(), asked.sink());
+        TorrentShelf checking(router, vault, "e", events.sink(), saved.sink(), none.sink(), asked.sink());
         checking.restore(fetched.dump());
         const auto ended = [&]() {
             return events.saw("f9", TransferStage::eNone);
@@ -391,7 +398,7 @@ try {
             CHECK(events.savedTo("f9") == copy);
             CHECK(events.saw("f9", TransferStage::eSeeding));
             CHECK(events.fetchingIn("f9", TransferState::eDone));
-            CHECK(!streamedAt(note).has_value());
+            CHECK(!streamedAt(*vault, note).has_value());
             CHECK((itemOf(checking, "f9")->seedUntilMs > nowMillis() + kAfterFetchSeedReach) == mine);
         } else {
             CHECK(testutil::waitFor([&]() {
@@ -413,7 +420,7 @@ try {
         Recorder events;
         Saved saved;
         SharedSeen none;
-        TorrentShelf checking(router, dir.path() / "g", "g", events.sink(), saved.sink(), none.sink(), asked.sink());
+        TorrentShelf checking(router, vaultIn(dir.path() / "g"), "g", events.sink(), saved.sink(), none.sink(), asked.sink());
         checking.restore(shorter.dump());
         CHECK(testutil::waitFor([&]() {
             const std::optional<TorrentItem> item = itemOf(checking, "f11");
@@ -437,7 +444,7 @@ try {
         Recorder events;
         Saved saved;
         SharedSeen none;
-        TorrentShelf dropping(router, dir.path() / "w", "w", events.sink(), saved.sink(), none.sink(), asked.sink());
+        TorrentShelf dropping(router, vaultIn(dir.path() / "w"), "w", events.sink(), saved.sink(), none.sink(), asked.sink());
         const std::filesystem::path fetched = dir.path() / "fetched.bin";
         std::filesystem::copy_file(file, fetched);
         nlohmann::json done = waiting[0];
@@ -457,7 +464,7 @@ try {
         Recorder events;
         Saved saved;
         SharedSeen seen;
-        TorrentShelf stopping(router, dir.path() / "d", "d", events.sink(), saved.sink(), seen.sink(), asked.sink());
+        TorrentShelf stopping(router, vaultIn(dir.path() / "d"), "d", events.sink(), saved.sink(), seen.sink(), asked.sink());
         stopping.share("f3", "bob", file, "report.bin", freshKey());
         CHECK(stopping.drop("f3"));
         std::this_thread::sleep_for(kPollWindow);
@@ -473,7 +480,7 @@ try {
         std::string lapsedText;
         {
             Recorder events;
-            TorrentShelf sharing(router, dir.path() / "c", "c", events.sink(), saved.sink(), seen.sink(), asked.sink());
+            TorrentShelf sharing(router, vaultIn(dir.path() / "c"), "c", events.sink(), saved.sink(), seen.sink(), asked.sink());
             sharing.share("f2", "bob", lapse, "report.bin", freshKey());
             CHECK(testutil::waitFor([&]() { return events.saw("f2", TransferStage::eSeeding); }));
             CHECK(testutil::waitFor([&]() { return saved.text().find("\"f2\"") != std::string::npos; }));
@@ -482,7 +489,7 @@ try {
             lapsedText = lapsed.dump();
         }
         Recorder events;
-        TorrentShelf lapsing(router, dir.path() / "c", "c", events.sink(), saved.sink(), seen.sink(), asked.sink());
+        TorrentShelf lapsing(router, vaultIn(dir.path() / "c"), "c", events.sink(), saved.sink(), seen.sink(), asked.sink());
         lapsing.restore(lapsedText);
         CHECK(testutil::waitFor([&]() { return events.saw("f2", TransferStage::eNotSeeded); }));
         CHECK(testutil::waitFor([&]() {
@@ -523,7 +530,7 @@ try {
         Recorder events;
         Saved saved;
         SharedSeen seen;
-        TorrentShelf sharing(router, dir.path() / "m", "m", events.sink(), saved.sink(), seen.sink(), asked.sink());
+        TorrentShelf sharing(router, vaultIn(dir.path() / "m"), "m", events.sink(), saved.sink(), seen.sink(), asked.sink());
         sharing.share("m1", "bob", moved, "report.bin", freshKey());
         CHECK(testutil::waitFor([&]() { return events.saw("m1", TransferStage::eSeeding); }));
         CHECK(!events.fetchingIn("m1", TransferState::eDone));
@@ -575,7 +582,7 @@ try {
         Recorder events;
         Saved saved;
         SharedSeen seen;
-        TorrentShelf plainShelf(router, dir.path() / "p", "p", events.sink(), saved.sink(), seen.sink(), asked.sink());
+        TorrentShelf plainShelf(router, vaultIn(dir.path() / "p"), "p", events.sink(), saved.sink(), seen.sink(), asked.sink());
         const std::filesystem::path empty = dir.path() / "empty.bin";
         std::ofstream(empty, std::ios::binary).close();
         plainShelf.seed("z1", empty);
@@ -665,7 +672,7 @@ try {
         CHECK(plainShelf.drop("m1"));
 
         Saved restoredSaved;
-        TorrentShelf restored(router, dir.path() / "q", "q", events.sink(), restoredSaved.sink(), seen.sink(), asked.sink());
+        TorrentShelf restored(router, vaultIn(dir.path() / "q"), "q", events.sink(), restoredSaved.sink(), seen.sink(), asked.sink());
         restored.restore(text);
         const std::optional<TorrentItem> back = itemOf(restored, "m1");
         CHECK(back && back->name == "some name" && !back->encrypted && back->peer.empty());
@@ -686,7 +693,7 @@ try {
         Recorder events;
         Saved saved;
         SharedSeen seen;
-        TorrentShelf sharer(router, dir.path() / "g", "g", events.sink(), saved.sink(), seen.sink(), asked.sink());
+        TorrentShelf sharer(router, vaultIn(dir.path() / "g"), "g", events.sink(), saved.sink(), seen.sink(), asked.sink());
         sharer.share("g1", "bob", album, "album", freshKey());
         CHECK(testutil::waitFor([&]() { return seen.find("g1").has_value(); }));
         const SharedFile folderShared = *seen.find("g1");
@@ -715,7 +722,7 @@ try {
             Recorder fetchEvents;
             Saved fetchSaved;
             SharedSeen none;
-            TorrentShelf checking(router, dir.path() / "h", "h", fetchEvents.sink(), fetchSaved.sink(), none.sink(), asked.sink());
+            TorrentShelf checking(router, vaultIn(dir.path() / "h"), "h", fetchEvents.sink(), fetchSaved.sink(), none.sink(), asked.sink());
             checking.restore(fetched.dump());
             CHECK(testutil::waitFor([&]() { return fetchEvents.saw("g9", TransferStage::eNone); }));
             CHECK(std::filesystem::exists(copy) == intact);
@@ -736,7 +743,7 @@ try {
         Recorder events;
         Saved saved;
         SharedSeen seen;
-        TorrentShelf plainShelf(router, dir.path() / "k", "k", events.sink(), saved.sink(), seen.sink(), asked.sink());
+        TorrentShelf plainShelf(router, vaultIn(dir.path() / "k"), "k", events.sink(), saved.sink(), seen.sink(), asked.sink());
         plainShelf.seed("s2", album);
         CHECK(testutil::waitFor([&]() { return plainShelf.pass("s2").has_value(); }));
         const SharedFile passed = *plainShelf.pass("s2");
@@ -748,7 +755,6 @@ try {
         CHECK(plainShelf.drop("s2"));
         {
             i2p::TorrentHostConfig config;
-            config.stateDir = dir.path() / "info";
             const std::shared_ptr<i2p::TorrentHost> host = router.openTorrents(config, i2p::Keys::generate());
             i2p::TorrentAdd add;
             add.torrentFile = built.content;
@@ -784,7 +790,7 @@ try {
         chatFetched[0]["ticket"]["peers"] = {source};
         chatFetched[0]["ticket"]["dht"] = {{"host", source}, {"port", kDhtPort}};
         Saved passedSaved;
-        TorrentShelf passing(router, dir.path() / "r", "r", events.sink(), passedSaved.sink(), seen.sink(), asked.sink());
+        TorrentShelf passing(router, vaultIn(dir.path() / "r"), "r", events.sink(), passedSaved.sink(), seen.sink(), asked.sink());
         passing.restore(chatFetched.dump());
         CHECK(testutil::waitFor([&]() { return passing.pass("t4").has_value(); }));
         const SharedFile passedOn = *passing.pass("t4");
@@ -832,9 +838,7 @@ try {
         CHECK_THROWS(folderFilesFromJson(listed({{"a/b.bin", 1}, {"a", 1}})));
     }
 
-    i2p::TorrentHostConfig outlivingConfig;
-    outlivingConfig.stateDir = dir.path() / "outliving";
-    const std::shared_ptr<i2p::TorrentHost> outliving = router.openTorrents(outlivingConfig, i2p::Keys::generate());
+    const std::shared_ptr<i2p::TorrentHost> outliving = router.openTorrents({}, i2p::Keys::generate());
     router.stop();
     CHECK(outliving->states().empty());
     outliving->stop();

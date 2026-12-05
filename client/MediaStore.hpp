@@ -1,6 +1,7 @@
 // Bazarish project (c) 2026
 #pragma once
 
+#include "FileVault.hpp"
 #include "TorrentBuild.hpp"
 
 #include <bazarish/SecretBytes.hpp>
@@ -25,29 +26,24 @@ enum class Playable { eNone, eAudio, eVideo };
 // A sound or video the player takes, by its name.
 Playable playableKind(std::string_view name);
 
-std::filesystem::path mediaDirOf(const std::filesystem::path& accountDb);
-// Named by the message, never by the file: the name says nothing of the content.
-std::filesystem::path mediaPathOf(const std::filesystem::path& mediaDir, const std::string& e2eId);
-std::string mediaFileName(const std::string& e2eId);
-
 struct StoredMedia {
     std::uint64_t size = 0;
     std::string sha256;
 };
 
 // An MP4 or MOV goes in with its index first; anything else as it is.
-StoredMedia storeMedia(const std::filesystem::path& source, const SecretBytes& key,
+StoredMedia storeMedia(const FileVault& vault, const std::filesystem::path& source, const SecretBytes& key,
     const std::filesystem::path& dest, const std::stop_token& stop = {}, const BuildProgressFn& progress = {});
-bool storedMediaMatches(const std::filesystem::path& file, const SecretBytes& key, std::uint64_t size,
-    const std::string& sha256, const std::stop_token& stop = {});
-void readStoredMedia(const std::filesystem::path& file, const SecretBytes& key, std::uint64_t size,
-    const std::function<void(ByteView chunk)>& sink);
+bool storedMediaMatches(const FileVault& vault, const std::filesystem::path& file, const SecretBytes& key,
+    std::uint64_t size, const std::string& sha256, const std::stop_token& stop = {});
+void readStoredMedia(const FileVault& vault, const std::filesystem::path& file, const SecretBytes& key,
+    std::uint64_t size, const std::function<void(ByteView chunk)>& sink);
 
-std::optional<std::filesystem::path> storedMediaData(const std::filesystem::path& file);
-std::uint64_t storedMediaHave(const std::filesystem::path& file);
-void noteStoredMediaHave(const std::filesystem::path& file, std::uint64_t have);
-void noteStreamedAt(const std::filesystem::path& note, const std::filesystem::path& data);
-std::optional<std::filesystem::path> streamedAt(const std::filesystem::path& note);
+bool hasStoredMedia(const std::filesystem::path& file);
+std::uint64_t storedMediaHave(const FileVault& vault, const std::filesystem::path& file);
+void noteStoredMediaHave(const FileVault& vault, const std::filesystem::path& file, std::uint64_t have);
+void noteStreamedAt(const FileVault& vault, const std::filesystem::path& note, const std::filesystem::path& data);
+std::optional<std::filesystem::path> streamedAt(const FileVault& vault, const std::filesystem::path& note);
 void removeStoredMedia(const std::filesystem::path& file);
 // Before a fetch from nothing: a fresh file has nothing to clear.
 void clearStoredMedia(const std::filesystem::path& file);

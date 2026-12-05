@@ -1,6 +1,7 @@
 // Bazarish project (c) 2026
 #pragma once
 
+#include "FileVault.hpp"
 #include "TorrentBuild.hpp"
 #include "TransferEvents.hpp"
 
@@ -36,8 +37,6 @@ struct TorrentTicket {
 
 nlohmann::json torrentTicketToJson(const TorrentTicket& ticket);
 TorrentTicket torrentTicketFromJson(const nlohmann::json& json);
-
-std::filesystem::path torrentStateDirOf(const std::filesystem::path& accountDb);
 
 // freedesktop.org shared-mime-info: a folder.
 inline constexpr char kFolderMime[] = "inode/directory";
@@ -108,7 +107,7 @@ public:
 
     // onShared is told on the shelf's thread once a shared file is seeded, or with nothing when it cannot be;
     // askSeed, when a file fetched from a chat has no peers, to ask that chat to seed it.
-    TorrentShelf(bazarish::i2p::Router& router, std::filesystem::path stateRoot, std::string accountLabel,
+    TorrentShelf(bazarish::i2p::Router& router, std::shared_ptr<const FileVault> vault, std::string accountLabel,
         TransferEventFn onEvent, PersistFn persist, SharedFn onShared, AskSeedFn askSeed);
     ~TorrentShelf();
     TorrentShelf(const TorrentShelf&) = delete;
@@ -189,7 +188,7 @@ private:
     void save();
 
     bazarish::i2p::Router& router_;
-    const std::filesystem::path stateRoot_;
+    const std::shared_ptr<const FileVault> vault_;
     const std::string accountLabel_;
     const TransferEventFn onEvent_;
     const PersistFn persist_;

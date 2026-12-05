@@ -7,7 +7,6 @@
 #include <bazarish/KeyedSeal.hpp>
 #include <bazarish/PathText.hpp>
 
-#include <openssl/evp.h>
 #include <openssl/sha.h>
 
 #include <algorithm>
@@ -15,7 +14,6 @@
 #include <bit>
 #include <fstream>
 #include <functional>
-#include <limits>
 #include <memory>
 #include <utility>
 #include <stdexcept>
@@ -27,11 +25,6 @@ namespace {
 
 constexpr char kContentKeyInfo[] = "bazarish torrent content v1";
 constexpr char kNameSealLabel[] = "bazarish torrent name v1";
-constexpr std::size_t kAesBlockBytes = 16;
-constexpr std::size_t kCounterBytes = 16;
-constexpr int kBitsPerByte = 8;
-// EVP_EncryptUpdate takes an int length.
-constexpr std::size_t kMaxCipherStepBytes = std::numeric_limits<int>::max();
 constexpr std::size_t kMinPieceBytes = 256 * 1024;
 constexpr std::size_t kMaxPieceBytes = 16 * 1024 * 1024;
 constexpr std::uint64_t kTargetPieces = 2048;
@@ -39,8 +32,6 @@ constexpr std::uint64_t kTargetPieces = 2048;
 constexpr std::size_t kMaxSealedNameBytes = 120;
 constexpr unsigned char kUtf8ContinuationMask = 0xC0;
 constexpr unsigned char kUtf8Continuation = 0x80;
-
-using CipherCtx = std::unique_ptr<EVP_CIPHER_CTX, decltype(&EVP_CIPHER_CTX_free)>;
 
 using Transform = std::function<void(std::uint64_t, ByteBuffer)>;
 
@@ -148,12 +139,10 @@ std::string bencodedFiles(const std::vector<FolderFile>& files)
     return out;
 }
 
-BuiltTorrent build(const std::filesystem::path& root, const std::vector<FolderFile>& files,
-    const std::string& name, const Transform& transform, const std::stop_token& stop,
-    const BuildProgressFn& progress)
+BuiltTorrent build(const std::uint64_t stored, const std::function<void(ByteBuffer)>& next,
+    const std::vector<FolderFile>& files, const std::string& name, const Transform& transform,
+    const std::stop_token& stop, const BuildProgressFn& progress)
 {
-    FileChain chain(root, files);
-    const std::uint64_t stored = chain.length();
     const bool single = files.empty() || transform;
     const std::uint64_t length = transform ? paddedTorrentLength(stored) : stored;
     const std::size_t pieceBytes = torrentPieceBytes(length);
@@ -167,7 +156,7 @@ BuiltTorrent build(const std::filesystem::path& root, const std::vector<FolderFi
         const auto size = static_cast<std::size_t>(std::min<std::uint64_t>(pieceBytes, length - offset));
         const auto real = static_cast<std::size_t>(
             offset < stored ? std::min<std::uint64_t>(size, stored - offset) : 0);
-        chain.read(ByteBuffer(piece).first(real));
+        next(ByteBuffer(piece).first(real));
         plainDigest.update(ByteView(piece.data(), real));
         std::fill(piece.begin() + static_cast<std::ptrdiff_t>(real),
             piece.begin() + static_cast<std::ptrdiff_t>(size), std::uint8_t{0});
@@ -221,30 +210,7 @@ TorrentCipher::TorrentCipher(const SecretBytes& fileKey)
 
 void TorrentCipher::apply(const std::uint64_t offset, const ByteBuffer data) const
 {
-    std::array<unsigned char, kCounterBytes> counter{};
-    std::uint64_t block = offset / kAesBlockBytes;
-    for (std::size_t i = 0; i < sizeof(block); ++i) {
-        counter[kCounterBytes - 1 - i] = static_cast<unsigned char>(block >> (i * kBitsPerByte));
-    }
-    const CipherCtx ctx(EVP_CIPHER_CTX_new(), &EVP_CIPHER_CTX_free);
-    if (ctx == nullptr
-        || EVP_EncryptInit_ex(ctx.get(), EVP_aes_256_ctr(), nullptr, key_.bytes().data(),
-               counter.data()) != 1) {
-        throw std::runtime_error("AES-CTR setup failed");
-    }
-    int written = 0;
-    std::array<unsigned char, kAesBlockBytes> skip{};
-    const auto lead = static_cast<int>(offset % kAesBlockBytes);
-    if (lead > 0 && EVP_EncryptUpdate(ctx.get(), skip.data(), &written, skip.data(), lead) != 1) {
-        throw std::runtime_error("AES-CTR failed");
-    }
-    for (ByteBuffer rest = data; !rest.empty();) {
-        const ByteBuffer step = rest.first(std::min(rest.size(), kMaxCipherStepBytes));
-        if (EVP_EncryptUpdate(ctx.get(), step.data(), &written, step.data(), static_cast<int>(step.size())) != 1) {
-            throw std::runtime_error("AES-CTR failed");
-        }
-        rest = rest.subspan(step.size());
-    }
+    aes256CtrAt(key_, AesCounter{}, offset, data);
 }
 
 std::string encryptedTorrentName(const SecretBytes& fileKey, const std::string& name)
@@ -316,16 +282,31 @@ std::filesystem::path folderFilePath(const std::filesystem::path& folder, const 
 BuiltTorrent buildTorrent(const std::filesystem::path& root, const std::vector<FolderFile>& files,
     const std::string& name, const std::stop_token& stop, const BuildProgressFn& progress)
 {
-    return build(root, files, name, {}, stop, progress);
+    FileChain chain(root, files);
+    return build(chain.length(), [&chain](const ByteBuffer out) { chain.read(out); }, files, name, {}, stop,
+        progress);
 }
 
 BuiltTorrent buildTorrent(const std::filesystem::path& root, const std::vector<FolderFile>& files,
     const std::string& name, const TorrentCipher& cipher, const std::stop_token& stop,
     const BuildProgressFn& progress)
 {
-    return build(root, files, name,
+    FileChain chain(root, files);
+    return build(chain.length(), [&chain](const ByteBuffer out) { chain.read(out); }, files, name,
         [&cipher](const std::uint64_t offset, const ByteBuffer data) { cipher.apply(offset, data); },
         stop, progress);
+}
+
+BuiltTorrent buildTorrent(const std::uint64_t length, const TorrentReadFn& read, const std::string& name,
+    const std::stop_token& stop)
+{
+    std::uint64_t offset = 0;
+    return build(length,
+        [&](const ByteBuffer out) {
+            read(offset, out);
+            offset += out.size();
+        },
+        {}, name, {}, stop, {});
 }
 
 std::uint64_t paddedTorrentLength(const std::uint64_t length)

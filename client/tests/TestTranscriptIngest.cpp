@@ -7,7 +7,10 @@
 
 #include "TestUtil.hpp"
 
+#include <bazarish/Bytes.hpp>
 #include <bazarish/Limits.hpp>
+
+#include <nlohmann/json.hpp>
 
 #include <algorithm>
 #include <chrono>
@@ -75,6 +78,7 @@ constexpr std::size_t kInfoHashHexChars = 40;
 constexpr std::uint64_t kSeedBytes = 4096;
 constexpr int kSeedRowsRead = 10;
 constexpr std::size_t kKeyHexChars = 64;
+constexpr std::size_t kDeliverySecretBytes = 32;
 
 class GroupHeard final : public IngestListener {
 public:
@@ -392,7 +396,8 @@ void checkSeedRows(const fs::path& file)
 
 void checkMediaRows(const fs::path& file)
 {
-    const AccountDb account(file, "secret");
+    AccountDb account(file, "secret");
+    account.putText("meta", nlohmann::json{{"deliverySecret", toHex(randomBytes(kDeliverySecretBytes))}}.dump());
     TranscriptStore store;
     CHECK(store.open(file, "secret"));
     const Notes notes;

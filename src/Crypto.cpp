@@ -22,6 +22,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <memory>
 #include <stdexcept>
 #include <vector>
@@ -394,6 +395,55 @@ Bytes keyDigest(const Bytes& data)
         digest[at] ^= keccak[at];
     }
     return digest;
+}
+
+namespace {
+
+constexpr int kBitsPerByte = 8;
+constexpr unsigned kByteMask = 0xFF;
+// EVP_EncryptUpdate takes an int length.
+constexpr std::size_t kMaxCipherStepBytes = std::numeric_limits<int>::max();
+
+AesCounter counterAt(const AesCounter& start, const std::uint64_t block)
+{
+    AesCounter counter = start;
+    unsigned carry = 0;
+    for (std::size_t i = 0; i < counter.size(); ++i) {
+        const std::size_t at = counter.size() - 1 - i;
+        const unsigned add = i < sizeof(block) ? static_cast<unsigned>((block >> (i * kBitsPerByte)) & kByteMask) : 0;
+        const unsigned sum = counter[at] + add + carry;
+        counter[at] = static_cast<unsigned char>(sum & kByteMask);
+        carry = sum >> kBitsPerByte;
+    }
+    return counter;
+}
+
+}  // namespace
+
+void aes256CtrAt(const SecretBytes& key, const AesCounter& start, const std::uint64_t offset, const ByteBuffer data)
+{
+    if (key.size() != kAesCtrKeyBytes) {
+        throw std::invalid_argument("AES-256-CTR takes a 32-byte key");
+    }
+    const AesCounter counter = counterAt(start, offset / kAesBlockBytes);
+    const CipherCtxPtr ctx(EVP_CIPHER_CTX_new());
+    if (ctx == nullptr
+        || EVP_EncryptInit_ex(ctx.get(), EVP_aes_256_ctr(), nullptr, key.bytes().data(), counter.data()) != 1) {
+        throw std::runtime_error("AES-CTR setup failed");
+    }
+    int written = 0;
+    AesCounter skip{};
+    const auto lead = static_cast<int>(offset % kAesBlockBytes);
+    if (lead > 0 && EVP_EncryptUpdate(ctx.get(), skip.data(), &written, skip.data(), lead) != 1) {
+        throw std::runtime_error("AES-CTR failed");
+    }
+    for (ByteBuffer rest = data; !rest.empty();) {
+        const ByteBuffer step = rest.first(std::min(rest.size(), kMaxCipherStepBytes));
+        if (EVP_EncryptUpdate(ctx.get(), step.data(), &written, step.data(), static_cast<int>(step.size())) != 1) {
+            throw std::runtime_error("AES-CTR failed");
+        }
+        rest = rest.subspan(step.size());
+    }
 }
 
 namespace {

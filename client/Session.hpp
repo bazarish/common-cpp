@@ -794,7 +794,7 @@ public:
     void askToSeed(const std::string& peerFingerprint, const std::string& infoHash);
     // A group host's DHT node for the files posted in the group, at the same b32 after a restart.
     std::shared_ptr<bazarish::i2p::TorrentHost> openGroupDht();
-    std::shared_ptr<bazarish::i2p::TorrentHost> openSeedHost(const Bytes& keys, const std::filesystem::path& stateDir);
+    std::shared_ptr<bazarish::i2p::TorrentHost> openSeedHost(const Bytes& keys);
 
     void sendMedia(const std::string& peerFingerprint, const std::string& location, const std::string& type,
         const SecretBytes& key, const std::string& e2eId, const DeliveryWatch& watch, const std::string& replyTo = {},
@@ -1299,7 +1299,6 @@ private:
     // A file offered here and never fetched passes on as the ticket it came with.
     std::optional<SharedFile> offeredShare(const std::string& e2eId) const;
     void forgetOffered(const std::string& e2eId, const std::string& peerFingerprint);
-    std::filesystem::path mediaDir() const;
     std::map<std::string, SeederState> seeders_;
     std::function<void(const IncomingMessage&)> localEcho_;
     // Shared with the torrents' thread, which besides this only saves the torrents row and wakes the courier.
@@ -1405,6 +1404,7 @@ private:
     bool appendReadyKept(std::vector<MailboxItem>& items);
     void dropUnreadable(const std::string& pendingId, const std::string& why);
     Bytes deliverySecret_;
+    std::shared_ptr<const FileVault> fileVault_;
     Bytes cardKey_;
     std::map<std::string, Contact> contacts_;
     std::set<std::string> blocked_;

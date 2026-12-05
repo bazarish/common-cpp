@@ -35,11 +35,10 @@ struct TorrentStore {
 struct TorrentHostConfig {
     std::string label;
     std::string accountLabel;
-    // i2pd's own files for these torrents; nothing else lives there.
-    std::filesystem::path stateDir;
     // Announce URLs; a tracker is named by its b32 address.
     std::vector<std::string> trackers;
     bool dht = false;
+    Bytes dhtState;
     Privacy privacy = Privacy::eMiddle;
 };
 
@@ -55,11 +54,11 @@ struct TorrentAdd {
     // Set for a single-file torrent kept as these files under dataPath, one after another; the rest is padding.
     std::vector<std::pair<std::filesystem::path, std::uint64_t>> layout;
     TorrentCipherFn cipher;
-    // Set, the bytes are only there: no path, layout or cipher applies; stateDir still keeps the .torrent and .magnet.
+    // Set, the bytes are only there: no path, layout or cipher applies.
     std::shared_ptr<const TorrentStore> store;
     // With a store: it has every byte.
     bool whole = false;
-    // With a store: the pieces it already holds, as a BitTorrent bitfield.
+    // The pieces it already holds, as a BitTorrent bitfield.
     Bytes have;
     std::vector<std::string> peers;
     bool sequential = false;
@@ -108,6 +107,7 @@ struct TorrentState {
     std::filesystem::path root;
     bool folder = false;
     std::vector<TorrentDataFile> files;
+    Bytes have;
     TorrentPhase phase = TorrentPhase::eStopped;
     std::string error;
 };
@@ -122,8 +122,9 @@ public:
     virtual void connect(const TorrentHash& infoHash, const std::vector<std::string>& peers) = 0;
     // Asks node for the torrent's peers and announces this host there.
     virtual void findPeers(const TorrentHash& infoHash, const DhtNode& node) = 0;
-    // This host's own DHT node, saved so its port outlives a restart; nothing without a DHT.
+    // This host's own DHT node; nothing without a DHT.
     virtual std::optional<DhtNode> dhtNode() const = 0;
+    virtual Bytes dhtState() const = 0;
     // This host's DHT tells anyone asking that peer holds the torrent.
     virtual void addDhtPeer(const TorrentHash& infoHash, const std::string& peer) = 0;
     virtual std::vector<TorrentState> states() const = 0;

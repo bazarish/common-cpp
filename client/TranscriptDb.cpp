@@ -19,6 +19,7 @@
 #include <array>
 #include <chrono>
 #include <limits>
+#include <mutex>
 #include <stdexcept>
 #include <system_error>
 #include <thread>
@@ -29,6 +30,8 @@ namespace {
 
 namespace fs = std::filesystem;
 
+constexpr char kMetaRow[] = "meta";
+constexpr char kDeliverySecretField[] = "deliverySecret";
 
 // What people wrote and sent; never a service note.
 constexpr std::array<const char*, 5> kExpiringTypes{kTypeText, kTypeImage, kTypeAudio, kTypeFile, kTypeVideo};
@@ -341,6 +344,8 @@ void TranscriptReader::close()
 {
     db_.reset();
     path_.clear();
+    const std::lock_guard<std::mutex> lock(vaultMutex_);
+    vault_.reset();
 }
 
 bool TranscriptReader::open(const fs::path& file, const SecretBytes& key)
@@ -1830,7 +1835,7 @@ DatabaseFootprint TranscriptReader::footprint() const
     if (bytesPerPage > 0 && allPages.exec("PRAGMA page_count") && freePages.exec("PRAGMA freelist_count")) {
         out.freeBytes = out.fileBytes - bytesPerPage * (allPages.number(0) - freePages.number(0));
     }
-    out.fileBytes += static_cast<std::int64_t>(mediaDirBytes(mediaDirOf(path_)));
+    out.fileBytes += static_cast<std::int64_t>(mediaDirBytes(fileVaultDirOf(path_)));
     return out;
 }
 
@@ -1844,7 +1849,21 @@ std::string TranscriptReader::mediaKey(const std::string& e2eId) const
 
 std::filesystem::path TranscriptReader::mediaPath(const std::string& e2eId) const
 {
-    return mediaPathOf(mediaDirOf(path_), e2eId);
+    return fileVault()->fileFor(e2eId);
+}
+
+std::shared_ptr<const FileVault> TranscriptReader::fileVault() const
+{
+    const std::lock_guard<std::mutex> lock(vaultMutex_);
+    if (vault_ == nullptr) {
+        const Bytes meta = media(kMetaRow);
+        if (meta.empty()) {
+            throw std::runtime_error("transcript: the account's meta is not in its database");
+        }
+        vault_ = std::make_shared<const FileVault>(fileVaultDirOf(path_),
+            SecretBytes(fromHex(nlohmann::json::parse(meta).at(kDeliverySecretField).get<std::string>())));
+    }
+    return vault_;
 }
 
 std::int64_t TranscriptStore::pruneRowsOf(const std::string& peer, const int keep)

@@ -1,6 +1,7 @@
 // Bazarish project (c) 2026
 #pragma once
 
+#include "FileVault.hpp"
 #include "KeyedDatabase.hpp"
 
 #include <bazarish/Bytes.hpp>
@@ -9,6 +10,8 @@
 #include <filesystem>
 #include <functional>
 #include <map>
+#include <mutex>
+#include <memory>
 #include <optional>
 #include <string>
 #include <utility>
@@ -174,6 +177,7 @@ public:
     std::optional<GroupState> groupState(const std::string& peer) const;
     std::string mediaKey(const std::string& e2eId) const;
     std::filesystem::path mediaPath(const std::string& e2eId) const;
+    std::shared_ptr<const FileVault> fileVault() const;
     std::map<std::string, std::int64_t> groupReactionCounts(
         const std::string& peer, const std::string& target) const;
     // In the byte order of the names; the window sorts them for its language.
@@ -193,6 +197,10 @@ protected:
 
     SqliteHandle db_;
     std::filesystem::path path_;
+
+private:
+    mutable std::mutex vaultMutex_;
+    mutable std::shared_ptr<const FileVault> vault_;
 };
 
 struct RemovedRow {

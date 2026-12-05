@@ -52,10 +52,8 @@ constexpr char kPathSeparator = '/';
 // What i2pd's Torrent::AdjustName changes in a name another client saves.
 constexpr std::string_view kNotInTorrentNames = "\\:<>\"|?*";
 constexpr unsigned char kFirstPrintable = 0x20;
-constexpr char kTorrentsDirName[] = ".torrents";
 constexpr char kLengthMismatch[] = "the torrent is not as long as the file it carries";
-constexpr std::string_view kStateDirLabel = "bazarish torrent state ";
-constexpr std::size_t kStateDirNameBytes = 16;
+constexpr std::int64_t kResumeSaveEveryMs = 30 * 1000;
 // The trackers i2pd-android offers, by b32: the embedded router keeps no address book.
 constexpr std::array<std::string_view, 4> kPublicTrackers{
     "http://w7tpbzncbcocrqtwwm3nezhnnsw4ozadvi2hmvzdhrqzfxfum7wa.b32.i2p/a",  // opentracker.dg2.i2p
@@ -226,25 +224,12 @@ bazarish::i2p::DhtNode dhtNodeFromJson(const nlohmann::json& json)
     return node;
 }
 
-// A file's id is its message's, chosen by the sender: only its digest names a folder.
-std::string stateDirName(const std::string& fileId)
-{
-    const std::string labelled = std::string(kStateDirLabel) + fileId;
-    const Bytes digest = sha256(Bytes(labelled.begin(), labelled.end()));
-    return toHex(Bytes(digest.begin(), digest.begin() + kStateDirNameBytes));
-}
-
 std::shared_ptr<const TorrentCipher> cipherOf(const std::string& key)
 {
     return key.empty() ? nullptr : std::make_shared<const TorrentCipher>(SecretBytes(fromHex(key)));
 }
 
 }  // namespace
-
-std::filesystem::path torrentStateDirOf(const std::filesystem::path& accountDb)
-{
-    return accountDb.parent_path() / kTorrentsDirName / accountDb.stem();
-}
 
 std::uint64_t folderSize(const std::vector<FolderFile>& files)
 {
@@ -382,6 +367,8 @@ struct TorrentShelf::Entry {
     std::int64_t addedAtMs = 0;
     std::int64_t dialedAtMs = 0;
     std::int64_t askedAtMs = 0;
+    Bytes have;
+    std::int64_t haveSavedAtMs = 0;
     bazarish::i2p::TorrentState state;
     std::shared_ptr<const TorrentCipher> cipher;
     // Kept with the torrent: a ticket names its b32 until the ticket ends.
@@ -471,10 +458,10 @@ struct TorrentShelf::Entry {
     }
 };
 
-TorrentShelf::TorrentShelf(bazarish::i2p::Router& router, std::filesystem::path stateRoot,
+TorrentShelf::TorrentShelf(bazarish::i2p::Router& router, std::shared_ptr<const FileVault> vault,
     std::string accountLabel, TransferEventFn onEvent, PersistFn persist, SharedFn onShared, AskSeedFn askSeed)
     : router_(router)
-    , stateRoot_(std::move(stateRoot))
+    , vault_(std::move(vault))
     , accountLabel_(std::move(accountLabel))
     , onEvent_(std::move(onEvent))
     , persist_(std::move(persist))
@@ -537,6 +524,7 @@ void TorrentShelf::restore(const std::string& saved)
         entry->stored = item.value("stored", false);
         entry->note = pathFromUtf8(item.value("note", std::string()));
         entry->endless = item.value("forever", false);
+        entry->have = fromBase64(item.value("have", std::string()));
         if (entry->endless && !entry->paused && entry->error.empty() && entry->lost == DataLoss::eNone) {
             entry->stopped = false;
         }
@@ -579,7 +567,7 @@ void TorrentShelf::shareMedia(const std::string& fileId, const std::string& peer
     entry->size = std::filesystem::file_size(source);
     entry->ticket.key = toHex(key.bytes());
     entry->work = std::make_shared<Work>();
-    entry->worker = std::jthread([work = entry->work, source, stored, key, torrentName =
+    entry->worker = std::jthread([work = entry->work, vault = vault_, source, stored, key, torrentName =
                                      encryptedTorrentName(key, name), onEvent = onEvent_, fileId,
                                      peer](const std::stop_token& stop) {
         auto shown = std::chrono::steady_clock::now();
@@ -593,8 +581,14 @@ void TorrentShelf::shareMedia(const std::string& fileId, const std::string& peer
         };
         runWork(work,
             [&](const std::stop_token& asked) {
-                work->media = storeMedia(source, key, stored, asked, progress);
-                work->built = buildTorrent(stored, {}, torrentName, asked);
+                work->media = storeMedia(*vault, source, key, stored, asked, progress);
+                work->built = buildTorrent(paddedTorrentLength(work->media->size),
+                    [&](const std::uint64_t offset, const ByteBuffer out) {
+                        if (!vault->read(stored, offset, out)) {
+                            throw LocalError(LocalFailure::eFileUnreadable, "the stored media cannot be read back");
+                        }
+                    },
+                    torrentName, asked);
             },
             stop);
     });
@@ -608,15 +602,14 @@ void TorrentShelf::fetchMedia(const std::string& fileId, const std::string& peer
 {
     const std::lock_guard<std::mutex> busy(busy_);
     if (const std::shared_ptr<Entry> listed = find(fileId)) {
-        if (storedMediaData(listed->path).has_value()) {
+        if (hasStoredMedia(listed->path)) {
             return;
         }
         dropHeld(fileId);
     }
-    if (!storedMediaData(stored).has_value()) {
+    if (!hasStoredMedia(stored)) {
         clearStoredMedia(stored);
     }
-    std::filesystem::create_directories(stored.parent_path());
     auto entry = std::make_shared<Entry>(bazarish::i2p::Keys::generate());
     entry->kind = kKindFetch;
     entry->fileId = fileId;
@@ -694,8 +687,8 @@ void TorrentShelf::fetch(const std::string& fileId, const std::string& peer,
     }
     dropHeld(fileId);
     if (!note.empty()) {
-        noteStoredMediaHave(note, 0);
-        noteStreamedAt(note, dest);
+        noteStoredMediaHave(*vault_, note, 0);
+        noteStreamedAt(*vault_, note, dest);
     }
     auto entry = std::make_shared<Entry>(bazarish::i2p::Keys::generate());
     entry->kind = kKindFetch;
@@ -942,11 +935,12 @@ void TorrentShelf::check(Entry& entry, const std::filesystem::path& path, const 
     entry.work->relocated = path;
     entry.work->resume = resume;
     if (entry.stored) {
-        entry.worker = std::jthread([work = entry.work, file = path, key = entry.ticket.key, size = entry.size,
-                                        sha256 = entry.sha256](const std::stop_token& stop) {
+        entry.worker = std::jthread([work = entry.work, vault = vault_, file = path, key = entry.ticket.key,
+                                        size = entry.size, sha256 = entry.sha256](const std::stop_token& stop) {
             runWork(work,
                 [&](const std::stop_token& asked) {
-                    work->matched = storedMediaMatches(file, SecretBytes(fromHex(key)), size, sha256, asked);
+                    work->matched
+                        = storedMediaMatches(*vault, file, SecretBytes(fromHex(key)), size, sha256, asked);
                 },
                 stop);
         });
@@ -1131,11 +1125,6 @@ std::optional<std::string> TorrentShelf::dropHeld(const std::string& fileId)
     if (!entry->note.empty()) {
         removeStoredMedia(entry->note);
     }
-    std::error_code failed;
-    std::filesystem::remove_all(stateRoot_ / stateDirName(entry->fileId), failed);
-    if (failed) {
-        bazarish::log::warn("torrents: the state of {} was not removed: {}", entry->fileId, failed.message());
-    }
     save();
     return entry->peer;
 }
@@ -1162,7 +1151,6 @@ void TorrentShelf::open(Entry& entry)
     bazarish::i2p::TorrentHostConfig config;
     config.label = entry.kind == kKindShare ? "Shared file" : "Fetched file";
     config.accountLabel = accountLabel_;
-    config.stateDir = stateRoot_ / stateDirName(entry.fileId);
     config.dht = true;
     config.trackers.assign(kPublicTrackers.begin(), kPublicTrackers.end());
     config.trackers.insert(config.trackers.end(), entry.trackers.begin(), entry.trackers.end());
@@ -1187,6 +1175,12 @@ void TorrentShelf::open(Entry& entry)
             cipher->apply(offset, data);
         };
     }
+    if (entry.stored) {
+        add.dataPath.clear();
+        add.store = vaultStore(vault_, entry.path);
+        add.whole = entry.seedsData();
+    }
+    add.have = entry.seedsData() ? Bytes() : entry.have;
     add.sequential = (entry.stored || !entry.note.empty()) && entry.kind == kKindFetch;
     if (entry.kind == kKindFetch) {
         add.peers = entry.ticket.peers;
@@ -1209,6 +1203,10 @@ void TorrentShelf::open(Entry& entry)
 
 void TorrentShelf::removeFetched(const Entry& entry, const bool whole)
 {
+    if (entry.stored) {
+        clearStoredMedia(entry.path);
+        return;
+    }
     std::vector<std::filesystem::path> files;
     for (const bazarish::i2p::TorrentDataFile& file : entry.state.files) {
         files.push_back(file.path);
@@ -1232,6 +1230,9 @@ void TorrentShelf::removeFetched(const Entry& entry, const bool whole)
 
 void TorrentShelf::halt(Entry& entry, const std::string& error)
 {
+    if (!entry.seedsData() && !entry.state.have.empty()) {
+        entry.have = entry.state.have;
+    }
     entry.worker = {};
     entry.work = nullptr;
     if (entry.host != nullptr) {
@@ -1337,7 +1338,7 @@ bool TorrentShelf::settle(const std::shared_ptr<Entry>& entry, const std::int64_
             entry->sha256 = work->media ? work->media->sha256 : work->built->sha256;
             if (work->media) {
                 entry->size = work->media->size;
-                noteStoredMediaHave(entry->path, entry->size);
+                noteStoredMediaHave(*vault_, entry->path, entry->size);
             }
             entry->torrentFile = work->built->content;
             entry->ticket.infoHash = bazarish::i2p::torrentHashText(work->built->infoHash);
@@ -1414,6 +1415,12 @@ bool TorrentShelf::settle(const std::shared_ptr<Entry>& entry, const std::int64_
                            kLengthMismatch, TransferStage::eNone, linkCause(LinkFailure::eServerMalformed)});
         return true;
     }
+    if (!entry->seedsData() && !state.have.empty() && state.have != entry->have
+        && nowMs - entry->haveSavedAtMs >= kResumeSaveEveryMs) {
+        entry->have = state.have;
+        entry->haveSavedAtMs = nowMs;
+        save();
+    }
     if (entry->torrentFile.empty() && state.length > 0) {
         entry->torrentFile = entry->host->torrentFile(state.infoHash);
         save();
@@ -1452,11 +1459,11 @@ bool TorrentShelf::settle(const std::shared_ptr<Entry>& entry, const std::int64_
     }
     if (!entry->note.empty() && state.prefix != entry->toldHave) {
         entry->toldHave = state.prefix;
-        noteStoredMediaHave(entry->note, std::min<std::uint64_t>(state.prefix, entry->size));
+        noteStoredMediaHave(*vault_, entry->note, std::min<std::uint64_t>(state.prefix, entry->size));
     }
     if (entry->stored && state.prefix != entry->toldHave) {
         entry->toldHave = state.prefix;
-        noteStoredMediaHave(entry->path, std::min<std::uint64_t>(state.prefix, entry->size));
+        noteStoredMediaHave(*vault_, entry->path, std::min<std::uint64_t>(state.prefix, entry->size));
     }
     if (state.phase != bazarish::i2p::TorrentPhase::eSeeding || state.left > 0) {
         const bool flowing = state.phase == bazarish::i2p::TorrentPhase::eDownloading
@@ -1473,14 +1480,13 @@ bool TorrentShelf::settle(const std::shared_ptr<Entry>& entry, const std::int64_
     }
     entry->work = std::make_shared<Work>();
     if (entry->stored) {
-        noteStoredMediaHave(entry->path, entry->size);
-        entry->worker = std::jthread([work = entry->work, file = entry->path, key = entry->ticket.key,
+        noteStoredMediaHave(*vault_, entry->path, entry->size);
+        entry->worker = std::jthread([work = entry->work, vault = vault_, file = entry->path, key = entry->ticket.key,
                                          size = entry->size, sha256 = entry->sha256](const std::stop_token& stop) {
             runWork(work,
                 [&](const std::stop_token& asked) {
-                    const std::optional<std::filesystem::path> data = storedMediaData(file);
-                    work->matched = data.has_value()
-                        && storedMediaMatches(*data, SecretBytes(fromHex(key)), size, sha256, asked);
+                    work->matched
+                        = storedMediaMatches(*vault, file, SecretBytes(fromHex(key)), size, sha256, asked);
                 },
                 stop);
         });
@@ -1518,6 +1524,7 @@ void TorrentShelf::finishFetch(Entry& entry, const std::int64_t nowMs)
     report(entry, TransferEvent{entry.fileId, entry.peer, TransferState::eDone, entry.size, entry.size, {},
                       TransferStage::eNone, {}, entry.stored ? std::filesystem::path() : entry.path});
     entry.done = true;
+    entry.have.clear();
     entry.stamp = entry.newestWrite();
     entry.seedUntilMs = nowMs + (entry.mine ? kSeedForMs : kAfterFetchSeedMs);
     reportSeeding(entry);
@@ -1582,6 +1589,7 @@ void TorrentShelf::save()
                 {"keys", toBase64(entry->keys.blob())},
                 {"stored", entry->stored},
                 {"note", utf8OfPath(entry->note)},
+                {"have", toBase64(entry->have)},
             });
         }
     }

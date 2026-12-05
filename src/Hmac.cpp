@@ -15,7 +15,7 @@ namespace bazarish::service {
 
 namespace {
 
-std::string hmacHex(const ByteView key, const std::string& data)
+SecretBytes hmacOf(const ByteView key, const ByteView data)
 {
     const std::unique_ptr<EVP_MAC, decltype(&EVP_MAC_free)> mac(
         EVP_MAC_fetch(nullptr, "HMAC", nullptr), &EVP_MAC_free);
@@ -32,19 +32,23 @@ std::string hmacHex(const ByteView key, const std::string& data)
         OSSL_PARAM_construct_utf8_string("digest", digest, 0),
         OSSL_PARAM_construct_end(),
     };
-    unsigned char out[EVP_MAX_MD_SIZE];
+    SecretBytes out(EVP_MAX_MD_SIZE);
     std::size_t outLen = 0;
     const bool ok
         = EVP_MAC_init(ctx.get(), key.data(), key.size(), params)
             == 1
-        && EVP_MAC_update(
-               ctx.get(), reinterpret_cast<const unsigned char*>(data.data()), data.size())
-            == 1
-        && EVP_MAC_final(ctx.get(), out, &outLen, sizeof out) == 1;
+        && EVP_MAC_update(ctx.get(), data.data(), data.size()) == 1
+        && EVP_MAC_final(ctx.get(), out.data(), &outLen, out.size()) == 1;
     if (!ok) {
         throw std::runtime_error("HMAC computation failed");
     }
-    return toHex(Bytes(out, out + outLen));
+    out.resize(outLen);
+    return out;
+}
+
+std::string hmacHex(const ByteView key, const std::string& data)
+{
+    return toHex(hmacOf(key, viewOf(data)).bytes());
 }
 
 }  // namespace
@@ -57,6 +61,11 @@ std::string hmacSha256Hex(const std::string& key, const std::string& data)
 std::string hmacSha256Hex(const SecretBytes& key, const std::string& data)
 {
     return hmacHex(key.bytes(), data);
+}
+
+SecretBytes hmacSha256(const SecretBytes& key, const ByteView data)
+{
+    return hmacOf(key.bytes(), data);
 }
 
 bool constantTimeEqual(const std::string& a, const std::string& b)

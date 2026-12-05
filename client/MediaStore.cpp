@@ -11,7 +11,6 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
-#include <iterator>
 #include <fstream>
 #include <initializer_list>
 #include <stdexcept>
@@ -25,10 +24,7 @@ namespace {
 namespace fs = std::filesystem;
 
 constexpr std::size_t kChunkBytes = 1024 * 1024;
-constexpr char kMediaDirSuffix[] = ".media";
-constexpr char kFreshSuffix[] = ".new";
-constexpr char kNameLabel[] = "bazarish media ";
-constexpr std::size_t kNameBytes = 16;
+constexpr std::size_t kHaveBytes = sizeof(std::uint64_t);
 
 fs::path withSuffix(const fs::path& file, const std::string_view suffix)
 {
@@ -40,8 +36,7 @@ fs::path withSuffix(const fs::path& file, const std::string_view suffix)
 bool removeEachPart(const fs::path& file)
 {
     bool any = false;
-    for (const std::string_view suffix :
-        std::initializer_list<std::string_view>{"", bazarish::i2p::kTorrentPartSuffix, kHaveSuffix, kAtSuffix}) {
+    for (const std::string_view suffix : std::initializer_list<std::string_view>{"", kHaveSuffix, kAtSuffix}) {
         std::error_code ignored;
         any = fs::remove(withSuffix(file, suffix), ignored) || any;
     }
@@ -50,13 +45,11 @@ bool removeEachPart(const fs::path& file)
 
 class Output {
 public:
-    Output(const fs::path& dest, const SecretBytes& key)
-        : out_(dest, std::ios::binary | std::ios::trunc)
+    Output(const FileVault& vault, const fs::path& dest, const SecretBytes& key)
+        : vault_(vault)
+        , dest_(dest)
         , cipher_(key)
     {
-        if (!out_) {
-            throw LocalError(LocalFailure::eFileUnwritable, "the media store cannot be written");
-        }
     }
 
     void put(const ByteBuffer chunk, const bool plain)
@@ -65,8 +58,7 @@ public:
             digest_.update(chunk);
         }
         cipher_.apply(written_, chunk);
-        out_.write(reinterpret_cast<const char*>(chunk.data()), static_cast<std::streamsize>(chunk.size()));
-        if (!out_) {
+        if (!vault_.write(dest_, written_, chunk)) {
             throw LocalError(LocalFailure::eFileUnwritable, "the media store cannot be written");
         }
         written_ += chunk.size();
@@ -76,32 +68,37 @@ public:
     std::string digest() { return toHex(digest_.digest()); }
 
 private:
-    std::ofstream out_;
+    const FileVault& vault_;
+    const fs::path dest_;
     TorrentCipher cipher_;
     Sha256 digest_;
     std::uint64_t written_ = 0;
 };
 
+bool readEach(const FileVault& vault, const fs::path& file, const SecretBytes& key, const std::uint64_t size,
+    const std::stop_token& stop, const std::function<void(ByteView chunk)>& sink)
+{
+    const TorrentCipher cipher(key);
+    std::vector<std::uint8_t> chunk(kChunkBytes);
+    for (std::uint64_t at = 0; at < size;) {
+        if (stop.stop_requested()) {
+            throw LocalError(LocalFailure::eStopped, "reading the media was stopped");
+        }
+        const auto take = static_cast<std::size_t>(std::min<std::uint64_t>(size - at, chunk.size()));
+        const ByteBuffer read = ByteBuffer(chunk).first(take);
+        if (!vault.read(file, at, read)) {
+            return false;
+        }
+        cipher.apply(at, read);
+        sink(read);
+        at += take;
+    }
+    return true;
+}
+
 }  // namespace
 
-fs::path mediaDirOf(const fs::path& accountDb)
-{
-    return withSuffix(accountDb, kMediaDirSuffix);
-}
-
-std::string mediaFileName(const std::string& e2eId)
-{
-    const std::string labelled = kNameLabel + e2eId;
-    const Bytes digest = sha256(Bytes(labelled.begin(), labelled.end()));
-    return toHex(Bytes(digest.begin(), digest.begin() + kNameBytes));
-}
-
-fs::path mediaPathOf(const fs::path& mediaDir, const std::string& e2eId)
-{
-    return mediaDir / mediaFileName(e2eId);
-}
-
-StoredMedia storeMedia(const fs::path& source, const SecretBytes& key, const fs::path& dest,
+StoredMedia storeMedia(const FileVault& vault, const fs::path& source, const SecretBytes& key, const fs::path& dest,
     const std::stop_token& stop, const BuildProgressFn& progress)
 {
     std::optional<std::vector<Mp4Part>> parts = mp4FaststartParts(source);
@@ -113,8 +110,7 @@ StoredMedia storeMedia(const fs::path& source, const SecretBytes& key, const fs:
     if (!in) {
         throw LocalError(LocalFailure::eFileUnreadable, "the media file cannot be read");
     }
-    fs::create_directories(dest.parent_path());
-    Output out(dest, key);
+    Output out(vault, dest, key);
     std::vector<std::uint8_t> chunk(kChunkBytes);
     for (Mp4Part& part : *parts) {
         if (!part.bytes.empty()) {
@@ -148,114 +144,59 @@ StoredMedia storeMedia(const fs::path& source, const SecretBytes& key, const fs:
     return StoredMedia{length, out.digest()};
 }
 
-bool storedMediaMatches(const fs::path& file, const SecretBytes& key, const std::uint64_t size,
-    const std::string& sha256Hex, const std::stop_token& stop)
+bool storedMediaMatches(const FileVault& vault, const fs::path& file, const SecretBytes& key,
+    const std::uint64_t size, const std::string& sha256Hex, const std::stop_token& stop)
 {
-    std::ifstream in(file, std::ios::binary);
-    if (!in) {
-        return false;
-    }
-    const TorrentCipher cipher(key);
     Sha256 digest;
-    std::vector<std::uint8_t> chunk(kChunkBytes);
-    for (std::uint64_t at = 0; at < size;) {
-        if (stop.stop_requested()) {
-            throw LocalError(LocalFailure::eStopped, "checking the media was stopped");
-        }
-        const auto take = static_cast<std::size_t>(std::min<std::uint64_t>(size - at, chunk.size()));
-        in.read(reinterpret_cast<char*>(chunk.data()), static_cast<std::streamsize>(take));
-        if (static_cast<std::size_t>(in.gcount()) != take) {
-            return false;
-        }
-        const ByteBuffer read = ByteBuffer(chunk).first(take);
-        cipher.apply(at, read);
-        digest.update(read);
-        at += take;
-    }
-    return toHex(digest.digest()) == sha256Hex;
+    return readEach(vault, file, key, size, stop, [&](const ByteView chunk) { digest.update(chunk); })
+        && toHex(digest.digest()) == sha256Hex;
 }
 
-void readStoredMedia(const fs::path& file, const SecretBytes& key, const std::uint64_t size,
+void readStoredMedia(const FileVault& vault, const fs::path& file, const SecretBytes& key, const std::uint64_t size,
     const std::function<void(ByteView chunk)>& sink)
 {
-    std::ifstream in(file, std::ios::binary);
-    if (!in) {
-        throw LocalError(LocalFailure::eFileUnreadable, "the media is not here");
-    }
-    const TorrentCipher cipher(key);
-    std::vector<std::uint8_t> chunk(kChunkBytes);
-    for (std::uint64_t at = 0; at < size;) {
-        const auto take = static_cast<std::size_t>(std::min<std::uint64_t>(size - at, chunk.size()));
-        in.read(reinterpret_cast<char*>(chunk.data()), static_cast<std::streamsize>(take));
-        if (static_cast<std::size_t>(in.gcount()) != take) {
-            throw LocalError(LocalFailure::eFileUnreadable, "the media is not whole yet");
-        }
-        const ByteBuffer read = ByteBuffer(chunk).first(take);
-        cipher.apply(at, read);
-        sink(read);
-        at += take;
+    if (!readEach(vault, file, key, size, {}, sink)) {
+        throw LocalError(LocalFailure::eFileUnreadable, "the media is not whole here");
     }
 }
 
-std::optional<fs::path> storedMediaData(const fs::path& file)
+bool hasStoredMedia(const fs::path& file)
 {
     std::error_code ignored;
-    if (fs::is_regular_file(file, ignored)) {
-        return file;
-    }
-    const fs::path part = withSuffix(file, bazarish::i2p::kTorrentPartSuffix);
-    if (fs::is_regular_file(part, ignored)) {
-        return part;
-    }
-    return std::nullopt;
+    return fs::is_regular_file(file, ignored);
 }
 
-std::uint64_t storedMediaHave(const fs::path& file)
+std::uint64_t storedMediaHave(const FileVault& vault, const fs::path& file)
 {
-    std::ifstream in(withSuffix(file, kHaveSuffix));
-    std::uint64_t have = 0;
-    if (in >> have) {
-        return have;
+    const std::optional<Bytes> note = vault.note(withSuffix(file, kHaveSuffix));
+    if (!note.has_value()) {
+        return 0;
     }
-    return 0;
+    if (note->size() != kHaveBytes) {
+        throw LocalError(LocalFailure::eFileUnreadable, "how much of the media is in is noted malformed");
+    }
+    return getBigEndian(*note);
 }
 
-void noteStoredMediaHave(const fs::path& file, const std::uint64_t have)
+void noteStoredMediaHave(const FileVault& vault, const fs::path& file, const std::uint64_t have)
 {
-    const fs::path note = withSuffix(file, kHaveSuffix);
-    const fs::path fresh = withSuffix(note, kFreshSuffix);
-    {
-        std::ofstream out(fresh, std::ios::trunc);
-        out << have;
-        if (!out) {
-            throw LocalError(LocalFailure::eFileUnwritable, "how much of the media is in cannot be noted");
-        }
-    }
-    fs::rename(fresh, note);
+    Bytes note(kHaveBytes);
+    putBigEndian(note, have);
+    vault.putNote(withSuffix(file, kHaveSuffix), note);
 }
 
-void noteStreamedAt(const fs::path& note, const fs::path& data)
+void noteStreamedAt(const FileVault& vault, const fs::path& note, const fs::path& data)
 {
-    const fs::path at = withSuffix(note, kAtSuffix);
-    const fs::path fresh = withSuffix(at, kFreshSuffix);
-    {
-        std::ofstream out(fresh, std::ios::binary | std::ios::trunc);
-        out << utf8OfPath(data);
-        if (!out) {
-            throw LocalError(LocalFailure::eFileUnwritable, "where the media is saved cannot be noted");
-        }
-    }
-    fs::rename(fresh, at);
+    vault.putNote(withSuffix(note, kAtSuffix), viewOf(utf8OfPath(data)));
 }
 
-std::optional<fs::path> streamedAt(const fs::path& note)
+std::optional<fs::path> streamedAt(const FileVault& vault, const fs::path& note)
 {
-    std::ifstream in(withSuffix(note, kAtSuffix), std::ios::binary);
-    const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-    if (text.empty()) {
+    const std::optional<Bytes> text = vault.note(withSuffix(note, kAtSuffix));
+    if (!text.has_value()) {
         return std::nullopt;
     }
-    return pathFromUtf8(text);
+    return pathFromUtf8(std::string(text->begin(), text->end()));
 }
 
 Playable playableKind(const std::string_view name)

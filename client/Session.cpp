@@ -396,6 +396,7 @@ constexpr char kTorrentsRow[] = "torrents";
 constexpr char kOfferedFilesRow[] = "offered-files";
 constexpr char kSeedersRow[] = "seeders";
 constexpr char kGroupDhtKeysRow[] = "group-dht-keys";
+constexpr char kGroupDhtStateRow[] = "group-dht-state";
 
 std::string guessMime(const fs::path& path)
 {
@@ -907,6 +908,8 @@ std::unique_ptr<Session> Session::create(const fs::path& accountFile, const Acco
     session->name_ = name;
     session->deliveryIdSeed_ = deliveryIdSeed;
     session->deliverySecret_ = fromHex(deliverySecret);
+    session->fileVault_
+        = std::make_shared<const FileVault>(fileVaultDirOf(accountFile), SecretBytes(session->deliverySecret_));
     session->cardKey_ = cardKey;
     session->kind_ = kind;
     session->presenceSeed_ = std::move(presenceSeed);
@@ -1131,6 +1134,8 @@ std::unique_ptr<Session> Session::open(const fs::path& accountFile, const std::s
     session->delegationDays_ = meta.value("delegationDays", kDefaultDelegationDays);
     session->deliveryIdSeed_ = meta.at("deliveryIdSeed").get<std::string>();
     session->deliverySecret_ = fromHex(meta.at("deliverySecret").get<std::string>());
+    session->fileVault_
+        = std::make_shared<const FileVault>(fileVaultDirOf(accountFile), SecretBytes(session->deliverySecret_));
     session->cardKey_ = linkKeyFromText(meta.at("cardKey").get<std::string>());
     session->kind_ = ownKind;
     if (session->kind_ == AccountKind::eUser) {
@@ -4328,13 +4333,17 @@ std::shared_ptr<bazarish::i2p::TorrentHost> Session::openGroupDht()
     bazarish::i2p::TorrentHostConfig config;
     config.label = "Group files";
     config.accountLabel = accountLabel();
-    config.stateDir = torrentStateDirOf(accountPath_) / "group-dht";
     config.dht = true;
-    fs::create_directories(config.stateDir);
-    return router.openTorrents(config, bazarish::i2p::Keys::fromBlob(fromBase64(db_->text(kGroupDhtKeysRow))));
+    config.dhtState = db_->get(kGroupDhtStateRow).value_or(Bytes());
+    const std::shared_ptr<bazarish::i2p::TorrentHost> host
+        = router.openTorrents(config, bazarish::i2p::Keys::fromBlob(fromBase64(db_->text(kGroupDhtKeysRow))));
+    if (config.dhtState.empty()) {
+        db_->put(kGroupDhtStateRow, host->dhtState());
+    }
+    return host;
 }
 
-std::shared_ptr<bazarish::i2p::TorrentHost> Session::openSeedHost(const Bytes& keys, const fs::path& stateDir)
+std::shared_ptr<bazarish::i2p::TorrentHost> Session::openSeedHost(const Bytes& keys)
 {
     bazarish::i2p::Router& router = i2pRouter();
     if (!router.capabilities().torrents) {
@@ -4343,8 +4352,6 @@ std::shared_ptr<bazarish::i2p::TorrentHost> Session::openSeedHost(const Bytes& k
     bazarish::i2p::TorrentHostConfig config;
     config.label = "Seeded files";
     config.accountLabel = accountLabel();
-    config.stateDir = stateDir;
-    fs::create_directories(config.stateDir);
     return router.openTorrents(config, bazarish::i2p::Keys::fromBlob(keys));
 }
 
@@ -4373,7 +4380,7 @@ TorrentShelf& Session::torrentShelf()
             throw LocalError(LocalFailure::eNoTorrents,
                 "files over the message limit travel only with an I2P router that runs torrents");
         }
-        auto shelf = std::make_unique<TorrentShelf>(router, torrentStateDirOf(accountPath_),
+        auto shelf = std::make_unique<TorrentShelf>(router, fileVault_,
             accountLabel(),
             [registry = std::weak_ptr<TransferRegistry>(transfers_)](const TransferEvent& event) {
                 if (const std::shared_ptr<TransferRegistry> held = registry.lock()) {
@@ -4788,7 +4795,7 @@ void Session::sendMedia(const std::string& peerFingerprint, const std::string& l
         sendContent(peerFingerprint, std::move(inner), watch, /*establishOnFirstReply=*/true, userAct());
         return;
     }
-    torrentShelf().shareMedia(id, peerFingerprint, file, name, key, mediaPathOf(mediaDir(), id));
+    torrentShelf().shareMedia(id, peerFingerprint, file, name, key, fileVault_->fileFor(id));
     pendingShares_[id] = PendingShare{peerFingerprint, type, name, mime, watch, replyTo, forwarded, after, {}};
 }
 
@@ -4800,12 +4807,7 @@ void Session::requestMedia(const std::string& peerFingerprint, const std::string
         throw LocalError(LocalFailure::eFileGone, "this media was not offered by this contact");
     }
     torrentShelf().fetchMedia(e2eId, peerFingerprint, found->second.ticket, found->second.name,
-        found->second.sha256, found->second.size, mediaPathOf(mediaDir(), e2eId));
-}
-
-fs::path Session::mediaDir() const
-{
-    return mediaDirOf(accountPath_);
+        found->second.sha256, found->second.size, fileVault_->fileFor(e2eId));
 }
 
 void Session::requestFile(const std::string& peerFingerprint, const std::string& e2eId,
@@ -4819,7 +4821,7 @@ void Session::requestFile(const std::string& peerFingerprint, const std::string&
     const bool playable = found->second.files.empty() && playableKind(found->second.name) != Playable::eNone;
     torrentShelf().fetch(e2eId, peerFingerprint, found->second.ticket, found->second.name, found->second.sha256,
         found->second.size, found->second.files, dest, found->second.own,
-        playable ? mediaPathOf(mediaDir(), e2eId) : fs::path());
+        playable ? fileVault_->fileFor(e2eId) : fs::path());
 }
 
 std::vector<TorrentItem> Session::downloads()

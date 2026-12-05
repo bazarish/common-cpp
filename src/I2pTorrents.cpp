@@ -20,6 +20,7 @@
 #include "TorrentsTunnel.h"
 
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <functional>
 #include <future>
@@ -36,6 +37,9 @@ namespace bazarish::i2p {
 namespace {
 
 constexpr std::string_view kB32Suffix = ".b32.i2p";
+constexpr std::string_view kNoTorrentsDir;
+// i2pd: a DHT file name starting with a zero byte is never saved.
+constexpr std::array<char, 1> kUnsavedDht{'\0'};
 // BEP 9: magnet:?xt=urn:btih:<hash>&dn=<name>&tr=<tracker>
 constexpr std::string_view kMagnetPrefix = "magnet:?";
 constexpr std::string_view kMagnetHash = "xt=urn:btih:";
@@ -144,18 +148,6 @@ TorrentPhase phaseOf(const i2pd::torrents::Torrent& torrent)
     return TorrentPhase::eFailed;
 }
 
-// i2pd re-reads its saved torrents at start, without a cipher; we keep the list ourselves.
-void clearSavedTorrents(const std::filesystem::path& dir)
-{
-    std::filesystem::create_directories(dir);
-    for (const auto& entry : std::filesystem::directory_iterator(dir)) {
-        const std::filesystem::path extension = entry.path().extension();
-        if (extension == ".torrent" || extension == ".magnet") {
-            std::filesystem::remove(entry.path());
-        }
-    }
-}
-
 template <typename Result, typename Work>
 Result onService(i2pd::torrents::TorrentsTunnel& tunnel, Work work)
 {
@@ -173,15 +165,17 @@ public:
         , dest_(std::move(dest))
         , host_(dest_->GetIdentHash().ToBase32() + std::string(kB32Suffix))
     {
-        clearSavedTorrents(config.stateDir);
         dest_->Start();
         std::string trackers;
         for (const std::string& tracker : config.trackers) {
             trackers += trackers.empty() ? tracker : "," + tracker;
         }
-        const std::string dhtFile = (config.stateDir / "dht.dat").string();
-        tunnel_ = std::make_shared<i2pd::torrents::TorrentsTunnel>(config.label, dest_,
-            config.stateDir.string(), trackers, config.dht, dhtFile, false);
+        tunnel_ = std::make_shared<i2pd::torrents::TorrentsTunnel>(config.label, dest_, kNoTorrentsDir, trackers,
+            config.dht, std::string_view(kUnsavedDht.data(), kUnsavedDht.size()), false);
+        if (const std::unique_ptr<i2pd::torrents::TorrentsDHT>& dht = tunnel_->GetDHT();
+            dht != nullptr && !config.dhtState.empty()) {
+            dht->Import(std::vector<std::uint8_t>(config.dhtState.begin(), config.dhtState.end()));
+        }
         tunnel_->Start();
     }
 
@@ -223,6 +217,7 @@ public:
             torrent->SetCipher([cipher = wanted.cipher](const std::size_t offset, std::uint8_t* const data,
                                    const std::size_t size) { cipher(offset, ByteBuffer(data, size)); });
         }
+        torrent->SetResume(std::vector<std::uint8_t>(wanted.have.begin(), wanted.have.end()));
         if (wanted.store != nullptr) {
             const std::shared_ptr<const TorrentStore> store = wanted.store;
             torrent->SetStorage(
@@ -234,10 +229,6 @@ public:
                         return store->write(offset, ByteView(data, size));
                     }}),
                 wanted.whole);
-            if (!wanted.have.empty()
-                && torrent->ApplyBitfield(std::vector<std::uint8_t>(wanted.have.begin(), wanted.have.end()))) {
-                torrent->SetComplete();
-            }
         }
         torrent->SetDataPath(wanted.dataPath);
         torrent->SetFresh(wanted.torrentFile.empty());
@@ -312,8 +303,20 @@ public:
             if (dht == nullptr) {
                 return std::nullopt;
             }
-            dht->Persist();
             return DhtNode{host, dht->GetPort()};
+        });
+    }
+
+    Bytes dhtState() const override
+    {
+        requireRunning();
+        return onService<Bytes>(*tunnel_, [tunnel = tunnel_]() {
+            const std::unique_ptr<i2pd::torrents::TorrentsDHT>& dht = tunnel->GetDHT();
+            if (dht == nullptr) {
+                return Bytes{};
+            }
+            const std::vector<std::uint8_t> state = dht->Export();
+            return Bytes(state.begin(), state.end());
         });
     }
 
@@ -342,6 +345,8 @@ public:
                 if (torrent->IsValid()) {
                     state.length = torrent->GetLength();
                     state.left = torrent->GetLeft();
+                    const std::vector<std::uint8_t> have = torrent->CreateBitfield().first;
+                    state.have.assign(have.begin(), have.end());
                 }
                 state.uploaded = torrent->GetUploaded();
                 state.downloaded = torrent->GetDownloaded();

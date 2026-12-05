@@ -244,6 +244,7 @@ if(BAZARISH_WITH_CLIENT)
         client/Client.cpp
         client/FailureCause.cpp
         client/FederationFetch.cpp
+        client/FileVault.cpp
         client/ResolverAsk.cpp
         client/FileTransfer.cpp
         client/DevicePairing.cpp
@@ -303,6 +304,7 @@ if(NOT WIN32)
 endif()
     bazarish_client_add_test(TestAuthorship)
     bazarish_client_add_test(TestBotMenu)
+    bazarish_client_add_test(TestFileVault)
     bazarish_client_add_test(TestMediaStore)
     bazarish_client_add_test(TestApiClient)
     bazarish_client_add_test(TestLinkFailure)
@@ -317,6 +319,7 @@ endif()
     bazarish_client_add_test(TestPresenceSeed)
     bazarish_client_add_test(TestTorrentBuild)
     bazarish_client_add_test(TestTorrentShelf)
+    bazarish_client_add_test(TestStoredTorrents)
     bazarish_client_add_test(TestPresenceGateway)
     bazarish_client_add_test(TestPresenceDests)
     bazarish_client_add_test(TestTranscriptCore)

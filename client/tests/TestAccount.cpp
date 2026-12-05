@@ -265,12 +265,11 @@ try {
         }
 
         const fs::path bFile = manager.fileFor(b.id);
-        fs::create_directories(torrentStateDirOf(bFile) / "state");
-        fs::create_directories(mediaDirOf(bFile));
-        std::ofstream(mediaDirOf(bFile) / "kept", std::ios::binary) << "media";
+        fs::create_directories(fileVaultDirOf(bFile));
+        std::ofstream(fileVaultDirOf(bFile) / "kept", std::ios::binary) << "media";
         manager.remove(b.id);
         CHECK(!manager.exists(b.id));
-        CHECK(!fs::exists(torrentStateDirOf(bFile)) && !fs::exists(mediaDirOf(bFile)));
+        CHECK(!fs::exists(fileVaultDirOf(bFile)));
         CHECK(manager.list().size() == 4);
     }
 
