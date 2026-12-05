@@ -476,6 +476,7 @@ try {
             TorrentShelf sharing(router, dir.path() / "c", "c", events.sink(), saved.sink(), seen.sink(), asked.sink());
             sharing.share("f2", "bob", lapse, "report.bin", freshKey());
             CHECK(testutil::waitFor([&]() { return events.saw("f2", TransferStage::eSeeding); }));
+            CHECK(testutil::waitFor([&]() { return saved.text().find("\"f2\"") != std::string::npos; }));
             nlohmann::json lapsed = nlohmann::json::parse(saved.text());
             lapsed[0]["seedUntil"] = nowMillis() - 1;
             lapsedText = lapsed.dump();

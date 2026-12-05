@@ -1355,11 +1355,11 @@ bool TorrentShelf::settle(const std::shared_ptr<Entry>& entry, const std::int64_
             return true;
         }
         if (!work->matched) {
+            halt(*entry, "the file does not match its digest");
             removeFetched(*entry, true);
             report(*entry, TransferEvent{entry->fileId, entry->peer, TransferState::eFailed, 0,
                                entry->size, "the file does not match its digest", TransferStage::eNone,
                                linkCause(LinkFailure::eServerMalformed)});
-            halt(*entry, "the file does not match its digest");
             return true;
         }
         finishFetch(*entry, nowMs);
@@ -1408,10 +1408,10 @@ bool TorrentShelf::settle(const std::shared_ptr<Entry>& entry, const std::int64_
     }
     if (!entry->seedsData() && entry->encrypted() && state.length > 0
         && state.length != paddedTorrentLength(entry->size)) {
+        halt(*entry, kLengthMismatch);
         removeFetched(*entry, true);
         report(*entry, TransferEvent{entry->fileId, entry->peer, TransferState::eFailed, 0, entry->size,
                            kLengthMismatch, TransferStage::eNone, linkCause(LinkFailure::eServerMalformed)});
-        halt(*entry, kLengthMismatch);
         return true;
     }
     if (entry->torrentFile.empty() && state.length > 0) {
