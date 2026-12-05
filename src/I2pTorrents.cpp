@@ -224,8 +224,15 @@ public:
                                    const std::size_t size) { cipher(offset, ByteBuffer(data, size)); });
         }
         if (wanted.store != nullptr) {
-            torrent->SetStorage(std::make_shared<const i2pd::torrents::TorrentStorage>(
-                                    i2pd::torrents::TorrentStorage{wanted.store->read, wanted.store->write}),
+            const std::shared_ptr<const TorrentStore> store = wanted.store;
+            torrent->SetStorage(
+                std::make_shared<const i2pd::torrents::TorrentStorage>(i2pd::torrents::TorrentStorage{
+                    [store](const std::uint64_t offset, std::uint8_t* const data, const std::size_t size) {
+                        return store->read(offset, ByteBuffer(data, size));
+                    },
+                    [store](const std::uint64_t offset, const std::uint8_t* const data, const std::size_t size) {
+                        return store->write(offset, ByteView(data, size));
+                    }}),
                 wanted.whole);
             if (!wanted.have.empty()
                 && torrent->ApplyBitfield(std::vector<std::uint8_t>(wanted.have.begin(), wanted.have.end()))) {
