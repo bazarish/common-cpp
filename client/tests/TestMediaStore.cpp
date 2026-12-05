@@ -182,6 +182,8 @@ try {
     CHECK(failsAsChanged([&]() { bindSharedContent(vault, bound, StoredMedia{whole.size, media.sha256}); }));
     CHECK(sharedContent(vault, bound)->sha256 == whole.sha256);
     CHECK(readAll(fs::path(bound).concat(kSharedSuffix)).find(whole.sha256) == std::string::npos);
+    removeStoredMedia(bound);
+    CHECK(!fs::exists(fs::path(bound).concat(kSharedSuffix)));
     std::printf("TestMediaStore: a key stays bound to the content it was first used on\n");
     return 0;
 } catch (...) {

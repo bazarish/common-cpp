@@ -38,7 +38,7 @@ fs::path withSuffix(const fs::path& file, const std::string_view suffix)
 bool removeEachPart(const fs::path& file)
 {
     bool any = false;
-    for (const std::string_view suffix : std::initializer_list<std::string_view>{"", kHaveSuffix, kAtSuffix}) {
+    for (const std::string_view suffix : std::initializer_list<std::string_view>{"", kHaveSuffix, kAtSuffix, kSharedSuffix}) {
         std::error_code ignored;
         any = fs::remove(withSuffix(file, suffix), ignored) || any;
     }
