@@ -249,6 +249,7 @@ struct IncomingMessage {
     std::optional<MemberListLetter> memberList;
     std::int64_t timerSeconds = kChatTimerOff;
     std::string seedJson;
+    bool seedStopAll = false;
     bool seedEncrypted = false;
     bool seederServiceChanged = false;
 };

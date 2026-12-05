@@ -2,6 +2,7 @@
 #include "TorrentShelf.hpp"
 
 #include "MediaStore.hpp"
+#include "Seeder.hpp"
 #include "TorrentBuild.hpp"
 
 #include <bazarish/Bytes.hpp>
@@ -39,7 +40,6 @@ constexpr std::int64_t kAfterFetchSeedMs = 5 * 60 * 1000;
 constexpr std::int64_t kSeedPastUploadMs = 5 * 60 * 1000;
 // i2pd dials a ticket's peers once, as it would a tracker's answer; the ticket is asked again this often.
 constexpr std::int64_t kRedialMs = 30 * 1000;
-constexpr std::int64_t kAskSeedEveryMs = 10 * 60 * 1000;
 constexpr std::int64_t kDataCheckEveryMs = 10 * 1000;
 constexpr std::uint16_t kNoPort = 0;
 constexpr std::size_t kInfoHashHexChars = 2 * bazarish::i2p::kInfoHashBytes;

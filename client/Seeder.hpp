@@ -16,6 +16,7 @@ namespace bazarish::client {
 inline constexpr std::size_t kMaxSeedPeers = 8;
 inline constexpr std::size_t kMaxSeederFiles = 256;
 inline constexpr int kFullPercent = 100;
+inline constexpr std::int64_t kAskSeedEveryMs = 10 * 60 * 1000;
 
 enum class SeederService { ePending, eActive, eSuspended };
 

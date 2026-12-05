@@ -5811,6 +5811,7 @@ std::vector<IncomingMessage> Session::takeIn(
                     } else if (type == kTypeSeedStop) {
                         message.contentType = type;
                         message.refId = body.value("infohash", std::string());
+                        message.seedStopAll = body.value("all", false);
                     } else if (type == kTypeSeederAck) {
                         message.contentType = type;
                         message.refId = body.at("ref").get<std::string>();
