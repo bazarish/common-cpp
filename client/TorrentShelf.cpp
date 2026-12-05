@@ -475,12 +475,23 @@ TorrentShelf::~TorrentShelf()
 {
     poller_.request_stop();
     poller_.join();
-    const std::lock_guard<std::mutex> lock(mutex_);
-    for (auto& [id, entry] : entries_) {
-        entry->worker = {};
-        if (entry->host != nullptr) {
+    bool moved = false;
+    {
+        const std::lock_guard<std::mutex> lock(mutex_);
+        for (auto& [id, entry] : entries_) {
+            entry->worker = {};
+            if (entry->host == nullptr) {
+                continue;
+            }
+            if (!entry->seedsData() && !entry->state.have.empty() && entry->state.have != entry->have) {
+                entry->have = entry->state.have;
+                moved = true;
+            }
             entry->host->stop();
         }
+    }
+    if (moved) {
+        save();
     }
 }
 

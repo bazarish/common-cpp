@@ -80,6 +80,33 @@ Bytes bitfieldOfFirst(const std::size_t pieces, const std::size_t total)
     return bits;
 }
 
+bool holdsPiece(const Bytes& bits, const std::size_t piece)
+{
+    return (bits[piece / kBitsPerByte] & (kTopBit >> (piece % kBitsPerByte))) != 0;
+}
+
+std::size_t piecesIn(const Bytes& bits)
+{
+    std::size_t count = 0;
+    for (std::size_t piece = 0; piece < bits.size() * kBitsPerByte; ++piece) {
+        count += holdsPiece(bits, piece) ? 1 : 0;
+    }
+    return count;
+}
+
+bool holdsEvery(const Bytes& bits, const Bytes& wanted)
+{
+    if (bits.size() != wanted.size()) {
+        return false;
+    }
+    for (std::size_t i = 0; i < bits.size(); ++i) {
+        if ((bits[i] & wanted[i]) != wanted[i]) {
+            return false;
+        }
+    }
+    return true;
+}
+
 class Events {
 public:
     TransferEventFn sink()
@@ -323,6 +350,76 @@ try {
     CHECK(carol.db.text(kTorrentsRow) == "[]");
     reopened.reset();
     resuming.reset();
+
+    for (const char* const name : {"dave", "erin"}) {
+        fs::create_directories(root / name);
+    }
+    Profile dave(root / "dave");
+    Profile erin(root / "erin");
+    const std::size_t partialPieces = pieces - 1;
+    const ByteView partialBytes = ByteView(ciphertext).first(partialPieces * kPieceBytes);
+    CHECK(dave.vault->write(dave.vault->fileFor(kFileId), 0, partialBytes));
+    nlohmann::json partialRow = resumed;
+    partialRow[0]["path"] = dave.vault->fileFor(kFileId).string();
+    partialRow[0]["ticket"]["peers"] = nlohmann::json::array();
+    partialRow[0]["have"] = toBase64(bitfieldOfFirst(partialPieces, pieces));
+    partialRow[0]["keys"] = toBase64(i2p::Keys::generate().blob());
+    Events daveEvents;
+    std::unique_ptr<TorrentShelf> partial = dave.shelf(router, daveEvents, none);
+    partial->restore(partialRow.dump());
+    std::optional<SharedFile> fromDave;
+    CHECK(testutil::waitFor(
+        [&]() {
+            fromDave = partial->pass(kFileId);
+            return fromDave.has_value();
+        },
+        kTransferLimit));
+
+    const auto savedHave = [&]() {
+        return fromBase64(nlohmann::json::parse(erin.db.text(kTorrentsRow))[0]["have"].get<std::string>());
+    };
+    Events erinEvents;
+    std::unique_ptr<TorrentShelf> fetching = erin.shelf(router, erinEvents, none);
+    fetching->fetchMedia(kFileId, "dave", fromDave->ticket, "clip.bin", shared.sha256, shared.size,
+        erin.vault->fileFor(kFileId));
+    Bytes caught;
+    CHECK(testutil::waitFor(
+        [&]() {
+            const std::optional<TorrentItem> item = itemOf(*fetching, kFileId);
+            if (!item.has_value() || piecesIn(item->state.have) == 0 || item->state.have == savedHave()) {
+                return false;
+            }
+            caught = item->state.have;
+            return true;
+        },
+        kTransferLimit));
+    fetching.reset();
+    const Bytes kept = savedHave();
+    CHECK(holdsEvery(kept, caught));
+    for (std::size_t piece = 0; piece < pieces; ++piece) {
+        if (!holdsPiece(kept, piece)) {
+            continue;
+        }
+        Bytes stored(kPieceBytes);
+        CHECK(erin.vault->read(erin.vault->fileFor(kFileId), piece * kPieceBytes, stored));
+        const auto from = ciphertext.begin() + static_cast<std::ptrdiff_t>(piece * kPieceBytes);
+        CHECK(std::equal(stored.begin(), stored.end(), from));
+    }
+    std::printf("TestStoredTorrents: a fetch closed between saves keeps the pieces its store holds: %zu\n",
+        piecesIn(kept));
+
+    partial.reset();
+    std::unique_ptr<TorrentShelf> reopenedFetch = erin.shelf(router, erinEvents, none);
+    reopenedFetch->restore(erin.db.text(kTorrentsRow));
+    CHECK(testutil::waitFor(
+        [&]() {
+            const std::optional<TorrentItem> item = itemOf(*reopenedFetch, kFileId);
+            return item.has_value() && item->state.length > 0;
+        },
+        kTransferLimit));
+    CHECK(itemOf(*reopenedFetch, kFileId)->state.left == length - piecesIn(kept) * kPieceBytes);
+    std::printf("TestStoredTorrents: with no peer left it opens again holding those pieces\n");
+    reopenedFetch.reset();
     router.stop();
     std::printf("TestStoredTorrents passed\n");
     return 0;
