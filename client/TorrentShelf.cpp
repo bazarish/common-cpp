@@ -483,15 +483,30 @@ TorrentShelf::~TorrentShelf()
             if (entry->host == nullptr) {
                 continue;
             }
+            try {
+                entry->host->stop();
+            } catch (const std::exception& error) {
+                // error-hiding: allowed - a destructor cannot throw; the other fetches still stop and save
+                bazarish::log::warn("torrents: {} did not stop on close, its progress is not saved: {}", id,
+                    error.what());
+                continue;
+            }
             if (!entry->seedsData() && !entry->state.have.empty() && entry->state.have != entry->have) {
                 entry->have = entry->state.have;
                 moved = true;
             }
-            entry->host->stop();
         }
     }
-    if (moved) {
+    if (!moved) {
+        return;
+    }
+    try {
         save();
+    } catch (const std::exception& error) {
+        // error-hiding: allowed - a destructor cannot throw
+        bazarish::log::warn("torrents: the fetch progress was not saved on close, the pieces since the last save "
+                            "will be fetched again: {}",
+            error.what());
     }
 }
 
