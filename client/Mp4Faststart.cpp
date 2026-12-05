@@ -2,15 +2,12 @@
 #include "Mp4Faststart.hpp"
 
 #include <array>
-#include <fstream>
 #include <limits>
 #include <string_view>
 
 namespace bazarish::client {
 
 namespace {
-
-namespace fs = std::filesystem;
 
 // ISO/IEC 14496-12: a box is a 32-bit size and a four-character type; size 1 puts a 64-bit size after the type,
 // size 0 runs to the end of the file.
@@ -32,7 +29,7 @@ struct Box {
     std::uint64_t header = 0;
 };
 
-std::optional<std::vector<Box>> topLevelBoxes(std::ifstream& in, const std::uint64_t fileSize)
+std::optional<std::vector<Box>> topLevelBoxes(std::istream& in, const std::uint64_t fileSize)
 {
     std::vector<Box> boxes;
     std::uint64_t at = 0;
@@ -135,14 +132,9 @@ std::uint64_t partsLength(const std::vector<Mp4Part>& parts)
     return total;
 }
 
-std::optional<std::vector<Mp4Part>> mp4FaststartParts(const fs::path& file)
+std::optional<std::vector<Mp4Part>> mp4FaststartParts(std::istream& in, const std::uint64_t length)
 {
-    std::ifstream in(file, std::ios::binary);
-    if (!in) {
-        return std::nullopt;
-    }
-    const std::uint64_t fileSize = fs::file_size(file);
-    const std::optional<std::vector<Box>> boxes = topLevelBoxes(in, fileSize);
+    const std::optional<std::vector<Box>> boxes = topLevelBoxes(in, length);
     if (!boxes || boxes->empty() || boxes->front().type != "ftyp") {
         return std::nullopt;
     }

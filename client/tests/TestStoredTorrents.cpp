@@ -48,6 +48,7 @@ constexpr std::size_t kLongestPeriod = 64;
 constexpr char kPassphrase[] = "profile passphrase";
 constexpr char kTorrentsRow[] = "torrents";
 constexpr char kFileId[] = "clip-1";
+constexpr char kPlainId[] = "plain-1";
 constexpr unsigned kTopBit = 0x80;
 constexpr int kBitsPerByte = 8;
 
@@ -223,6 +224,11 @@ void requireNothingKnown(const fs::path& profile, const std::string& infoHash, c
     CHECK(files > 0);
 }
 
+TorrentShelf::SourceFn streamOf(const fs::path& file)
+{
+    return [file]() { return std::make_unique<std::ifstream>(file, std::ios::binary); };
+}
+
 void requireNoEngineFiles(const fs::path& root)
 {
     for (const fs::directory_entry& entry : fs::recursive_directory_iterator(root)) {
@@ -265,7 +271,7 @@ try {
 
     Events aliceEvents;
     std::unique_ptr<TorrentShelf> sharer = alice.shelf(router, aliceEvents, aliceShared);
-    sharer->shareMedia(kFileId, "bob", source, "clip.bin", key, alice.vault->fileFor(kFileId));
+    sharer->shareStored(kFileId, "bob", streamOf(source), "clip.bin", key, alice.vault->fileFor(kFileId), true);
     CHECK(testutil::waitFor([&]() { return aliceShared.told(); }, kTransferLimit));
     const SharedFile shared = *aliceShared.shared();
     CHECK(shared.size == kSourceBytes && shared.sha256 == toHex(sha256(plain)));
@@ -420,6 +426,33 @@ try {
     CHECK(itemOf(*reopenedFetch, kFileId)->state.left == length - piecesIn(kept) * kPieceBytes);
     std::printf("TestStoredTorrents: with no peer left it opens again holding those pieces\n");
     reopenedFetch.reset();
+
+    Events plainEvents;
+    std::unique_ptr<TorrentShelf> plainSharer = alice.shelf(router, plainEvents, none);
+    const fs::path plainCopy = alice.vault->fileFor(kPlainId);
+    plainSharer->shareStored(kPlainId, {}, streamOf(source), "clip.bin", SecretBytes(), plainCopy, false);
+    CHECK(testutil::waitFor(
+        [&]() {
+            const std::optional<TorrentItem> item = itemOf(*plainSharer, kPlainId);
+            return item.has_value() && item->state.phase == i2p::TorrentPhase::eSeeding;
+        },
+        kTransferLimit));
+    const TorrentItem plainItem = *itemOf(*plainSharer, kPlainId);
+    CHECK(plainItem.stored && !plainItem.encrypted && plainItem.key.empty() && plainItem.size == kSourceBytes);
+    const i2p::TorrentMeta plainMeta = i2p::readTorrentFile(plainSharer->torrentFile(kPlainId));
+    const BuiltTorrent plainBuilt = buildTorrent(kSourceBytes,
+        [&](const std::uint64_t offset, const ByteBuffer out) {
+            std::copy_n(plain.begin() + static_cast<std::ptrdiff_t>(offset), out.size(), out.begin());
+        },
+        "clip.bin");
+    CHECK(plainMeta.name == "clip.bin" && plainMeta.infoHash == plainBuilt.infoHash);
+    CHECK(storedBytes(*alice.vault, kPlainId, SecretBytes(), kSourceBytes) == plain);
+    CHECK(readAll(plainCopy).size() == kSourceBytes && readAll(plainCopy) != plain);
+    std::printf("TestStoredTorrents: a plain torrent of a stored copy is the file's own, kept encrypted on disk\n");
+    plainSharer->drop(kPlainId);
+    CHECK(!fs::exists(plainCopy));
+    std::printf("TestStoredTorrents: a stored copy seeded from Downloads goes with its row\n");
+    plainSharer.reset();
     router.stop();
     std::printf("TestStoredTorrents passed\n");
     return 0;

@@ -1,6 +1,7 @@
 // Bazarish project (c) 2026
 #include "TorrentShelf.hpp"
 
+#include "FileTransfer.hpp"
 #include "MediaStore.hpp"
 #include "Seeder.hpp"
 #include "TorrentBuild.hpp"
@@ -14,6 +15,7 @@
 #include <bazarish/PathText.hpp>
 #include <bazarish/PlainText.hpp>
 #include <bazarish/SecretBytes.hpp>
+#include <bazarish/StopWake.hpp>
 
 #include <algorithm>
 #include <array>
@@ -386,7 +388,7 @@ struct TorrentShelf::Entry {
 
     bool encrypted() const
     {
-        return cipher != nullptr || stored;
+        return cipher != nullptr || (stored && !ticket.key.empty());
     }
 
     bool seedsData() const
@@ -578,10 +580,12 @@ void TorrentShelf::share(const std::string& fileId, const std::string& peer,
     build(entry, encryptedTorrentName(key, name));
 }
 
-void TorrentShelf::shareMedia(const std::string& fileId, const std::string& peer,
-    const std::filesystem::path& source, const std::string& name, const SecretBytes& key,
-    const std::filesystem::path& stored)
+void TorrentShelf::shareStored(const std::string& fileId, const std::string& peer, const SourceFn& source,
+    const std::string& name, const SecretBytes& key, const std::filesystem::path& stored, const bool faststart)
 {
+    const std::optional<StoredMedia> kept = sharedContent(*vault_, stored);
+    const std::shared_ptr<std::istream> input = kept.has_value() ? nullptr : source();
+    const std::uint64_t size = kept.has_value() ? kept->size : streamLength(*input);
     const std::lock_guard<std::mutex> busy(busy_);
     auto entry = std::make_shared<Entry>(bazarish::i2p::Keys::generate());
     entry->kind = kKindShare;
@@ -590,17 +594,16 @@ void TorrentShelf::shareMedia(const std::string& fileId, const std::string& peer
     entry->name = name;
     entry->path = stored;
     entry->stored = true;
-    const std::optional<StoredMedia> kept = sharedContent(*vault_, stored);
-    entry->size = kept.has_value() ? kept->size : std::filesystem::file_size(source);
+    entry->size = size;
     entry->ticket.key = toHex(key.bytes());
     entry->work = std::make_shared<Work>();
-    entry->worker = std::jthread([work = entry->work, vault = vault_, source, stored, key, kept, torrentName =
-                                     encryptedTorrentName(key, name), onEvent = onEvent_, fileId,
-                                     peer](const std::stop_token& stop) {
+    entry->worker = std::jthread([work = entry->work, vault = vault_, input, stored, key, kept, faststart,
+                                     torrentName = key.empty() ? name : encryptedTorrentName(key, name),
+                                     onEvent = onEvent_, fileId, peer](const std::stop_token& stop) {
         auto shown = std::chrono::steady_clock::now();
         const BuildProgressFn progress = [&](const std::uint64_t read, const std::uint64_t total) {
             const auto now = std::chrono::steady_clock::now();
-            if (now - shown >= kProgressEvery) {
+            if (!peer.empty() && now - shown >= kProgressEvery) {
                 shown = now;
                 onEvent(TransferEvent{fileId, peer, TransferState::eRequested, read, total, {},
                     TransferStage::eEncrypting});
@@ -608,9 +611,10 @@ void TorrentShelf::shareMedia(const std::string& fileId, const std::string& peer
         };
         runWork(work,
             [&](const std::stop_token& asked) {
-                work->media = kept.has_value() ? *kept : storeMedia(*vault, source, key, stored, asked, progress);
+                work->media = kept.has_value() ? *kept
+                                               : storeMedia(*vault, *input, key, stored, faststart, asked, progress);
                 bindSharedContent(*vault, stored, *work->media);
-                work->built = buildTorrent(paddedTorrentLength(work->media->size),
+                work->built = buildTorrent(key.empty() ? work->media->size : paddedTorrentLength(work->media->size),
                     [&](const std::uint64_t offset, const ByteBuffer out) {
                         if (!vault->read(stored, offset, out)) {
                             throw LocalError(LocalFailure::eFileUnreadable, "the stored media cannot be read back");
@@ -1157,6 +1161,9 @@ std::optional<std::string> TorrentShelf::dropHeld(const std::string& fileId)
     if (!entry->note.empty()) {
         removeStoredMedia(entry->note);
     }
+    if (entry->stored && entry->listedOnly()) {
+        removeStoredMedia(entry->path);
+    }
     save();
     return entry->peer;
 }
@@ -1279,6 +1286,7 @@ void TorrentShelf::run(const std::stop_token& stop)
 {
     std::mutex sleep;
     std::condition_variable_any woken;
+    const StopWake wake(stop, sleep, woken);
     while (!stop.stop_requested()) {
         {
             std::unique_lock<std::mutex> lock(sleep);

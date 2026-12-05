@@ -2,6 +2,7 @@
 #include "MediaStore.hpp"
 
 #include "FailureCause.hpp"
+#include "FileTransfer.hpp"
 #include "Mp4Faststart.hpp"
 
 #include <bazarish/Crypto.hpp>
@@ -11,7 +12,7 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
-#include <fstream>
+#include <optional>
 #include <initializer_list>
 #include <stdexcept>
 #include <system_error>
@@ -57,9 +58,11 @@ public:
     Output(const FileVault& vault, const fs::path& dest, const SecretBytes& key)
         : vault_(vault)
         , dest_(dest)
-        , cipher_(key)
         , kept_(keptBytes(dest))
     {
+        if (!key.empty()) {
+            cipher_.emplace(key);
+        }
     }
 
     void put(const ByteBuffer chunk, const bool plain)
@@ -67,7 +70,9 @@ public:
         if (plain) {
             digest_.update(chunk);
         }
-        cipher_.apply(written_, chunk);
+        if (cipher_.has_value()) {
+            cipher_->apply(written_, chunk);
+        }
         requireAsKept(chunk);
         if (!vault_.write(dest_, written_, chunk)) {
             throw LocalError(LocalFailure::eFileUnwritable, "the media store cannot be written");
@@ -96,7 +101,7 @@ private:
 
     const FileVault& vault_;
     const fs::path dest_;
-    TorrentCipher cipher_;
+    std::optional<TorrentCipher> cipher_;
     const std::uint64_t kept_;
     Sha256 digest_;
     std::uint64_t written_ = 0;
@@ -113,7 +118,10 @@ void noteSharedContent(const FileVault& vault, const fs::path& file, const Store
 bool readEach(const FileVault& vault, const fs::path& file, const SecretBytes& key, const std::uint64_t size,
     const std::stop_token& stop, const std::function<void(ByteView chunk)>& sink)
 {
-    const TorrentCipher cipher(key);
+    std::optional<TorrentCipher> cipher;
+    if (!key.empty()) {
+        cipher.emplace(key);
+    }
     std::vector<std::uint8_t> chunk(kChunkBytes);
     for (std::uint64_t at = 0; at < size;) {
         if (stop.stop_requested()) {
@@ -124,7 +132,9 @@ bool readEach(const FileVault& vault, const fs::path& file, const SecretBytes& k
         if (!vault.read(file, at, read)) {
             return false;
         }
-        cipher.apply(at, read);
+        if (cipher.has_value()) {
+            cipher->apply(at, read);
+        }
         sink(read);
         at += take;
     }
@@ -133,18 +143,16 @@ bool readEach(const FileVault& vault, const fs::path& file, const SecretBytes& k
 
 }  // namespace
 
-StoredMedia storeMedia(const FileVault& vault, const fs::path& source, const SecretBytes& key, const fs::path& dest,
-    const std::stop_token& stop, const BuildProgressFn& progress)
+StoredMedia storeMedia(const FileVault& vault, std::istream& source, const SecretBytes& key, const fs::path& dest,
+    const bool faststart, const std::stop_token& stop, const BuildProgressFn& progress)
 {
-    std::optional<std::vector<Mp4Part>> parts = mp4FaststartParts(source);
+    const std::uint64_t sourceLength = streamLength(source);
+    std::optional<std::vector<Mp4Part>> parts = faststart ? mp4FaststartParts(source, sourceLength) : std::nullopt;
     if (!parts) {
-        parts = std::vector<Mp4Part>{Mp4Part{{}, 0, fs::file_size(source)}};
+        parts = std::vector<Mp4Part>{Mp4Part{{}, 0, sourceLength}};
     }
+    source.clear();
     const std::uint64_t length = partsLength(*parts);
-    std::ifstream in(source, std::ios::binary);
-    if (!in) {
-        throw LocalError(LocalFailure::eFileUnreadable, "the media file cannot be read");
-    }
     Output out(vault, dest, key);
     std::vector<std::uint8_t> chunk(kChunkBytes);
     for (Mp4Part& part : *parts) {
@@ -153,14 +161,14 @@ StoredMedia storeMedia(const FileVault& vault, const fs::path& source, const Sec
             out.put(own, true);
             continue;
         }
-        in.seekg(static_cast<std::streamoff>(part.offset));
+        source.seekg(static_cast<std::streamoff>(part.offset));
         for (std::uint64_t left = part.length; left > 0;) {
             if (stop.stop_requested()) {
                 throw LocalError(LocalFailure::eStopped, "sending the media was stopped");
             }
             const auto size = static_cast<std::size_t>(std::min<std::uint64_t>(left, chunk.size()));
-            in.read(reinterpret_cast<char*>(chunk.data()), static_cast<std::streamsize>(size));
-            if (static_cast<std::size_t>(in.gcount()) != size) {
+            source.read(reinterpret_cast<char*>(chunk.data()), static_cast<std::streamsize>(size));
+            if (static_cast<std::size_t>(source.gcount()) != size) {
                 throw LocalError(LocalFailure::eFileUnreadable, "the media file changed while it was read");
             }
             out.put(ByteBuffer(chunk).first(size), true);
@@ -170,7 +178,7 @@ StoredMedia storeMedia(const FileVault& vault, const fs::path& source, const Sec
             }
         }
     }
-    const std::uint64_t padded = paddedTorrentLength(length);
+    const std::uint64_t padded = key.empty() ? length : paddedTorrentLength(length);
     while (out.written() < padded) {
         const auto size = static_cast<std::size_t>(std::min<std::uint64_t>(padded - out.written(), chunk.size()));
         std::fill(chunk.begin(), chunk.begin() + static_cast<std::ptrdiff_t>(size), std::uint8_t{0});

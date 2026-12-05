@@ -96,9 +96,29 @@ public:
     {
         return std::make_unique<LocalFileInput>(pathFromUtf8(location));
     }
+
+    std::unique_ptr<std::istream> stream(const std::string& location) const override
+    {
+        auto in = std::make_unique<std::ifstream>(pathFromUtf8(location), std::ios::binary);
+        if (!*in) {
+            throw std::runtime_error("failed to open " + location);
+        }
+        return in;
+    }
 };
 
 }  // namespace
+
+std::uint64_t streamLength(std::istream& in)
+{
+    in.seekg(0, std::ios::end);
+    const std::streamoff length = in.tellg();
+    in.seekg(0);
+    if (!in || length < 0) {
+        throw std::runtime_error("the file's length cannot be read");
+    }
+    return static_cast<std::uint64_t>(length);
+}
 
 std::shared_ptr<const FileSource> localFiles()
 {

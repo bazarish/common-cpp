@@ -50,7 +50,6 @@
 #include <chrono>
 #include <ctime>
 #include <exception>
-#include <fstream>
 #include <iterator>
 #include <limits>
 #include <map>
@@ -4128,17 +4127,27 @@ void Session::announceTransfer(const std::string& type, const std::string& peerF
     const MediaExtras& extras, const SecretBytes& key)
 {
     const fs::path file = pathFromUtf8(location);
-    if (!fs::is_regular_file(file) && !fs::is_directory(file)) {
-        throw LocalError(LocalFailure::eFileUnreadable, "a file over the message limit is shared from a path on this device");
+    const bool onPath = fs::is_regular_file(file) || fs::is_directory(file);
+    if (!onPath && !files_->exists(location)) {
+        throw LocalError(LocalFailure::eFileUnreadable, "a file over the message limit is shared from this device");
     }
     const std::string id = e2eId.empty() ? newMessageId() : e2eId;
     const std::string name = files_->name(location);
     TorrentShelf& shelf = torrentShelf();
     PendingShare pending{peerFingerprint, type, name,
-        fs::is_directory(file) ? std::string(kFolderMime) : guessMime(file), watch, replyTo, forwarded, after,
-        extras};
-    shelf.share(id, peerFingerprint, file, name, key);
+        fs::is_directory(file) ? std::string(kFolderMime) : guessMime(pathFromUtf8(name)), watch, replyTo, forwarded,
+        after, extras};
+    if (onPath) {
+        shelf.share(id, peerFingerprint, file, name, key);
+    } else {
+        shelf.shareStored(id, peerFingerprint, sourceAt(location), name, key, fileVault_->fileFor(id), false);
+    }
     pendingShares_[id] = std::move(pending);
+}
+
+TorrentShelf::SourceFn Session::sourceAt(const std::string& location) const
+{
+    return [files = files_, location] { return files->stream(location); };
 }
 
 void Session::sendSharedFiles()
@@ -4775,29 +4784,31 @@ void Session::sendMedia(const std::string& peerFingerprint, const std::string& l
     if (isSavedChat(peerFingerprint)) {
         throw std::runtime_error("media cannot be kept in Saved messages");
     }
-    const fs::path file = pathFromUtf8(location);
     const std::string id = e2eId.empty() ? newMessageId() : e2eId;
     const fs::path stored = fileVault_->fileFor(id);
     const bool kept = sharedContent(*fileVault_, stored).has_value();
-    if (!kept && !fs::is_regular_file(file)) {
+    const std::string name = kept || files_->exists(location) ? files_->name(location) : std::string();
+    if (name.empty()) {
         throw LocalError(LocalFailure::eFileUnreadable, "media is sent from a file on this device");
     }
-    const std::string name = files_->name(location);
-    const std::string mime = guessMime(file);
-    if (!kept && fs::file_size(file) <= kMaxMediaBytes && name.size() <= kMaxMediaNameBytes) {
-        const std::unique_ptr<FileInput> input = files_->open(location);
-        Bytes whole;
-        std::array<unsigned char, kHashChunkBytes> buffer{};
-        for (std::size_t got = input->read(buffer); got > 0; got = input->read(buffer)) {
-            whole.insert(whole.end(), buffer.begin(), buffer.begin() + static_cast<std::ptrdiff_t>(got));
+    const std::string mime = guessMime(pathFromUtf8(name));
+    if (!kept && name.size() <= kMaxMediaNameBytes) {
+        const std::unique_ptr<std::istream> in = files_->stream(location);
+        const std::uint64_t length = streamLength(*in);
+        if (length <= kMaxMediaBytes) {
+            Bytes whole(static_cast<std::size_t>(length));
+            in->read(reinterpret_cast<char*>(whole.data()), static_cast<std::streamsize>(whole.size()));
+            if (static_cast<std::uint64_t>(in->gcount()) != length) {
+                throw LocalError(LocalFailure::eFileUnreadable, "the media file changed while it was read");
+            }
+            nlohmann::json inner = envelope(type, id, {{"file", fileBody(name, mime, whole)}});
+            addReferences(inner, replyTo, forwarded, after);
+            putFile(id, whole);
+            sendContent(peerFingerprint, std::move(inner), watch, /*establishOnFirstReply=*/true, userAct());
+            return;
         }
-        nlohmann::json inner = envelope(type, id, {{"file", fileBody(name, mime, whole)}});
-        addReferences(inner, replyTo, forwarded, after);
-        putFile(id, whole);
-        sendContent(peerFingerprint, std::move(inner), watch, /*establishOnFirstReply=*/true, userAct());
-        return;
     }
-    torrentShelf().shareMedia(id, peerFingerprint, file, name, key, stored);
+    torrentShelf().shareStored(id, peerFingerprint, sourceAt(location), name, key, stored, true);
     pendingShares_[id] = PendingShare{peerFingerprint, type, name, mime, watch, replyTo, forwarded, after, {}};
 }
 
@@ -4865,27 +4876,29 @@ void Session::addDownloadTorrent(const Bytes& torrentFile, const std::filesystem
     torrentShelf().addTorrentFile(newMessageId(), torrentFile, folder);
 }
 
-void Session::seedDownload(const std::filesystem::path& path, const bool encrypted)
+void Session::seedDownload(const std::string& location, const bool encrypted)
 {
+    const fs::path path = pathFromUtf8(location);
+    const SecretBytes key = encrypted ? SecretBytes(randomBytes(kTorrentKeyBytes)) : SecretBytes();
     if (!fs::is_regular_file(path) && !fs::is_directory(path)) {
-        throw LocalError(LocalFailure::eFileUnreadable, "only a file or folder on this device is seeded");
+        if (!files_->exists(location)) {
+            throw LocalError(LocalFailure::eFileUnreadable, "only a file or folder on this device is seeded");
+        }
+        const std::string id = newMessageId();
+        torrentShelf().shareStored(id, {}, sourceAt(location), files_->name(location), key, fileVault_->fileFor(id),
+            false);
+        return;
     }
     if (encrypted) {
-        torrentShelf().share(newMessageId(), {}, path, utf8OfPath(path.filename()),
-            SecretBytes(randomBytes(kTorrentKeyBytes)));
+        torrentShelf().share(newMessageId(), {}, path, utf8OfPath(path.filename()), key);
         return;
     }
     torrentShelf().seed(newMessageId(), path);
 }
 
-void Session::saveTorrentFile(const std::string& id, const std::filesystem::path& dest)
+Bytes Session::torrentFileOf(const std::string& id)
 {
-    const Bytes torrent = torrentShelf().torrentFile(id);
-    std::ofstream out(dest, std::ios::binary | std::ios::trunc);
-    out.write(reinterpret_cast<const char*>(torrent.data()), static_cast<std::streamsize>(torrent.size()));
-    if (!out) {
-        throw LocalError(LocalFailure::eFileUnwritable, "the torrent file was not written");
-    }
+    return torrentShelf().torrentFile(id);
 }
 
 void Session::shareDownload(const std::string& peerFingerprint, const std::string& id,

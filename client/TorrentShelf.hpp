@@ -16,6 +16,7 @@
 #include <exception>
 #include <filesystem>
 #include <functional>
+#include <istream>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -104,6 +105,7 @@ public:
     using PersistFn = std::function<void(const std::string&)>;
     using SharedFn = std::function<void(const std::string& fileId, const std::optional<SharedFile>& shared)>;
     using AskSeedFn = std::function<void(const std::string& peer, const std::string& infoHash)>;
+    using SourceFn = std::function<std::unique_ptr<std::istream>()>;
 
     // onShared is told on the shelf's thread once a shared file is seeded, or with nothing when it cannot be;
     // askSeed, when a file fetched from a chat has no peers, to ask that chat to seed it.
@@ -118,8 +120,9 @@ public:
     // An encrypted torrent of the file or folder, for the chat with peer.
     void share(const std::string& fileId, const std::string& peer,
         const std::filesystem::path& path, const std::string& name, const SecretBytes& key);
-    void shareMedia(const std::string& fileId, const std::string& peer, const std::filesystem::path& source,
-        const std::string& name, const SecretBytes& key, const std::filesystem::path& stored);
+    // A copy in the account's store, made from source unless one is there; with no key, a plain torrent.
+    void shareStored(const std::string& fileId, const std::string& peer, const SourceFn& source,
+        const std::string& name, const SecretBytes& key, const std::filesystem::path& stored, bool faststart);
     void fetchMedia(const std::string& fileId, const std::string& peer, const TorrentTicket& ticket,
         const std::string& name, const std::string& sha256, std::uint64_t size, const std::filesystem::path& stored);
     // A plain torrent of the file or folder, seeded while listed.

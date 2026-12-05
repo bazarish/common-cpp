@@ -2,6 +2,7 @@
 #include "TorrentShelf.hpp"
 
 #include "FailureCause.hpp"
+#include "FileTransfer.hpp"
 #include "MediaStore.hpp"
 #include "TorrentBuild.hpp"
 
@@ -917,7 +918,10 @@ try {
         overwrite(clip, plain);
         const SecretBytes clipKey = freshKey();
         const std::filesystem::path stored = vault->fileFor("r3");
-        const auto sendClip = [&]() { resending.shareMedia("r3", "bob", clip, "clip.bin", clipKey, stored); };
+        const auto sendClip = [&]() {
+            resending.shareStored("r3", "bob", [&]() { return localFiles()->stream(clip.string()); }, "clip.bin",
+                clipKey, stored, true);
+        };
         const std::optional<SharedFile> clipFirst = sentAgain("r3", sendClip);
         CHECK(clipFirst && clipFirst->sha256 == toHex(sha256(plain)));
         const Bytes storedBytes = readAll(stored);

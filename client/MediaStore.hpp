@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <functional>
+#include <istream>
 #include <optional>
 #include <stop_token>
 #include <string>
@@ -33,9 +34,10 @@ struct StoredMedia {
     std::string sha256;
 };
 
-// An MP4 or MOV goes in with its index first; a source differing from bytes already at dest fails as changed.
-StoredMedia storeMedia(const FileVault& vault, const std::filesystem::path& source, const SecretBytes& key,
-    const std::filesystem::path& dest, const std::stop_token& stop = {}, const BuildProgressFn& progress = {});
+// No key keeps the bytes plain and unpadded; a source unlike the bytes already at dest fails as changed.
+StoredMedia storeMedia(const FileVault& vault, std::istream& source, const SecretBytes& key,
+    const std::filesystem::path& dest, bool faststart, const std::stop_token& stop = {},
+    const BuildProgressFn& progress = {});
 bool storedMediaMatches(const FileVault& vault, const std::filesystem::path& file, const SecretBytes& key,
     std::uint64_t size, const std::string& sha256, const std::stop_token& stop = {});
 void readStoredMedia(const FileVault& vault, const std::filesystem::path& file, const SecretBytes& key,

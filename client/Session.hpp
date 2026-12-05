@@ -820,8 +820,8 @@ public:
     void addDownloadMagnet(const std::string& magnet, const std::filesystem::path& folder);
     void addDownloadTorrent(const Bytes& torrentFile, const std::filesystem::path& folder);
     // A plain torrent any client takes, or an encrypted one fetched only through Bazarish.
-    void seedDownload(const std::filesystem::path& path, bool encrypted);
-    void saveTorrentFile(const std::string& id, const std::filesystem::path& dest);
+    void seedDownload(const std::string& location, bool encrypted);
+    Bytes torrentFileOf(const std::string& id);
     void shareDownload(const std::string& peerFingerprint, const std::string& id,
         const std::string& e2eId, const DeliveryWatch& watch, bool forwarded = false);
 
@@ -1219,6 +1219,7 @@ private:
         const std::string& location, const std::string& e2eId, const DeliveryWatch& watch,
         const std::string& replyTo, bool forwarded, const std::string& after,
         const MediaExtras& extras, const SecretBytes& key);
+    TorrentShelf::SourceFn sourceAt(const std::string& location) const;
 
     TorrentShelf& torrentShelf();
     void restoreTorrents();

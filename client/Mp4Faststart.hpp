@@ -4,7 +4,7 @@
 #include <bazarish/Bytes.hpp>
 
 #include <cstdint>
-#include <filesystem>
+#include <istream>
 #include <optional>
 #include <vector>
 
@@ -17,7 +17,7 @@ struct Mp4Part {
 };
 
 // ISO/IEC 14496-12: the movie box moved before the media data; nothing when it already is or cannot be.
-std::optional<std::vector<Mp4Part>> mp4FaststartParts(const std::filesystem::path& file);
+std::optional<std::vector<Mp4Part>> mp4FaststartParts(std::istream& in, std::uint64_t length);
 
 std::uint64_t partsLength(const std::vector<Mp4Part>& parts);
 

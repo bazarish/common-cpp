@@ -13,7 +13,9 @@
 #include <fstream>
 #include <functional>
 #include <iterator>
+#include <optional>
 #include <string>
+#include <vector>
 
 using namespace bazarish;
 using namespace bazarish::client;
@@ -74,6 +76,19 @@ void decryptTo(const FileVault& vault, const fs::path& stored, const SecretBytes
     CHECK(static_cast<bool>(out));
 }
 
+std::optional<std::vector<Mp4Part>> faststartOf(const fs::path& file)
+{
+    std::ifstream in(file, std::ios::binary);
+    return mp4FaststartParts(in, fs::file_size(file));
+}
+
+StoredMedia store(const FileVault& vault, const fs::path& source, const SecretBytes& key, const fs::path& dest,
+    const bool faststart = true)
+{
+    std::ifstream in(source, std::ios::binary);
+    return storeMedia(vault, in, key, dest, faststart);
+}
+
 bool failsAsChanged(const std::function<void()>& run)
 {
     try {
@@ -101,13 +116,13 @@ try {
     const fs::path late = dir / "late.mp4";
     write(late, ftyp + mdat + moov);
 
-    const std::optional<std::vector<Mp4Part>> parts = mp4FaststartParts(late);
+    const std::optional<std::vector<Mp4Part>> parts = faststartOf(late);
     CHECK(parts.has_value());
     CHECK(partsLength(*parts) == ftyp.size() + mdat.size() + moov.size());
     const SecretBytes key(randomBytes(kKeyBytes));
     const FileVault vault(fileVaultDirOf(dir / "account.db"), SecretBytes(randomBytes(kKeyBytes)));
     const fs::path stored = vault.fileFor("e2e-1");
-    const StoredMedia media = storeMedia(vault, late, key, stored);
+    const StoredMedia media = store(vault, late, key, stored);
     CHECK(media.size == ftyp.size() + mdat.size() + moov.size());
     CHECK(fs::file_size(stored) == paddedTorrentLength(media.size));
     CHECK(storedMediaMatches(vault, stored, key, media.size, media.sha256));
@@ -125,12 +140,19 @@ try {
     CHECK(wordAt(out, entry) == kChunkAt + moov.size());
     CHECK(toHex(sha256(Bytes(out.begin(), out.end()))) == media.sha256);
 
-    CHECK(!mp4FaststartParts(plain).has_value());
+    CHECK(!faststartOf(plain).has_value());
+    const fs::path asIs = vault.fileFor("e2e-as-is");
+    const StoredMedia untouched = store(vault, late, SecretBytes(), asIs, false);
+    CHECK(untouched.size == fs::file_size(late) && fs::file_size(asIs) == untouched.size);
+    const fs::path asIsOut = dir / "as-is.mp4";
+    decryptTo(vault, asIs, SecretBytes(), untouched.size, asIsOut);
+    CHECK(readAll(asIsOut) == readAll(late) && readAll(asIs) != readAll(late));
+    std::printf("TestMediaStore: with no key and no faststart a file is kept as it is, unpadded\n");
     const fs::path notMp4 = dir / "song.flac";
     write(notMp4, "fLaC" + std::string(kBigBytes, 'x'));
-    CHECK(!mp4FaststartParts(notMp4).has_value());
+    CHECK(!faststartOf(notMp4).has_value());
     const fs::path storedSong = vault.fileFor("e2e-2");
-    const StoredMedia song = storeMedia(vault, notMp4, key, storedSong);
+    const StoredMedia song = store(vault, notMp4, key, storedSong);
     CHECK(song.size == fs::file_size(notMp4));
     const fs::path songOut = dir / "song-out.flac";
     decryptTo(vault, storedSong, key, song.size, songOut);
@@ -160,14 +182,14 @@ try {
     CHECK(!streamedAt(vault, note).has_value());
 
     const fs::path cut = vault.fileFor("e2e-4");
-    const StoredMedia whole = storeMedia(vault, notMp4, key, cut);
+    const StoredMedia whole = store(vault, notMp4, key, cut);
     fs::resize_file(cut, kCutAt);
     const std::string kept = readAll(cut);
     const fs::path other = dir / "other.flac";
     write(other, "fLaC" + std::string(kBigBytes, 'y'));
-    CHECK(failsAsChanged([&]() { storeMedia(vault, other, key, cut); }));
+    CHECK(failsAsChanged([&]() { store(vault, other, key, cut); }));
     CHECK(readAll(cut) == kept);
-    const StoredMedia resumed = storeMedia(vault, notMp4, key, cut);
+    const StoredMedia resumed = store(vault, notMp4, key, cut);
     CHECK(resumed.sha256 == whole.sha256 && fs::file_size(cut) == paddedTorrentLength(whole.size));
     const fs::path resumedOut = dir / "resumed.flac";
     decryptTo(vault, cut, key, resumed.size, resumedOut);

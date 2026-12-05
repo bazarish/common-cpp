@@ -3,7 +3,9 @@
 
 #include <bazarish/Bytes.hpp>
 
+#include <cstdint>
 #include <filesystem>
+#include <istream>
 #include <memory>
 #include <string>
 
@@ -23,9 +25,14 @@ public:
     virtual bool exists(const std::string& location) const = 0;
     virtual std::string name(const std::string& location) const = 0;
     virtual std::unique_ptr<FileInput> open(const std::string& location) const = 0;
+    // Binary and seekable, for a file read in more than one pass.
+    virtual std::unique_ptr<std::istream> stream(const std::string& location) const = 0;
 };
 
 std::shared_ptr<const FileSource> localFiles();
+
+// Leaves the stream at its start.
+std::uint64_t streamLength(std::istream& in);
 
 class FileOutput {
 public:
