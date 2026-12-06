@@ -30,6 +30,16 @@
 #include <system_error>
 #include <utility>
 
+#if defined(_WIN32)
+#include <windows.h>
+#elif defined(__APPLE__)
+#include <pthread.h>
+#include <sys/qos.h>
+#else
+#include <sys/resource.h>
+#include <unistd.h>
+#endif
+
 namespace bazarish::client {
 
 namespace {
@@ -42,7 +52,11 @@ constexpr std::int64_t kAfterFetchSeedMs = 5 * 60 * 1000;
 constexpr std::int64_t kSeedPastUploadMs = 5 * 60 * 1000;
 // i2pd dials a ticket's peers once, as it would a tracker's answer; the ticket is asked again this often.
 constexpr std::int64_t kRedialMs = 30 * 1000;
-constexpr std::int64_t kDataCheckEveryMs = 10 * 1000;
+constexpr std::chrono::seconds kDataCheckEvery{60};
+#if defined(__linux__)
+// The weakest nice value Linux gives.
+constexpr int kBackgroundNice = 19;
+#endif
 constexpr std::uint16_t kNoPort = 0;
 constexpr std::size_t kInfoHashHexChars = 2 * bazarish::i2p::kInfoHashBytes;
 constexpr std::size_t kKeyHexChars = 2 * kTorrentKeyBytes;
@@ -319,6 +333,91 @@ bool treeMatches(TreeReader& reader, const std::uint64_t size, const std::string
     return toHex(digest.digest()) == sha256;
 }
 
+void lowerThreadPriority()
+{
+#if defined(_WIN32)
+    const bool lowered = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST) != 0;
+#elif defined(__APPLE__)
+    const bool lowered = pthread_set_qos_class_self_np(QOS_CLASS_BACKGROUND, 0) == 0;
+#else
+    // Linux keeps a nice value for each thread.
+    const bool lowered = setpriority(PRIO_PROCESS, static_cast<id_t>(gettid()), kBackgroundNice) == 0;
+#endif
+    if (!lowered) {
+        bazarish::log::warn("torrents: the data check runs at the normal priority");
+    }
+}
+
+// What a data check reads, copied so it runs off the shelf's lock.
+struct DataProbe {
+    std::shared_ptr<const FileSource> tree;
+    std::filesystem::path path;
+    std::vector<FolderFile> files;
+    std::vector<bazarish::i2p::TorrentDataFile> data;
+    bool stored = false;
+    std::int64_t stamp = 0;
+
+    DataLoss lossNow() const
+    {
+        if (tree != nullptr) {
+            return treeLossNow();
+        }
+        std::error_code failed;
+        for (const bazarish::i2p::TorrentDataFile& file : data) {
+            if (!std::filesystem::is_regular_file(file.path, failed)) {
+                return DataLoss::eMissing;
+            }
+            if (stored || stamp == 0) {
+                continue;
+            }
+            const std::uintmax_t length = std::filesystem::file_size(file.path, failed);
+            const std::int64_t written = writtenAt(file.path, failed);
+            if (failed || length != file.length || written > stamp) {
+                return DataLoss::eChanged;
+            }
+        }
+        return DataLoss::eNone;
+    }
+
+    DataLoss treeLossNow() const
+    {
+        const std::optional<std::vector<TreeFile>> now = treeOf(*tree, path);
+        if (!now.has_value()) {
+            return DataLoss::eMissing;
+        }
+        for (const FolderFile& file : files) {
+            const auto found = foundIn(*now, file.path);
+            if (found == now->end()) {
+                return DataLoss::eMissing;
+            }
+            if (stamp != 0 && (found->size != file.size || nanosOf(found->modifiedMs) > stamp)) {
+                return DataLoss::eChanged;
+            }
+        }
+        return DataLoss::eNone;
+    }
+
+    std::int64_t newestWrite() const
+    {
+        std::int64_t newest = 0;
+        if (tree != nullptr) {
+            const std::optional<std::vector<TreeFile>> now = treeOf(*tree, path);
+            for (const TreeFile& file : now.value_or(std::vector<TreeFile>())) {
+                newest = std::max(newest, nanosOf(file.modifiedMs));
+            }
+            return newest;
+        }
+        std::error_code failed;
+        for (const bazarish::i2p::TorrentDataFile& file : data) {
+            const std::int64_t written = writtenAt(file.path, failed);
+            if (!failed) {
+                newest = std::max(newest, written);
+            }
+        }
+        return newest;
+    }
+};
+
 void removeLogged(const std::filesystem::path& path)
 {
     std::error_code failed;
@@ -517,7 +616,6 @@ struct TorrentShelf::Entry {
     DataLoss lost = DataLoss::eNone;
     // The newest write time of the data when its bytes were last known to match; 0 until then.
     std::int64_t stamp = 0;
-    std::int64_t checkedAtMs = 0;
     std::int64_t matchedAtMs = 0;
     int toldPeers = 0;
     std::uint64_t toldRate = 0;
@@ -569,26 +667,20 @@ struct TorrentShelf::Entry {
         return data;
     }
 
+    DataProbe probe() const
+    {
+        return tree != nullptr ? DataProbe{tree, path, files, {}, stored, stamp}
+                               : DataProbe{nullptr, path, {}, dataFilesAt(path), stored, stamp};
+    }
+
     DataLoss lossNow() const
     {
-        if (tree != nullptr) {
-            return treeLossNow();
-        }
-        std::error_code failed;
-        for (const bazarish::i2p::TorrentDataFile& file : dataFilesAt(path)) {
-            if (!std::filesystem::is_regular_file(file.path, failed)) {
-                return DataLoss::eMissing;
-            }
-            if (stored || stamp == 0) {
-                continue;
-            }
-            const std::uintmax_t length = std::filesystem::file_size(file.path, failed);
-            const std::int64_t written = writtenAt(file.path, failed);
-            if (failed || length != file.length || written > stamp) {
-                return DataLoss::eChanged;
-            }
-        }
-        return DataLoss::eNone;
+        return probe().lossNow();
+    }
+
+    std::int64_t newestWrite() const
+    {
+        return probe().newestWrite();
     }
 
     // Matched against the digest it was shared with, for a new place or a check.
@@ -597,30 +689,8 @@ struct TorrentShelf::Entry {
         return seedsData() && work == nullptr && !sha256.empty();
     }
 
-    DataLoss treeLossNow() const
-    {
-        const std::optional<std::vector<TreeFile>> now = treeOf(*tree, path);
-        if (!now.has_value()) {
-            return DataLoss::eMissing;
-        }
-        for (const FolderFile& file : files) {
-            const auto found = foundIn(*now, file.path);
-            if (found == now->end()) {
-                return DataLoss::eMissing;
-            }
-            if (stamp != 0 && (found->size != file.size || nanosOf(found->modifiedMs) > stamp)) {
-                return DataLoss::eChanged;
-            }
-        }
-        return DataLoss::eNone;
-    }
-
     bool anyData() const
     {
-        if (tree != nullptr) {
-            const std::optional<std::vector<TreeFile>> now = treeOf(*tree, path);
-            return now.has_value() && !now->empty();
-        }
         std::error_code failed;
         const std::vector<bazarish::i2p::TorrentDataFile> data = dataFilesAt(path);
         return std::any_of(data.begin(), data.end(), [&](const bazarish::i2p::TorrentDataFile& file) {
@@ -628,30 +698,11 @@ struct TorrentShelf::Entry {
                 || std::filesystem::exists(partOf(file.path), failed);
         });
     }
-
-    std::int64_t newestWrite() const
-    {
-        std::int64_t newest = 0;
-        if (tree != nullptr) {
-            const std::optional<std::vector<TreeFile>> now = treeOf(*tree, path);
-            for (const TreeFile& file : now.value_or(std::vector<TreeFile>())) {
-                newest = std::max(newest, nanosOf(file.modifiedMs));
-            }
-            return newest;
-        }
-        std::error_code failed;
-        for (const bazarish::i2p::TorrentDataFile& file : dataFilesAt(path)) {
-            const std::int64_t written = writtenAt(file.path, failed);
-            if (!failed) {
-                newest = std::max(newest, written);
-            }
-        }
-        return newest;
-    }
 };
 
 TorrentShelf::TorrentShelf(bazarish::i2p::Router& router, std::shared_ptr<const FileVault> vault,
-    std::shared_ptr<const FileSource> files, std::string accountLabel, TransferEventFn onEvent, PersistFn persist, SharedFn onShared, AskSeedFn askSeed)
+    std::shared_ptr<const FileSource> files, std::string accountLabel, TransferEventFn onEvent, PersistFn persist,
+    SharedFn onShared, AskSeedFn askSeed)
     : router_(router)
     , vault_(std::move(vault))
     , files_(std::move(files))
@@ -661,11 +712,14 @@ TorrentShelf::TorrentShelf(bazarish::i2p::Router& router, std::shared_ptr<const 
     , onShared_(std::move(onShared))
     , askSeed_(std::move(askSeed))
     , poller_([this](const std::stop_token& stop) { run(stop); })
+    , checker_([this](const std::stop_token& stop) { watchData(stop); })
 {
 }
 
 TorrentShelf::~TorrentShelf()
 {
+    checker_.request_stop();
+    checker_.join();
     poller_.request_stop();
     poller_.join();
     bool moved = false;
@@ -1309,7 +1363,8 @@ std::vector<TorrentItem> TorrentShelf::items()
                     && entry->state.phase != bazarish::i2p::TorrentPhase::eFailed));
         item.stored = entry->stored;
         item.key = entry->ticket.key;
-        item.onDisk = !entry->stored && entry->lost != DataLoss::eMissing && entry->anyData();
+        item.onDisk
+            = !entry->stored && entry->lost != DataLoss::eMissing && (entry->tree != nullptr || entry->anyData());
         item.verifiable = entry->checkable() && entry->lost != DataLoss::eMissing;
         item.matchedAtMs = entry->matchedAtMs;
         item.lost = entry->stopped ? entry->lost : DataLoss::eNone;
@@ -1522,6 +1577,68 @@ void TorrentShelf::run(const std::stop_token& stop)
     }
 }
 
+void TorrentShelf::watchData(const std::stop_token& stop)
+{
+    lowerThreadPriority();
+    std::mutex sleep;
+    std::condition_variable_any woken;
+    const StopWake wake(stop, sleep, woken);
+    while (!stop.stop_requested()) {
+        {
+            std::unique_lock<std::mutex> lock(sleep);
+            woken.wait_for(lock, stop, kDataCheckEvery, [] { return false; });
+        }
+        if (stop.stop_requested()) {
+            return;
+        }
+        try {
+            checkData(stop);
+        } catch (const std::exception& error) {
+            bazarish::log::warn("torrents: the data check failed: {}", error.what());
+        }
+    }
+}
+
+void TorrentShelf::checkData(const std::stop_token& stop)
+{
+    std::vector<std::pair<std::shared_ptr<Entry>, DataProbe>> probes;
+    {
+        const std::lock_guard<std::mutex> busy(busy_);
+        for (const std::shared_ptr<Entry>& entry : listed()) {
+            if (entry->seedsData() && !entry->stopped && entry->work == nullptr) {
+                probes.emplace_back(entry, entry->probe());
+            }
+        }
+    }
+    for (const auto& [entry, probe] : probes) {
+        if (stop.stop_requested()) {
+            return;
+        }
+        const DataLoss loss = probe.lossNow();
+        const std::int64_t newest = loss == DataLoss::eNone && probe.stamp == 0 ? probe.newestWrite() : 0;
+        const std::lock_guard<std::mutex> busy(busy_);
+        if (find(entry->fileId) != entry || !entry->seedsData() || entry->stopped || entry->work != nullptr
+            || entry->path != probe.path || entry->stamp != probe.stamp) {
+            continue;
+        }
+        if (loss != DataLoss::eNone) {
+            stopLost(*entry, loss);
+            save();
+        } else if (probe.stamp == 0) {
+            entry->stamp = newest;
+        }
+    }
+}
+
+void TorrentShelf::stopLost(Entry& entry, const DataLoss loss)
+{
+    bazarish::log::info("torrents: {} is no longer seeded: its data is {}", entry.fileId,
+        loss == DataLoss::eMissing ? "gone" : "changed");
+    entry.lost = loss;
+    halt(entry, {});
+    reportSeeding(entry);
+}
+
 std::vector<std::shared_ptr<TorrentShelf::Entry>> TorrentShelf::listed()
 {
     const std::lock_guard<std::mutex> lock(mutex_);
@@ -1633,23 +1750,13 @@ bool TorrentShelf::settle(const std::shared_ptr<Entry>& entry, const std::int64_
         reportSeeding(*entry);
         return true;
     }
-    if (entry->seedsData() && nowMs - entry->checkedAtMs >= kDataCheckEveryMs) {
-        entry->checkedAtMs = nowMs;
-        if (const DataLoss loss = entry->lossNow(); loss != DataLoss::eNone) {
-            bazarish::log::info("torrents: {} is no longer seeded: its data is {}", entry->fileId,
-                loss == DataLoss::eMissing ? "gone" : "changed");
-            entry->lost = loss;
-            halt(*entry, {});
-            reportSeeding(*entry);
-            return true;
-        }
-        if (entry->stamp == 0) {
-            entry->stamp = entry->newestWrite();
-        }
-    }
     if (entry->host == nullptr) {
         if (!router_.running()) {
             return false;
+        }
+        if (const DataLoss loss = entry->seedsData() ? entry->lossNow() : DataLoss::eNone; loss != DataLoss::eNone) {
+            stopLost(*entry, loss);
+            return true;
         }
         open(*entry);
     }

@@ -40,6 +40,8 @@ constexpr std::size_t kCrowdedFiles = 2200;
 constexpr std::size_t kLongNameBytes = 230;
 // Longer than one poll of the shelf.
 constexpr std::chrono::seconds kPollWindow{3};
+// The shelf checks seeded data once a minute.
+constexpr std::chrono::seconds kDataCheckReach{90};
 // Past a plain fetch's few minutes of seeding and short of the sender's hour.
 constexpr std::int64_t kAfterFetchSeedReach = 30 * 60 * 1000;
 constexpr std::uint16_t kDhtPort = 6881;
@@ -567,7 +569,7 @@ try {
         CHECK(testutil::waitFor([&]() { return events.saw("m1", TransferStage::eSeeding); }));
         CHECK(!events.fetchingIn("m1", TransferState::eDone));
         std::filesystem::rename(moved, placed);
-        CHECK(testutil::waitFor([&]() { return events.saw("m1", TransferStage::eFileMissing); }));
+        CHECK(testutil::waitFor([&]() { return events.saw("m1", TransferStage::eFileMissing); }, kDataCheckReach));
         CHECK(itemOf(sharing, "m1")->lost == DataLoss::eMissing);
         CHECK(failsWith([&]() { sharing.relocate("m1", dir.path()); }, LocalFailure::eFileUnreadable));
         sharing.relocate("m1", other);
@@ -604,7 +606,7 @@ try {
         sharing.resume("m1");
         CHECK(itemOf(sharing, "m1")->state.phase != i2p::TorrentPhase::eStopped);
         std::ofstream(placed, std::ios::binary | std::ios::app) << "more";
-        CHECK(testutil::waitFor([&]() { return itemOf(sharing, "m1")->lost == DataLoss::eChanged; }));
+        CHECK(testutil::waitFor([&]() { return itemOf(sharing, "m1")->lost == DataLoss::eChanged; }, kDataCheckReach));
         sharing.drop("m1", true);
         CHECK(std::filesystem::exists(placed) && itemOf(sharing, "m1") == std::nullopt);
         std::printf("TestTorrentShelf: a shared file is checked, stopped and resumed; its removal keeps the file\n");
@@ -816,8 +818,8 @@ try {
         std::filesystem::last_write_time(plainAlbum / "two.bin",
             std::filesystem::last_write_time(plainAlbum / "two.bin") + std::chrono::seconds(1));
         std::filesystem::rename(sealedAlbum, dir.path() / "lent-moved");
-        CHECK(testutil::waitFor([&]() { return itemOf(reopened, "l1")->lost == DataLoss::eChanged; }));
-        CHECK(testutil::waitFor([&]() { return itemOf(reopened, "l2")->lost == DataLoss::eMissing; }));
+        CHECK(testutil::waitFor([&]() { return itemOf(reopened, "l1")->lost == DataLoss::eChanged; }, kDataCheckReach));
+        CHECK(testutil::waitFor([&]() { return itemOf(reopened, "l2")->lost == DataLoss::eMissing; }, kDataCheckReach));
         CHECK(!itemOf(reopened, "l2")->onDisk);
         std::printf("TestTorrentShelf: a lent tree changed or moved away stops its seeding\n");
     }

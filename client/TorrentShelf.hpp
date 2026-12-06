@@ -171,6 +171,10 @@ private:
 
     std::vector<std::shared_ptr<Entry>> listed();
     void run(const std::stop_token& stop);
+    // Off the poll, at a low priority: a seeded torrent whose data went or changed stops.
+    void watchData(const std::stop_token& stop);
+    void checkData(const std::stop_token& stop);
+    void stopLost(Entry& entry, DataLoss loss);
     void build(const std::shared_ptr<Entry>& entry, const std::string& torrentName);
     void list(std::shared_ptr<Entry> entry);
     // Under mutex_: refuses a torrent listed under any id but except.
@@ -205,6 +209,7 @@ private:
     std::mutex mutex_;
     std::map<std::string, std::shared_ptr<Entry>> entries_;
     std::jthread poller_;
+    std::jthread checker_;
 };
 
 }  // namespace bazarish::client
