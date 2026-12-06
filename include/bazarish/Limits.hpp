@@ -29,6 +29,8 @@ constexpr std::size_t kStatusMaxBytes = 500;
 constexpr std::size_t kMaxPictureBytes = kMaxMediaBytes;
 // Messages.md, Albums.
 constexpr std::size_t kMaxAlbumItems = 10;
+// api/FileTransfer.md
+constexpr std::size_t kMaxPosterBytes = 32 * 1024;
 
 constexpr std::size_t textRoomBeside(const std::size_t mediaBytes)
 {

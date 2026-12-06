@@ -1266,11 +1266,11 @@ try {
             const fs::path albumFile = scratch / "bz-pass-album.txt";
             std::ofstream(albumFile) << "in the album";
             alice->sendPicture(bob->fingerprint(), Bytes{'P', 'N', 'G'}, "head.png", "image/png",
-                "album-head", {}, {}, false, {}, MediaExtras{"the post", {}});
+                "album-head", {}, {}, false, {}, MediaExtras{"the post", {}, {}});
             alice->sendPicture(bob->fingerprint(), Bytes{'J', 'P', 'G'}, "second.jpg", "image/jpeg",
-                "album-second", {}, {}, false, {}, MediaExtras{{}, "album-head"});
+                "album-second", {}, {}, false, {}, MediaExtras{{}, "album-head", {}});
             alice->sendFile(bob->fingerprint(), albumFile.string(), "album-file", {}, {}, false, {},
-                MediaExtras{{}, "album-head"});
+                MediaExtras{{}, "album-head", {}});
             std::map<std::string, IncomingMessage> parts;
             CHECK(testutil::waitFor([&]() {
                 for (IncomingMessage& item : bob->sync()) {
@@ -1287,7 +1287,7 @@ try {
             CHECK(parts["album-file"].contentType == "file");
             CHECK(parts["album-file"].partOf == "album-head");
             CHECK_THROWS(alice->sendPicture(bob->fingerprint(), Bytes{1}, "self.png", "image/png",
-                "album-self", {}, {}, false, {}, MediaExtras{{}, "album-self"}));
+                "album-self", {}, {}, false, {}, MediaExtras{{}, "album-self", {}}));
             fs::remove(albumFile);
         }
 
@@ -2255,7 +2255,7 @@ try {
             fiona->sendPicture(alice->fingerprint(), Bytes(kMaxPictureBytes - kCaptionBytes, 0x7b),
                 std::string(kMaxMediaNameBytes, 'n'), std::string(kMaxMediaMimeBytes, 'm'), {}, {},
                 std::string(kMaxMessageIdBytes, 'r'), true, {},
-                MediaExtras{std::string(kCaptionBytes, 't'), std::string(kMaxMessageIdBytes, 'a')});
+                MediaExtras{std::string(kCaptionBytes, 't'), std::string(kMaxMessageIdBytes, 'a'), {}});
             CHECK(testutil::waitFor([&]() { return heldForAlice() > before; }));
             const std::size_t heaviest = [&]() {
                 const std::lock_guard<std::mutex> lock(m.mu);
@@ -2284,9 +2284,9 @@ try {
             CHECK_THROWS(fiona->sendPicture(alice->fingerprint(), Bytes{1},
                 std::string(kMaxMediaNameBytes + 1, 'n'), "image/png"));
             CHECK_THROWS(fiona->sendPicture(alice->fingerprint(), Bytes(kMaxPictureBytes, 1),
-                "full.png", "image/png", {}, {}, {}, false, {}, MediaExtras{"t", {}}));
+                "full.png", "image/png", {}, {}, {}, false, {}, MediaExtras{"t", {}, {}}));
             CHECK_THROWS(fiona->sendPicture(alice->fingerprint(), Bytes{1}, "a.png", "image/png",
-                {}, {}, {}, false, {}, MediaExtras{{}, std::string(kMaxMessageIdBytes + 1, 'a')}));
+                {}, {}, {}, false, {}, MediaExtras{{}, std::string(kMaxMessageIdBytes + 1, 'a'), {}}));
             CHECK_THROWS(fiona->sendMessage(alice->fingerprint(), "long reply", {}, {},
                 std::string(kMaxMessageIdBytes + 1, 'r')));
         }

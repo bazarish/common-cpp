@@ -153,6 +153,8 @@ enum class RelayKind {
 struct MediaExtras {
     std::string text;
     std::string partOf;
+    // A frame of a video shared as a torrent; a file carried inside its message has none.
+    Bytes poster;
 };
 
 struct RelayedPost {
@@ -798,7 +800,7 @@ public:
 
     void sendMedia(const std::string& peerFingerprint, const std::string& location, const std::string& type,
         const SecretBytes& key, const std::string& e2eId, const DeliveryWatch& watch, const std::string& replyTo = {},
-        bool forwarded = false, const std::string& after = {});
+        bool forwarded = false, const std::string& after = {}, const Bytes& poster = {});
     void requestMedia(const std::string& peerFingerprint, const std::string& e2eId);
 
     // Fetches a file or folder announced as a torrent into dest, a path on this device.
@@ -1215,6 +1217,7 @@ private:
     bool deviceSync_ = true;
     GroupBlockSource groupBlockSource_;
     void putFile(const std::string& e2eId, const Bytes& bytes);
+    void putPoster(const std::string& e2eId, const Bytes& bytes);
     void announceTransfer(const std::string& type, const std::string& peerFingerprint,
         const std::string& location, const std::string& e2eId, const DeliveryWatch& watch,
         const std::string& replyTo, bool forwarded, const std::string& after,

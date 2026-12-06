@@ -565,9 +565,13 @@ void putMediaExtras(nlohmann::json& inner, const MediaExtras& extras)
 
 void addMediaExtras(nlohmann::json& inner, const std::size_t carriedBytes, const MediaExtras& extras)
 {
-    if (extras.text.size() > textRoomBeside(carriedBytes)) {
+    if (extras.poster.size() > kMaxPosterBytes) {
+        throw std::invalid_argument("a poster is at most " + std::to_string(kMaxPosterBytes) + " bytes");
+    }
+    const std::size_t taken = carriedBytes + extras.poster.size();
+    if (extras.text.size() > textRoomBeside(taken)) {
         throw std::invalid_argument("the text beside this attachment is at most "
-            + std::to_string(textRoomBeside(carriedBytes)) + " bytes");
+            + std::to_string(textRoomBeside(taken)) + " bytes");
     }
     if (extras.partOf.size() > kMaxMessageIdBytes || extras.partOf == inner.value("id", std::string())) {
         throw std::invalid_argument("partOf names another message by its id, at most "
@@ -742,14 +746,14 @@ nlohmann::json relayedEnvelopeFrom(const std::string& from, const RelayedPost& p
     if (post.type == kTypeImage) {
         inner = envelopeFrom(from, kTypeImage, post.id,
             {{"image", imageBody(post.mediaName, post.mime, post.media)}});
-        putMediaExtras(inner, MediaExtras{post.text, post.partOf});
+        putMediaExtras(inner, MediaExtras{post.text, post.partOf, {}});
     } else if (post.type == kTypeAudio) {
         inner = envelopeFrom(
             from, kTypeAudio, post.id, {{"audio", audioBody(post.durationMs, post.media)}});
     } else if (post.type == kTypeFile || post.type == kTypeVideo) {
         inner = envelopeFrom(from, post.type, post.id,
             {{"file", post.fileOffer.is_null() ? fileBody(post.mediaName, post.mime, post.media) : post.fileOffer}});
-        putMediaExtras(inner, MediaExtras{post.text, post.partOf});
+        putMediaExtras(inner, MediaExtras{post.text, post.partOf, {}});
     } else if (post.type == "text") {
         inner = envelopeFrom(from, "text", post.id, {{"text", post.text}});
     } else {
@@ -3999,7 +4003,8 @@ void Session::sendFile(const std::string& peerFingerprint, const std::string& lo
             whole.insert(whole.end(), buffer.begin(), buffer.begin() + static_cast<std::ptrdiff_t>(got));
         }
         if (whole.size() <= kMaxMediaBytes) {
-            sendFileBytes(peerFingerprint, name, whole, e2eId, watch, replyTo, forwarded, after, extras);
+            sendFileBytes(peerFingerprint, name, whole, e2eId, watch, replyTo, forwarded, after,
+                MediaExtras{extras.text, extras.partOf, {}});
             return;
         }
     }
@@ -4177,6 +4182,9 @@ void Session::sendSharedFiles()
             };
             if (!file->files.empty()) {
                 body["files"] = folderFilesToJson(file->files);
+            }
+            if (!pending.extras.poster.empty()) {
+                body["poster"] = nlohmann::json::binary(pending.extras.poster);
             }
             nlohmann::json inner = envelope(pending.type, id, {{"file", std::move(body)}});
             addMediaExtras(inner, 0, pending.extras);
@@ -4776,7 +4784,7 @@ void Session::emitTransferTo(TransferRegistry& registry, const TransferEvent& ev
 
 void Session::sendMedia(const std::string& peerFingerprint, const std::string& location, const std::string& type,
     const SecretBytes& key, const std::string& e2eId, const DeliveryWatch& watch, const std::string& replyTo,
-    const bool forwarded, const std::string& after)
+    const bool forwarded, const std::string& after, const Bytes& poster)
 {
     if (type != kTypeVideo) {
         throw std::invalid_argument("media is a video");
@@ -4809,7 +4817,8 @@ void Session::sendMedia(const std::string& peerFingerprint, const std::string& l
         }
     }
     torrentShelf().shareStored(id, peerFingerprint, sourceAt(location), name, key, stored, true);
-    pendingShares_[id] = PendingShare{peerFingerprint, type, name, mime, watch, replyTo, forwarded, after, {}};
+    pendingShares_[id]
+        = PendingShare{peerFingerprint, type, name, mime, watch, replyTo, forwarded, after, MediaExtras{{}, {}, poster}};
 }
 
 void Session::requestMedia(const std::string& peerFingerprint, const std::string& e2eId)
@@ -4926,6 +4935,9 @@ void Session::shareDownload(const std::string& peerFingerprint, const std::strin
     }
     if (!shared->files.empty()) {
         file["files"] = folderFilesToJson(shared->files);
+    }
+    if (const std::optional<Bytes> poster = db_->get(kPosterKeyPrefix + id)) {
+        file["poster"] = nlohmann::json::binary(*poster);
     }
     const std::string mime = file.at("mime").get<std::string>();
     nlohmann::json inner = envelope(kTypeFile, sentId, {{"file", file}});
@@ -5510,6 +5522,15 @@ std::vector<IncomingMessage> Session::takeIn(
                             }
                             if (!files.empty() || message.attachmentMime == kFolderMime) {
                                 message.attachmentMime = files.empty() ? std::string() : std::string(kFolderMime);
+                            }
+                            if (file.contains("poster")) {
+                                const nlohmann::json::binary_t& poster = file.at("poster").get_binary();
+                                if (poster.size() <= kMaxPosterBytes) {
+                                    putPoster(message.e2eId, Bytes(poster.begin(), poster.end()));
+                                } else {
+                                    bazarish::log::warn("a poster of {} bytes is over {} and is not kept",
+                                        poster.size(), kMaxPosterBytes);
+                                }
                             }
                             message.fileOfferJson = file.dump();
                             offered = OfferedFile{message.fromFingerprint, torrentTicketFromJson(file.at("torrent")),
@@ -6202,6 +6223,13 @@ void Session::putFile(const std::string& e2eId, const Bytes& bytes)
         return;
     }
     db_->put(kFileKeyPrefix + e2eId, bytes);
+}
+
+void Session::putPoster(const std::string& e2eId, const Bytes& bytes)
+{
+    if (!db_->has(kPosterKeyPrefix + e2eId)) {
+        db_->put(kPosterKeyPrefix + e2eId, bytes);
+    }
 }
 
 std::optional<Bytes> Session::fileBytes(const std::string& e2eId) const

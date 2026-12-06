@@ -7,5 +7,6 @@ namespace bazarish::client {
 inline constexpr const char* kPictureKeyPrefix = "picture:";
 inline constexpr const char* kVoiceKeyPrefix = "voice:";
 inline constexpr const char* kFileKeyPrefix = "file:";
+inline constexpr const char* kPosterKeyPrefix = "poster:";
 
 }  // namespace bazarish::client

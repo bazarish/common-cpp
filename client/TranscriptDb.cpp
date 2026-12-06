@@ -313,7 +313,7 @@ std::string messageBytesExpression()
 std::string keptMediaRows()
 {
     std::string rows;
-    for (const std::string prefix : {kPictureKeyPrefix, kVoiceKeyPrefix, kFileKeyPrefix}) {
+    for (const std::string prefix : {kPictureKeyPrefix, kVoiceKeyPrefix, kFileKeyPrefix, kPosterKeyPrefix}) {
         rows += (rows.empty() ? "" : " UNION ALL ") + std::string("SELECT substr(name, ")
             + std::to_string(prefix.size() + 1) + ") AS e2eId, LENGTH(value) AS bytes"
             + " FROM state WHERE name GLOB '" + prefix + "*'";
@@ -328,6 +328,8 @@ std::string mediaOfRows(const std::string& rowCondition)
         + ") UNION ALL SELECT '" + kVoiceKeyPrefix
         + "' || e2eId FROM messages WHERE e2eId != '' AND (" + rowCondition
         + ") UNION ALL SELECT '" + kFileKeyPrefix
+        + "' || e2eId FROM messages WHERE e2eId != '' AND (" + rowCondition
+        + ") UNION ALL SELECT '" + kPosterKeyPrefix
         + "' || e2eId FROM messages WHERE e2eId != '' AND (" + rowCondition + "))";
 }
 
@@ -1746,10 +1748,11 @@ bool TranscriptStore::removeMediaOfMessage(const std::string& e2eId)
         return true;
     }
     Query query(db_);
-    query.prepare("DELETE FROM state WHERE name = ? OR name = ? OR name = ?");
+    query.prepare("DELETE FROM state WHERE name = ? OR name = ? OR name = ? OR name = ?");
     query.bind(kPictureKeyPrefix + e2eId);
     query.bind(kVoiceKeyPrefix + e2eId);
     query.bind(kFileKeyPrefix + e2eId);
+    query.bind(kPosterKeyPrefix + e2eId);
     return query.exec() || failed();
 }
 
