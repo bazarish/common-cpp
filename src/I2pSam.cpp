@@ -110,13 +110,13 @@ public:
     bool ready() const override
     {
         const std::lock_guard<std::mutex> lock(mutex_);
-        return streams_ != nullptr && streams_->alive();
+        return session_ != nullptr && session_->alive();
     }
 
     bool lost() const override
     {
         const std::lock_guard<std::mutex> lock(mutex_);
-        return stopped_.load() || !failure_.empty() || (streams_ != nullptr && !streams_->alive());
+        return stopped_.load() || !failure_.empty() || (session_ != nullptr && !session_->alive());
     }
     std::string publicBase64() const override { return publicDestination_; }
     std::string routingHost() const override { return hostAddress_; }
@@ -156,7 +156,7 @@ public:
         const std::string& host, const std::chrono::seconds timeout) override
     {
         const auto deadline = std::chrono::steady_clock::now() + timeout;
-        const std::shared_ptr<sam::Session> session = waitForStreams(timeout);
+        const std::shared_ptr<sam::Session> session = waitForSession(timeout);
         if (session == nullptr || stopped_) {
             return nullptr;
         }
@@ -185,7 +185,7 @@ public:
     std::unique_ptr<backend::StreamBackend> accept(
         std::string& peerBase64, const std::chrono::seconds timeout) override
     {
-        const std::shared_ptr<sam::Session> session = waitForStreams(timeout);
+        const std::shared_ptr<sam::Session> session = waitForSession(timeout);
         if (session == nullptr) {
             const std::lock_guard<std::mutex> lock(mutex_);
             if (!failure_.empty()) {
@@ -209,7 +209,7 @@ public:
             }
             std::unique_lock<std::mutex> lock(mutex_);
             ready_.wait_for(lock, timeout, [this, &session] {
-                return streams_ != session || stopped_.load() || !failure_.empty();
+                return session_ != session || stopped_.load() || !failure_.empty();
             });
             return nullptr;
         }
@@ -219,15 +219,30 @@ public:
         return std::make_unique<SamStream>(std::move(stream));
     }
 
+    // Before the session is up a datagram is lost, as one on the way would be.
     void sendRawDatagram(const std::string& host, const ByteView data) override
     {
-        rawDatagrams()->sendDatagram(host, data);
+        std::shared_ptr<sam::Session> session;
+        {
+            const std::lock_guard<std::mutex> lock(mutex_);
+            session = session_;
+        }
+        if (session != nullptr) {
+            session->sendDatagram(host, data);
+        }
     }
 
     std::vector<std::uint8_t> receiveRawDatagram(
         const std::chrono::milliseconds timeout) override
     {
-        return rawDatagrams()->receiveDatagram(timeout);
+        const auto deadline = std::chrono::steady_clock::now() + timeout;
+        const std::shared_ptr<sam::Session> session = waitForSession(timeout);
+        const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(
+            deadline - std::chrono::steady_clock::now());
+        if (session == nullptr || remaining.count() <= 0) {
+            return {};
+        }
+        return session->receiveDatagram(remaining);
     }
 
     std::string label() const { return tag_.label(); }
@@ -251,14 +266,16 @@ private:
 
     bool build()
     {
+        const sam::Style style
+            = config_.traffic == Traffic::eRaw ? sam::Style::eRaw : sam::Style::eStream;
         try {
             for (bool toldHeld = false, toldSilent = false;;) {
                 try {
                     auto session = std::make_shared<sam::Session>(router_,
-                        sessionConfigFor(config_, sam::Style::eStream), kDestinationReadyTimeout,
+                        sessionConfigFor(config_, style), kDestinationReadyTimeout,
                         [signal = stateSignal]() { signal->changed(); });
                     const std::lock_guard<std::mutex> lock(mutex_);
-                    streams_ = std::move(session);
+                    session_ = std::move(session);
                     break;
                 } catch (const sam::Error& error) {
                     if (error.result() == sam::Result::eDuplicatedDest) {
@@ -294,7 +311,7 @@ private:
         ready_.notify_all();
         stateSignal->changed();
         const std::lock_guard<std::mutex> lock(mutex_);
-        return streams_ != nullptr;
+        return session_ != nullptr;
     }
 
     bool awaitDrop()
@@ -302,7 +319,7 @@ private:
         std::shared_ptr<sam::Session> session;
         {
             const std::lock_guard<std::mutex> lock(mutex_);
-            session = streams_;
+            session = session_;
         }
         if (session == nullptr) {
             return false;
@@ -315,33 +332,20 @@ private:
             return false;
         }
         const std::lock_guard<std::mutex> lock(mutex_);
-        streams_.reset();
+        session_.reset();
         return true;
     }
 
-    std::shared_ptr<sam::Session> waitForStreams(const std::chrono::seconds timeout)
+    std::shared_ptr<sam::Session> waitForSession(const std::chrono::milliseconds timeout)
     {
         std::unique_lock<std::mutex> lock(mutex_);
         const auto arrived = [this] {
-            return streams_ != nullptr || !failure_.empty() || stopped_;
+            return session_ != nullptr || !failure_.empty() || stopped_;
         };
         if (!ready_.wait_for(lock, timeout, arrived)) {
             return nullptr;
         }
-        return stopped_ ? nullptr : streams_;
-    }
-
-    std::shared_ptr<sam::Session> rawDatagrams()
-    {
-        const std::lock_guard<std::mutex> lock(datagramMutex_);
-        if (raw_ != nullptr && !raw_->alive()) {
-            raw_.reset();
-        }
-        if (raw_ == nullptr) {
-            raw_ = std::make_shared<sam::Session>(
-                router_, sessionConfigFor(config_, sam::Style::eRaw), kDestinationReadyTimeout);
-        }
-        return raw_;
+        return stopped_ ? nullptr : session_;
     }
 
     const sam::RouterAddress router_;
@@ -353,14 +357,11 @@ private:
 
     mutable std::mutex mutex_;
     std::condition_variable ready_;
-    std::shared_ptr<sam::Session> streams_;
+    std::shared_ptr<sam::Session> session_;
     std::vector<std::weak_ptr<sam::Stream>> open_;
     std::string failure_;
     DestTag tag_;
     std::thread builder_;
-
-    std::mutex datagramMutex_;
-    std::shared_ptr<sam::Session> raw_;
 };
 
 class SamRouter final : public backend::RouterBackend {

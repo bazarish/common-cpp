@@ -850,6 +850,31 @@ void testWaitsForAHeldDestination()
     CHECK(endpoint->ready());
 }
 
+void testDatagramsWaitForAHeldDestination()
+{
+    FakeRouter router;
+    router.holdDestination(2);
+    i2p::Router over(samAt(router));
+    over.start();
+    i2p::EndpointConfig wanted;
+    wanted.keys = i2p::Keys::generate();
+    wanted.traffic = i2p::Traffic::eRaw;
+    const std::shared_ptr<i2p::Endpoint> endpoint = over.createEndpoint(wanted);
+    const std::string payload = "presence frame";
+    endpoint->sendRawDatagram(kB33, viewOf(payload));
+    CHECK(endpoint->receiveRawDatagram(kStrangerWait).empty());
+    CHECK(waitUntil([&endpoint]() { return endpoint->ready(); }));
+    std::size_t creates = 0;
+    for (const std::string& line : router.commands()) {
+        if (line.starts_with("SESSION CREATE")) {
+            CHECK(contains(line, "STYLE=RAW"));
+            ++creates;
+        }
+    }
+    CHECK(creates == 3);
+    std::printf("TestSam: datagrams wait out a destination the router still holds\n");
+}
+
 void testRefusesWhatIsNotLoopback()
 {
     sam::RouterAddress elsewhere;
@@ -965,6 +990,7 @@ try {
     testEndpointTellsADestinationThatNeverCameUp();
     testStopWakesAHeldRead();
     testWaitsForAHeldDestination();
+    testDatagramsWaitForAHeldDestination();
     testRefusesWhatIsNotLoopback();
     testRefusesAnEndlessReply();
     testProbeTellsARefusalFromAStrangeAnswer();
