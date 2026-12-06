@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <stop_token>
 #include <string>
@@ -71,6 +72,10 @@ using TorrentReadFn = std::function<void(std::uint64_t offset, ByteBuffer out)>;
 
 BuiltTorrent buildTorrent(std::uint64_t length, const TorrentReadFn& read, const std::string& name,
     const std::stop_token& stop = {});
+// The files' bytes read one after another; with a cipher, one file padded to paddedTorrentLength.
+BuiltTorrent buildTorrent(const std::vector<FolderFile>& files, const TorrentReadFn& read, const std::string& name,
+    const std::shared_ptr<const TorrentCipher>& cipher, const std::stop_token& stop,
+    const BuildProgressFn& progress);
 
 // Padme (Nikitin et al., PURBs, 2019): only the top ~log2(log2 L) bits of the length stay.
 std::uint64_t paddedTorrentLength(std::uint64_t length);

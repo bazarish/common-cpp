@@ -1,6 +1,7 @@
 // Bazarish project (c) 2026
 #pragma once
 
+#include "FileTransfer.hpp"
 #include "FileVault.hpp"
 #include "TorrentBuild.hpp"
 #include "TransferEvents.hpp"
@@ -109,8 +110,9 @@ public:
 
     // onShared is told on the shelf's thread once a shared file is seeded, or with nothing when it cannot be;
     // askSeed, when a file fetched from a chat has no peers, to ask that chat to seed it.
-    TorrentShelf(bazarish::i2p::Router& router, std::shared_ptr<const FileVault> vault, std::string accountLabel,
-        TransferEventFn onEvent, PersistFn persist, SharedFn onShared, AskSeedFn askSeed);
+    TorrentShelf(bazarish::i2p::Router& router, std::shared_ptr<const FileVault> vault,
+        std::shared_ptr<const FileSource> files, std::string accountLabel, TransferEventFn onEvent, PersistFn persist,
+        SharedFn onShared, AskSeedFn askSeed);
     ~TorrentShelf();
     TorrentShelf(const TorrentShelf&) = delete;
     TorrentShelf& operator=(const TorrentShelf&) = delete;
@@ -192,6 +194,7 @@ private:
 
     bazarish::i2p::Router& router_;
     const std::shared_ptr<const FileVault> vault_;
+    const std::shared_ptr<const FileSource> files_;
     const std::string accountLabel_;
     const TransferEventFn onEvent_;
     const PersistFn persist_;

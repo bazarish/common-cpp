@@ -5,12 +5,14 @@
 #include "TorrentBuild.hpp"
 #include "TorrentShelf.hpp"
 
+#include "LocalTree.hpp"
 #include "TestUtil.hpp"
 
 #include <bazarish/Bytes.hpp>
 #include <bazarish/Crypto.hpp>
 #include <bazarish/I2p.hpp>
 #include <bazarish/I2pTorrents.hpp>
+#include <bazarish/PathText.hpp>
 #include <bazarish/SecretBytes.hpp>
 
 #include <nlohmann/json.hpp>
@@ -49,6 +51,7 @@ constexpr char kPassphrase[] = "profile passphrase";
 constexpr char kTorrentsRow[] = "torrents";
 constexpr char kFileId[] = "clip-1";
 constexpr char kPlainId[] = "plain-1";
+constexpr char kTreeId[] = "tree-1";
 constexpr unsigned kTopBit = 0x80;
 constexpr int kBitsPerByte = 8;
 
@@ -173,9 +176,10 @@ struct Profile {
     {
     }
 
-    std::unique_ptr<TorrentShelf> shelf(i2p::Router& router, Events& events, Shared& shared)
+    std::unique_ptr<TorrentShelf> shelf(i2p::Router& router, Events& events, Shared& shared,
+        std::shared_ptr<const FileSource> files = localFiles())
     {
-        return std::make_unique<TorrentShelf>(router, vault, dir.filename().string(), events.sink(),
+        return std::make_unique<TorrentShelf>(router, vault, std::move(files), dir.filename().string(), events.sink(),
             [this](const std::string& text) { db.putText(kTorrentsRow, text); }, shared.sink(),
             [](const std::string&, const std::string&) {});
     }
@@ -453,6 +457,36 @@ try {
     CHECK(!fs::exists(plainCopy));
     std::printf("TestStoredTorrents: a stored copy seeded from Downloads goes with its row\n");
     plainSharer.reset();
+
+    const fs::path album = root / "outside" / "album";
+    fs::create_directories(album / "inner");
+    const Bytes inner = randomBytes(kSourceBytes);
+    std::ofstream(album / "inner" / "a.bin", std::ios::binary)
+        .write(reinterpret_cast<const char*>(inner.data()), static_cast<std::streamsize>(inner.size()));
+    fs::copy_file(source, album / "b.bin");
+    for (const char* const name : {"frank", "grace"}) {
+        fs::create_directories(root / name);
+    }
+    Profile frank(root / "frank");
+    Profile grace(root / "grace");
+    Events frankEvents;
+    Shared frankShared;
+    std::unique_ptr<TorrentShelf> lender
+        = frank.shelf(router, frankEvents, frankShared, std::make_shared<const testutil::LocalTree>());
+    lender->share(kTreeId, "grace", pathFromUtf8(testutil::LocalTree::at(album)), "album", key);
+    CHECK(testutil::waitFor([&]() { return frankShared.told(); }, kTransferLimit));
+    const SharedFile lent = *frankShared.shared();
+    CHECK(lent.files.size() == 2 && lent.size == 2 * kSourceBytes);
+    Events graceEvents;
+    std::unique_ptr<TorrentShelf> taker = grace.shelf(router, graceEvents, none);
+    const fs::path into = root / "grace" / "album";
+    taker->fetch(kTreeId, "frank", lent.ticket, "album", lent.sha256, lent.size, lent.files, into, false);
+    CHECK(testutil::waitFor([&]() { return graceEvents.ended(kTreeId).has_value(); }, kTransferLimit));
+    CHECK(graceEvents.ended(kTreeId) == TransferState::eDone);
+    CHECK(readAll(into / "inner" / "a.bin") == inner && readAll(into / "b.bin") == plain);
+    std::printf("TestStoredTorrents: a lent tree's encrypted torrent is fetched over I2P as its files\n");
+    lender.reset();
+    taker.reset();
     router.stop();
     std::printf("TestStoredTorrents passed\n");
     return 0;

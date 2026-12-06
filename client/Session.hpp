@@ -335,8 +335,8 @@ public:
         AccountKind kind, const std::string& passphrase = {}, const std::string& name = {});
     static std::unique_ptr<Session> create(const std::filesystem::path& accountFile,
         AccountKind kind, const ServerEndpoint& endpoint, const std::string& passphrase);
-    static std::unique_ptr<Session> open(
-        const std::filesystem::path& accountFile, const std::string& passphrase = {});
+    static std::unique_ptr<Session> open(const std::filesystem::path& accountFile, const std::string& passphrase = {},
+        std::shared_ptr<const FileSource> files = localFiles());
     static AccountKind storedKind(
         const std::filesystem::path& accountFile, const std::string& passphrase);
 

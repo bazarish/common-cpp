@@ -974,7 +974,8 @@ std::vector<std::string> Session::facadeAddresses() const
     return addresses;
 }
 
-std::unique_ptr<Session> Session::open(const fs::path& accountFile, const std::string& passphrase)
+std::unique_ptr<Session> Session::open(
+    const fs::path& accountFile, const std::string& passphrase, std::shared_ptr<const FileSource> files)
 {
     auto db = std::make_unique<AccountDb>(accountFile, passphrase);
     const nlohmann::json meta = parseJson(db->text("meta"));
@@ -1165,6 +1166,7 @@ std::unique_ptr<Session> Session::open(const fs::path& accountFile, const std::s
     session->client_->setAccountLabel(session->accountLabel());
     session->loadOfferedFiles();
     session->loadSeeders();
+    session->files_ = std::move(files);
     session->restoreTorrents();
     session->loadOutbox();
     session->deviceRevoked_ = session->db_->has(kDeviceRevokedRow);
@@ -3994,7 +3996,8 @@ void Session::sendFile(const std::string& peerFingerprint, const std::string& lo
     const bool forwarded, const std::string& after, const MediaExtras& extras, const std::string& key)
 {
     const std::string name = files_->name(location);
-    if (key.empty() && name.size() <= kMaxMediaNameBytes && !fs::is_directory(pathFromUtf8(location))) {
+    if (key.empty() && name.size() <= kMaxMediaNameBytes && !fs::is_directory(pathFromUtf8(location))
+        && !files_->isTree(location)) {
         const std::unique_ptr<FileInput> input = files_->open(location);
         Bytes whole;
         std::array<unsigned char, kHashChunkBytes> buffer{};
@@ -4132,17 +4135,18 @@ void Session::announceTransfer(const std::string& type, const std::string& peerF
     const MediaExtras& extras, const SecretBytes& key)
 {
     const fs::path file = pathFromUtf8(location);
-    const bool onPath = fs::is_regular_file(file) || fs::is_directory(file);
-    if (!onPath && !files_->exists(location)) {
+    const bool folder = fs::is_directory(file) || files_->isTree(location);
+    const bool inPlace = fs::is_regular_file(file) || folder;
+    if (!inPlace && !files_->exists(location)) {
         throw LocalError(LocalFailure::eFileUnreadable, "a file over the message limit is shared from this device");
     }
     const std::string id = e2eId.empty() ? newMessageId() : e2eId;
     const std::string name = files_->name(location);
     TorrentShelf& shelf = torrentShelf();
     PendingShare pending{peerFingerprint, type, name,
-        fs::is_directory(file) ? std::string(kFolderMime) : guessMime(pathFromUtf8(name)), watch, replyTo, forwarded,
+        folder ? std::string(kFolderMime) : guessMime(pathFromUtf8(name)), watch, replyTo, forwarded,
         after, extras};
-    if (onPath) {
+    if (inPlace) {
         shelf.share(id, peerFingerprint, file, name, key);
     } else {
         shelf.shareStored(id, peerFingerprint, sourceAt(location), name, key, fileVault_->fileFor(id), false);
@@ -4397,8 +4401,7 @@ TorrentShelf& Session::torrentShelf()
             throw LocalError(LocalFailure::eNoTorrents,
                 "files over the message limit travel only with an I2P router that runs torrents");
         }
-        auto shelf = std::make_unique<TorrentShelf>(router, fileVault_,
-            accountLabel(),
+        auto shelf = std::make_unique<TorrentShelf>(router, fileVault_, files_, accountLabel(),
             [registry = std::weak_ptr<TransferRegistry>(transfers_)](const TransferEvent& event) {
                 if (const std::shared_ptr<TransferRegistry> held = registry.lock()) {
                     emitTransferTo(*held, event);
@@ -4889,7 +4892,7 @@ void Session::seedDownload(const std::string& location, const bool encrypted)
 {
     const fs::path path = pathFromUtf8(location);
     const SecretBytes key = encrypted ? SecretBytes(randomBytes(kTorrentKeyBytes)) : SecretBytes();
-    if (!fs::is_regular_file(path) && !fs::is_directory(path)) {
+    if (!fs::is_regular_file(path) && !fs::is_directory(path) && !files_->isTree(location)) {
         if (!files_->exists(location)) {
             throw LocalError(LocalFailure::eFileUnreadable, "only a file or folder on this device is seeded");
         }
@@ -4899,7 +4902,7 @@ void Session::seedDownload(const std::string& location, const bool encrypted)
         return;
     }
     if (encrypted) {
-        torrentShelf().share(newMessageId(), {}, path, utf8OfPath(path.filename()), key);
+        torrentShelf().share(newMessageId(), {}, path, files_->name(location), key);
         return;
     }
     torrentShelf().seed(newMessageId(), path);

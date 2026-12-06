@@ -109,6 +109,16 @@ public:
 
 }  // namespace
 
+bool FileSource::isTree(const std::string&) const
+{
+    return false;
+}
+
+std::optional<std::vector<TreeFile>> FileSource::treeFiles(const std::string&, std::size_t) const
+{
+    throw std::logic_error("only a platform that lends folders as trees lists them");
+}
+
 std::uint64_t streamLength(std::istream& in)
 {
     in.seekg(0, std::ios::end);

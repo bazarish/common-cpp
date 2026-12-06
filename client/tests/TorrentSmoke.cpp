@@ -122,7 +122,7 @@ int main(int argc, char** argv)
     if (mode == "share" && argc == 6) {
         const auto router = startRouter(argv[2]);
         const std::string out = argv[5];
-        client::TorrentShelf shelf(*router, vaultAt(argv[3]), "torrent smoke", [](const client::TransferEvent&) {},
+        client::TorrentShelf shelf(*router, vaultAt(argv[3]), client::localFiles(), "torrent smoke", [](const client::TransferEvent&) {},
             [](const std::string&) {},
             [out](const std::string&, const std::optional<client::SharedFile>& shared) {
                 if (!shared) {
@@ -149,7 +149,7 @@ int main(int argc, char** argv)
         std::ifstream in(argv[4]);
         const nlohmann::json ticket = nlohmann::json::parse(in);
         std::atomic<int> ended{0};
-        client::TorrentShelf shelf(*router, vaultAt(argv[3]), "torrent smoke",
+        client::TorrentShelf shelf(*router, vaultAt(argv[3]), client::localFiles(), "torrent smoke",
             [&ended](const client::TransferEvent& event) {
                 if (event.state == client::TransferState::eDone) {
                     ended = 1;
@@ -175,7 +175,7 @@ int main(int argc, char** argv)
     }
     if (mode == "seed-plain" && argc == 5) {
         const auto router = startRouter(argv[2]);
-        client::TorrentShelf shelf(*router, vaultAt(argv[3]), "torrent smoke", [](const client::TransferEvent&) {},
+        client::TorrentShelf shelf(*router, vaultAt(argv[3]), client::localFiles(), "torrent smoke", [](const client::TransferEvent&) {},
             [](const std::string&) {}, [](const std::string&, const std::optional<client::SharedFile>&) {}, noAsk);
         shelf.seed("s", argv[4]);
         bool told = false;
@@ -193,7 +193,7 @@ int main(int argc, char** argv)
     }
     if (mode == "magnet" && argc == 6) {
         const auto router = startRouter(argv[2]);
-        client::TorrentShelf shelf(*router, vaultAt(argv[3]), "torrent smoke", [](const client::TransferEvent&) {},
+        client::TorrentShelf shelf(*router, vaultAt(argv[3]), client::localFiles(), "torrent smoke", [](const client::TransferEvent&) {},
             [](const std::string&) {}, [](const std::string&, const std::optional<client::SharedFile>&) {}, noAsk);
         shelf.addMagnet("m", argv[4], argv[5]);
         for (;;) {

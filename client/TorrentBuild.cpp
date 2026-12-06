@@ -309,6 +309,26 @@ BuiltTorrent buildTorrent(const std::uint64_t length, const TorrentReadFn& read,
         {}, name, {}, stop, {});
 }
 
+BuiltTorrent buildTorrent(const std::vector<FolderFile>& files, const TorrentReadFn& read, const std::string& name,
+    const std::shared_ptr<const TorrentCipher>& cipher, const std::stop_token& stop,
+    const BuildProgressFn& progress)
+{
+    std::uint64_t length = 0;
+    for (const FolderFile& file : files) {
+        length += file.size;
+    }
+    std::uint64_t offset = 0;
+    const Transform transform = cipher == nullptr
+        ? Transform()
+        : [&cipher](const std::uint64_t at, const ByteBuffer data) { cipher->apply(at, data); };
+    return build(length,
+        [&](const ByteBuffer out) {
+            read(offset, out);
+            offset += out.size();
+        },
+        files, name, transform, stop, progress);
+}
+
 std::uint64_t paddedTorrentLength(const std::uint64_t length)
 {
     if (length < 2) {

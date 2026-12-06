@@ -7,7 +7,9 @@
 #include <filesystem>
 #include <istream>
 #include <memory>
+#include <optional>
 #include <string>
+#include <vector>
 
 namespace bazarish::client {
 
@@ -16,6 +18,14 @@ public:
     virtual ~FileInput() = default;
     // Fills up to the whole buffer and answers 0 only at the end.
     virtual std::size_t read(ByteBuffer buffer) = 0;
+};
+
+struct TreeFile {
+    // Under the tree, '/'-separated UTF-8.
+    std::string path;
+    std::uint64_t size = 0;
+    std::int64_t modifiedMs = 0;
+    std::string location;
 };
 
 // A location is a path on this device, or one only the platform opens (an Android document).
@@ -27,6 +37,10 @@ public:
     virtual std::unique_ptr<FileInput> open(const std::string& location) const = 0;
     // Binary and seekable, for a file read in more than one pass.
     virtual std::unique_ptr<std::istream> stream(const std::string& location) const = 0;
+    // A folder the platform lends at a location that is no path (an Android document tree).
+    virtual bool isTree(const std::string& location) const;
+    // Its non-empty files, at most limit + 1 of them; nothing once the tree no longer answers.
+    virtual std::optional<std::vector<TreeFile>> treeFiles(const std::string& location, std::size_t limit) const;
 };
 
 std::shared_ptr<const FileSource> localFiles();
