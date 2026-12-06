@@ -157,4 +157,23 @@ struct TorrentMeta {
 
 TorrentMeta readTorrentFile(const Bytes& torrentFile);
 
+// A torrent's pieces moved from one store to another, each checked against its hash on the way.
+class TorrentPieceCopy {
+public:
+    TorrentPieceCopy(const Bytes& torrentFile, TorrentStore from, TorrentStore to);
+    ~TorrentPieceCopy();
+    TorrentPieceCopy(const TorrentPieceCopy&) = delete;
+    TorrentPieceCopy& operator=(const TorrentPieceCopy&) = delete;
+
+    TorrentMeta meta() const;
+    std::size_t pieces() const;
+    std::uint64_t pieceBytes(std::size_t index) const;
+    // False when the piece could not be read or written, or did not match its hash.
+    bool copy(std::size_t index);
+
+private:
+    struct Parsed;
+    std::unique_ptr<Parsed> parsed_;
+};
+
 }  // namespace bazarish::i2p

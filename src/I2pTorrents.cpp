@@ -578,4 +578,76 @@ TorrentMeta readTorrentFile(const Bytes& torrentFile)
     return TorrentMeta{fromI2pd(torrent.GetInfoHash()), std::string(torrent.GetName()), torrent.GetLength()};
 }
 
+struct TorrentPieceCopy::Parsed {
+    Parsed(const Bytes& torrentFile, const TorrentStore& from, const TorrentStore& to)
+        : source(textOf(torrentFile))
+        , target(textOf(torrentFile))
+    {
+        if (!source.IsValid()) {
+            throw std::invalid_argument("not a torrent the engine can take");
+        }
+        source.SetStorage(storageOf(from), true);
+        target.SetStorage(storageOf(to), false);
+    }
+
+    static std::string_view textOf(const Bytes& torrentFile)
+    {
+        return std::string_view(reinterpret_cast<const char*>(torrentFile.data()), torrentFile.size());
+    }
+
+    static std::shared_ptr<const i2pd::torrents::TorrentStorage> storageOf(const TorrentStore& store)
+    {
+        return std::make_shared<const i2pd::torrents::TorrentStorage>(i2pd::torrents::TorrentStorage{
+            [read = store.read](const std::uint64_t offset, std::uint8_t* const data, const std::size_t size) {
+                return read(offset, ByteBuffer(data, size));
+            },
+            [write = store.write](const std::uint64_t offset, const std::uint8_t* const data, const std::size_t size) {
+                return write(offset, ByteView(data, size));
+            }});
+    }
+
+    i2pd::torrents::Torrent source;
+    i2pd::torrents::Torrent target;
+};
+
+TorrentPieceCopy::TorrentPieceCopy(const Bytes& torrentFile, TorrentStore from, TorrentStore to)
+    : parsed_(std::make_unique<Parsed>(torrentFile, from, to))
+{
+}
+
+TorrentPieceCopy::~TorrentPieceCopy() = default;
+
+TorrentMeta TorrentPieceCopy::meta() const
+{
+    const i2pd::torrents::Torrent& torrent = parsed_->source;
+    return TorrentMeta{fromI2pd(torrent.GetInfoHash()), std::string(torrent.GetName()), torrent.GetLength()};
+}
+
+std::size_t TorrentPieceCopy::pieces() const
+{
+    return parsed_->source.GetNumPieces();
+}
+
+std::uint64_t TorrentPieceCopy::pieceBytes(const std::size_t index) const
+{
+    return parsed_->source.GetPiece(static_cast<int>(index)).GetSize();
+}
+
+bool TorrentPieceCopy::copy(const std::size_t index)
+{
+    const int at = static_cast<int>(index);
+    i2pd::torrents::Piece& piece = parsed_->source.GetPiece(at);
+    bool done = true;
+    for (i2pd::torrents::PieceFileFragment& fragment : parsed_->source.GetPieceFileFragments(at)) {
+        done = done && piece.Load(std::move(fragment));
+    }
+    done = done && piece.VerifyHash();
+    for (i2pd::torrents::PieceFileFragment& fragment : parsed_->target.GetPieceFileFragments(at)) {
+        done = done && piece.Dump(std::move(fragment));
+    }
+    piece.Complete();
+    piece.Reset();
+    return done;
+}
+
 }  // namespace bazarish::i2p
