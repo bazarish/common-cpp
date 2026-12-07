@@ -44,3 +44,8 @@ and add it with `add_subdirectory`. `third_party/` vendors single-header
 `nlohmann/json`. HTTP - server and client, plain or TLS - is Boost.Beast on an
 asio loop with C++20 coroutines (`HttpServer` / `HttpClient`); there is one HTTP
 stack across the programs, not two.
+
+## License
+
+MIT, see `LICENSE`. The code under `third_party` keeps its own license:
+i2pd BSD-3-Clause, BoringSSL Apache-2.0, nlohmann/json MIT.
