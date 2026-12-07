@@ -1508,10 +1508,7 @@ void TorrentShelf::open(Entry& entry)
     }
     add.have = entry.seedsData() ? Bytes() : entry.have;
     add.sequential = (entry.stored || !entry.note.empty()) && entry.kind == kKindFetch;
-    if (entry.kind == kKindFetch) {
-        add.peers = entry.ticket.peers;
-        entry.dialedAtMs = nowMillis();
-    }
+    entry.dialedAtMs = 0;
     try {
         host->add(add);
     } catch (...) {
@@ -1519,9 +1516,6 @@ void TorrentShelf::open(Entry& entry)
         throw;
     }
     entry.host = host;
-    if (entry.kind == kKindFetch && entry.ticket.dht.has_value()) {
-        entry.host->findPeers(add.infoHash, *entry.ticket.dht);
-    }
     if (entry.kind == kKindShare) {
         entry.ticket.peers = {entry.host->host()};
     }
@@ -1819,7 +1813,8 @@ bool TorrentShelf::settle(const std::shared_ptr<Entry>& entry, const std::int64_
         }
         return false;
     }
-    if (state.connections == 0 && nowMs - entry->dialedAtMs >= kRedialMs) {
+    // A lookup from a destination without tunnels fails at once and silently.
+    if (state.connections == 0 && entry->host->ready() && nowMs - entry->dialedAtMs >= kRedialMs) {
         const bazarish::i2p::TorrentHash infoHash = bazarish::i2p::torrentHashFromText(entry->ticket.infoHash);
         if (!entry->ticket.peers.empty()) {
             entry->host->connect(infoHash, entry->ticket.peers);
