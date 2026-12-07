@@ -24,7 +24,7 @@ component, so there is no duplicated crypto code.
   **errors**, base32/64 and hex helpers.
 
 Cryptography uses OpenSSL only, with standardized algorithms and containers
-(PEM, DER, CMS). No custom cryptographic constructions.
+(PEM, DER). No custom cryptographic constructions.
 
 ## Build
 
