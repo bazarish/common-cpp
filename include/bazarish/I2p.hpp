@@ -395,6 +395,7 @@ private:
 
 struct TorrentHostConfig;
 class TorrentHost;
+struct OpenedTorrents;
 
 class Router {
 public:
@@ -434,6 +435,9 @@ public:
     std::shared_ptr<Endpoint> createEndpoint(const EndpointConfig& config);
     // Refused unless capabilities().torrents.
     std::shared_ptr<TorrentHost> openTorrents(const TorrentHostConfig& config, const Keys& keys);
+    // Under keys the transport picks: a gateway hands out a host it opened ahead.
+    OpenedTorrents openTorrents(const TorrentHostConfig& config);
+    void retagTorrents(const TorrentHost& host, std::string label, std::string accountLabel);
     void retagEndpoint(const Endpoint& endpoint, std::string label, std::string accountLabel);
 
 private:

@@ -31,13 +31,15 @@ struct GatewayCalls {
 // Torrents run by the gateway; their bytes stay here, in files or a store, and travel as storage reads and writes.
 class GatewayTorrentHost final : public TorrentHost {
 public:
-    GatewayTorrentHost(GatewayCalls calls, TorrentHostConfig config, Keys keys);
+    // Without keys the gateway picks them and the answer to open carries them.
+    GatewayTorrentHost(GatewayCalls calls, TorrentHostConfig config, std::optional<Keys> keys);
     ~GatewayTorrentHost() override;
     GatewayTorrentHost(const GatewayTorrentHost&) = delete;
     GatewayTorrentHost& operator=(const GatewayTorrentHost&) = delete;
 
     // Opens the host on the gateway, with every torrent added so far; gives the host's id there.
     std::uint32_t open();
+    Keys keys() const;
     // On the worker: open again on a new session, then tell reopened the new id.
     void reopenLater(std::function<void(std::uint32_t)> reopened);
 
@@ -100,8 +102,8 @@ private:
 
     const GatewayCalls calls_;
     const TorrentHostConfig config_;
-    const Keys keys_;
     mutable std::mutex mutex_;
+    std::optional<Keys> keys_;
     std::uint32_t id_ = 0;
     std::string host_;
     std::uint16_t dhtPort_ = 0;

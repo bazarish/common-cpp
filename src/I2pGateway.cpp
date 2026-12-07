@@ -510,6 +510,7 @@ public:
 
     std::shared_ptr<EndpointBackend> createEndpoint(const EndpointConfig& config) override;
     std::shared_ptr<TorrentHost> openTorrents(const TorrentHostConfig& config, const Keys& keys) override;
+    OpenedTorrents openPickedTorrents(const TorrentHostConfig& config) override;
     void retagEndpoint(
         const EndpointBackend& endpoint, std::string label, std::string accountLabel) override;
 
@@ -522,6 +523,7 @@ private:
     void dispatch(const Frame& frame);
     void deliver(const Frame& frame);
     std::shared_ptr<GatewayTorrentHost> torrentHost(std::uint32_t id) const;
+    std::shared_ptr<GatewayTorrentHost> openGatewayTorrents(const TorrentHostConfig& config, std::optional<Keys> keys);
     // Torrent hosts the gateway no longer holds open again on its new session.
     void reopenTorrentHosts(const nlohmann::json& ready);
     std::vector<std::shared_ptr<GatewayEndpoint>> endpointsHeld() const;
@@ -2076,18 +2078,30 @@ void GatewayRouter::arrived(
     }
 }
 
-std::shared_ptr<TorrentHost> GatewayRouter::openTorrents(const TorrentHostConfig& config, const Keys& keys)
+std::shared_ptr<GatewayTorrentHost> GatewayRouter::openGatewayTorrents(
+    const TorrentHostConfig& config, std::optional<Keys> keys)
 {
     const std::shared_ptr<Link> link = link_;
     GatewayCalls calls;
     calls.nextId = [link]() { return link->nextId(); };
     calls.call = [link](const Bytes& frame, const std::uint32_t ref) { return link->call(frame, ref, kCallTimeout); };
     calls.send = [link](const Bytes& frame) { link->send(frame); };
-    const auto host = std::make_shared<GatewayTorrentHost>(std::move(calls), config, keys);
+    const auto host = std::make_shared<GatewayTorrentHost>(std::move(calls), config, std::move(keys));
     const std::uint32_t id = host->open();
     const std::lock_guard<std::mutex> lock(link_->mutex);
     link_->torrentHosts[id] = host;
     return host;
+}
+
+std::shared_ptr<TorrentHost> GatewayRouter::openTorrents(const TorrentHostConfig& config, const Keys& keys)
+{
+    return openGatewayTorrents(config, keys);
+}
+
+OpenedTorrents GatewayRouter::openPickedTorrents(const TorrentHostConfig& config)
+{
+    const std::shared_ptr<GatewayTorrentHost> host = openGatewayTorrents(config, std::nullopt);
+    return OpenedTorrents{host->keys(), host};
 }
 
 std::shared_ptr<GatewayTorrentHost> GatewayRouter::torrentHost(const std::uint32_t id) const

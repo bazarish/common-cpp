@@ -1166,6 +1166,7 @@ public:
     ReseedState reseedState() const override;
     std::shared_ptr<backend::EndpointBackend> createEndpoint(const EndpointConfig& config) override;
     std::shared_ptr<TorrentHost> openTorrents(const TorrentHostConfig& config, const Keys& keys) override;
+    void retagTorrents(const TorrentHost& host, std::string label, std::string accountLabel) override;
     void retagEndpoint(const backend::EndpointBackend& endpoint, std::string label,
         std::string accountLabel) override;
 
@@ -1745,6 +1746,18 @@ std::shared_ptr<TorrentHost> EmbeddedRouter::openTorrents(const TorrentHostConfi
             bazarish::i2p::routingHost(keys.publicBase64(), false), true});
     }
     return host;
+}
+
+void EmbeddedRouter::retagTorrents(const TorrentHost& host, std::string label, std::string accountLabel)
+{
+    const std::string address = host.host();
+    const std::lock_guard<std::mutex> lock(destsMutex);
+    const auto found = std::find_if(
+        dests.begin(), dests.end(), [&address](const DestEntry& entry) { return entry.host == address; });
+    if (found == dests.end()) {
+        throw std::logic_error("bazarish::i2p: the router holds no such torrent host");
+    }
+    found->tag->retag(std::move(label), std::move(accountLabel));
 }
 
 std::shared_ptr<backend::EndpointBackend> EmbeddedRouter::createEndpoint(

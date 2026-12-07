@@ -35,7 +35,7 @@ std::filesystem::path keptAt(const std::filesystem::path& path)
 
 }  // namespace
 
-GatewayTorrentHost::GatewayTorrentHost(GatewayCalls calls, TorrentHostConfig config, Keys keys)
+GatewayTorrentHost::GatewayTorrentHost(GatewayCalls calls, TorrentHostConfig config, std::optional<Keys> keys)
     : calls_(std::move(calls))
     , config_(std::move(config))
     , keys_(std::move(keys))
@@ -63,11 +63,16 @@ std::uint32_t GatewayTorrentHost::open()
         }
     }
     const std::uint32_t id = calls_.nextId();
-    const nlohmann::json body = {
-        {"keys", toBase64(keys_.blob())},
+    nlohmann::json body = {
         {"dht", config_.dht},
         {"trackers", config_.trackers},
     };
+    {
+        const std::lock_guard<std::mutex> lock(mutex_);
+        if (keys_.has_value()) {
+            body["keys"] = toBase64(keys_->blob());
+        }
+    }
     const gateway::Frame answer = calls_.call(gateway::encodeJson(gateway::FrameType::eTorrentsOpen, id, body), id);
     if (answer.type != gateway::FrameType::eOk) {
         throw std::runtime_error("bazarish::i2p: the gateway would not run torrents: "
@@ -88,6 +93,9 @@ std::uint32_t GatewayTorrentHost::open()
         const std::lock_guard<std::mutex> lock(mutex_);
         id_ = id;
         host_ = said.at("host").get<std::string>();
+        if (!keys_.has_value()) {
+            keys_ = Keys::fromBlob(fromBase64(said.at("keys").get<std::string>()));
+        }
         dhtPort_ = said.value("dhtPort", std::uint16_t{0});
         ready_ = false;
         for (auto& [hash, held] : torrents_) {
@@ -101,6 +109,15 @@ std::uint32_t GatewayTorrentHost::open()
         sendResumed(held);
     }
     return id;
+}
+
+Keys GatewayTorrentHost::keys() const
+{
+    const std::lock_guard<std::mutex> lock(mutex_);
+    if (!keys_.has_value()) {
+        throw std::logic_error("bazarish::i2p: the torrent host has not opened");
+    }
+    return *keys_;
 }
 
 void GatewayTorrentHost::reopenLater(std::function<void(std::uint32_t)> reopened)

@@ -4,6 +4,7 @@
 #include "GatewayAddress.hpp"
 
 #include <bazarish/I2p.hpp>
+#include <bazarish/I2pTorrents.hpp>
 
 #include <bazarish/Bytes.hpp>
 
@@ -39,6 +40,9 @@ bazarish::i2p::Router& readySharedI2pRouter();
 std::shared_ptr<bazarish::i2p::Endpoint> acquireWarmDest(bazarish::i2p::Privacy privacy);
 // Published; it gets its reader key when taken.
 std::shared_ptr<bazarish::i2p::Endpoint> acquireWarmWatcher(bazarish::i2p::Privacy privacy);
+// Under keys never used before: a warm host when one fits the config.
+bazarish::i2p::OpenedTorrents openFreshTorrents(
+    bazarish::i2p::Router& router, const bazarish::i2p::TorrentHostConfig& config);
 
 // Keyed by the account's fingerprint; the account label is only a tag its destinations carry.
 std::shared_ptr<bazarish::i2p::Endpoint> facadeLinkFor(const std::string& account,

@@ -790,6 +790,16 @@ std::shared_ptr<TorrentHost> Router::openTorrents(const TorrentHostConfig& confi
     return impl_->transport->openTorrents(config, keys);
 }
 
+OpenedTorrents Router::openTorrents(const TorrentHostConfig& config)
+{
+    return impl_->transport->openPickedTorrents(config);
+}
+
+void Router::retagTorrents(const TorrentHost& host, std::string label, std::string accountLabel)
+{
+    impl_->transport->retagTorrents(host, std::move(label), std::move(accountLabel));
+}
+
 void Router::retagEndpoint(const Endpoint& endpoint, std::string label, std::string accountLabel)
 {
     impl_->transport->retagEndpoint(

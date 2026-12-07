@@ -10,6 +10,7 @@
 #include <bazarish/Clock.hpp>
 #include <bazarish/Crypto.hpp>
 #include <bazarish/I2p.hpp>
+#include <bazarish/I2pTorrentPool.hpp>
 #include <bazarish/I2pTorrents.hpp>
 
 #include "LocalTree.hpp"
@@ -23,6 +24,7 @@
 #include <map>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <string>
 #include <thread>
 #include <utility>
@@ -49,6 +51,8 @@ constexpr std::size_t kB32Chars = 52;
 constexpr std::size_t kInfoHashHexChars = 2 * i2p::kInfoHashBytes;
 constexpr char kTrackerB32[] = "http://w7tpbzncbcocrqtwwm3nezhnnsw4ozadvi2hmvzdhrqzfxfum7wa.b32.i2p/a";
 constexpr char kTrackerByName[] = "http://tracker.example.i2p/a";
+constexpr char kWarmLabel[] = "Warm torrents";
+constexpr std::size_t kWarmDepth = 2;
 
 SecretBytes freshKey()
 {
@@ -988,6 +992,48 @@ try {
         CHECK(sourceGone && sourceGone->sha256 == clipFirst->sha256);
         CHECK(readAll(stored) == storedBytes && std::filesystem::last_write_time(stored) == storedAt);
         std::printf("TestTorrentShelf: a video sent again comes from its stored copy, its source unread\n");
+    }
+
+    {
+        const auto warmHosts = [&router]() {
+            std::set<std::string> hosts;
+            for (const i2p::LocalDestination& held : router.localDestinations()) {
+                if (held.label == kWarmLabel && !held.closing) {
+                    hosts.insert(held.host);
+                }
+            }
+            return hosts;
+        };
+        i2p::TorrentPool pool(router, i2p::publicTorrentShape(kWarmLabel), kWarmDepth);
+        const std::set<std::string> first = warmHosts();
+        CHECK(pool.held() == kWarmDepth && first.size() == kWarmDepth);
+        i2p::TorrentHostConfig wanted = i2p::publicTorrentShape("Fetched file");
+        CHECK(pool.fits(wanted));
+        i2p::TorrentHostConfig extraTracker = wanted;
+        extraTracker.trackers.emplace_back(kTrackerByName);
+        i2p::TorrentHostConfig noDht = wanted;
+        noDht.dht = false;
+        CHECK(!pool.fits(extraTracker) && !pool.fits(noDht));
+        const i2p::OpenedTorrents taken = pool.take();
+        CHECK(pool.held() == kWarmDepth && first.count(taken.host->host()) == 1);
+        CHECK(taken.host->host() == i2p::routingHost(taken.keys.publicBase64(), false));
+        router.retagTorrents(*taken.host, "Fetched file", "alice");
+        const std::vector<i2p::LocalDestination> listed = router.localDestinations();
+        CHECK(std::any_of(listed.begin(), listed.end(), [&taken](const i2p::LocalDestination& held) {
+            return held.host == taken.host->host() && held.label == "Fetched file" && held.accountLabel == "alice";
+        }));
+        const i2p::OpenedTorrents next = pool.take();
+        CHECK(next.host->host() != taken.host->host() && first.count(next.host->host()) == 1);
+        next.host->stop();
+        const std::set<std::string> beforeFlush = warmHosts();
+        pool.flush();
+        CHECK(pool.held() == kWarmDepth);
+        CHECK(testutil::waitFor([&warmHosts]() { return warmHosts().size() == kWarmDepth; }));
+        const std::set<std::string> afterFlush = warmHosts();
+        CHECK(std::none_of(afterFlush.begin(), afterFlush.end(),
+            [&beforeFlush](const std::string& host) { return beforeFlush.count(host) > 0; }));
+        taken.host->stop();
+        std::printf("TestTorrentShelf: a warm torrent pool hands out its oldest host and opens another\n");
     }
 
     const std::shared_ptr<i2p::TorrentHost> outliving = router.openTorrents({}, i2p::Keys::generate());

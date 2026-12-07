@@ -160,6 +160,16 @@ public:
     {
         throw std::logic_error("bazarish::i2p: this router runs no torrents");
     }
+    virtual OpenedTorrents openPickedTorrents(const TorrentHostConfig& config)
+    {
+        Keys keys = Keys::generate();
+        std::shared_ptr<TorrentHost> host = openTorrents(config, keys);
+        return OpenedTorrents{std::move(keys), std::move(host)};
+    }
+    virtual void retagTorrents(const TorrentHost&, std::string, std::string)
+    {
+        throw std::logic_error("bazarish::i2p: this router labels no torrent hosts");
+    }
     virtual void retagEndpoint(
         const EndpointBackend& endpoint, std::string label, std::string accountLabel)
         = 0;

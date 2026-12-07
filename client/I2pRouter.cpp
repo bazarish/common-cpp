@@ -3,6 +3,7 @@
 #include "LinkFailure.hpp"
 #include "SocksProxy.hpp"
 
+#include <bazarish/I2pTorrentPool.hpp>
 #include <bazarish/Log.hpp>
 
 #include "Presence.hpp"
@@ -26,6 +27,8 @@ namespace bazarish::client {
 namespace {
 constexpr std::size_t kWarmPoolSize = 2;
 constexpr std::size_t kWarmWatcherPoolSize = 1;
+constexpr std::size_t kWarmTorrentPoolSize = 2;
+constexpr char kWarmTorrentLabel[] = "Warm torrents";
 
 std::atomic<bool> g_warmDestsWanted{true};
 
@@ -108,6 +111,12 @@ std::unique_ptr<WarmDestPool>& warmWatcherPoolSlot()
     return pool;
 }
 
+std::unique_ptr<bazarish::i2p::TorrentPool>& warmTorrentPoolSlot()
+{
+    static std::unique_ptr<bazarish::i2p::TorrentPool> pool;
+    return pool;
+}
+
 std::set<std::uint64_t>& presenceWanters()
 {
     static std::set<std::uint64_t> wanters;
@@ -174,6 +183,20 @@ void ensureWarmPool(bazarish::i2p::Router& router)
         watchers = std::make_unique<WarmDestPool>(router, kWarmWatcherPoolSize, warmWatcherShape);
         watchers->start();
     }
+    std::unique_ptr<bazarish::i2p::TorrentPool>& torrents = warmTorrentPoolSlot();
+    if (!torrents && router.capabilities().torrents) {
+        torrents = std::make_unique<bazarish::i2p::TorrentPool>(
+            router, bazarish::i2p::publicTorrentShape(kWarmTorrentLabel), kWarmTorrentPoolSize);
+    }
+}
+
+void stopWarmTorrents()
+{
+    std::unique_ptr<bazarish::i2p::TorrentPool>& torrents = warmTorrentPoolSlot();
+    if (torrents != nullptr) {
+        torrents->stop();
+        torrents.reset();
+    }
 }
 
 void stopWarmPool()
@@ -185,6 +208,7 @@ void stopWarmPool()
             slot.get().reset();
         }
     }
+    stopWarmTorrents();
 }
 
 std::atomic<bazarish::i2p::Privacy> g_tunnelPrivacy{bazarish::i2p::Privacy::eMinimal};
@@ -558,6 +582,21 @@ std::shared_ptr<bazarish::i2p::Endpoint> acquireWarmWatcher(const bazarish::i2p:
     return pool != nullptr ? pool->acquire(privacy) : nullptr;
 }
 
+bazarish::i2p::OpenedTorrents openFreshTorrents(
+    bazarish::i2p::Router& router, const bazarish::i2p::TorrentHostConfig& config)
+{
+    {
+        const std::lock_guard<std::mutex> lock(routerMutex());
+        const std::unique_ptr<bazarish::i2p::TorrentPool>& pool = warmTorrentPoolSlot();
+        if (pool != nullptr && routerSlot().get() == &router && pool->fits(config)) {
+            bazarish::i2p::OpenedTorrents opened = pool->take();
+            router.retagTorrents(*opened.host, config.label, config.accountLabel);
+            return opened;
+        }
+    }
+    return router.openTorrents(config);
+}
+
 bool i2pProxyUnreachable()
 {
     const std::lock_guard<std::mutex> lock(proxyCheckMutex());
@@ -757,6 +796,9 @@ void setWarmDestsWanted(const bool wanted)
     g_warmDestsWanted.store(wanted);
     const std::lock_guard<std::mutex> lock(routerMutex());
     (void)forEachWarmPool([wanted](WarmDestPool& pool) { pool.setWanted(wanted); });
+    if (!wanted) {
+        stopWarmTorrents();
+    }
     const std::unique_ptr<bazarish::i2p::Router>& router = routerSlot();
     if (wanted && router != nullptr && router->running()) {
         ensureWarmPool(*router);
@@ -767,6 +809,9 @@ void flushWarmDests()
 {
     const std::lock_guard<std::mutex> lock(routerMutex());
     (void)forEachWarmPool([](WarmDestPool& pool) { pool.flush(); });
+    if (const std::unique_ptr<bazarish::i2p::TorrentPool>& torrents = warmTorrentPoolSlot(); torrents != nullptr) {
+        torrents->flush();
+    }
 }
 
 void setPresenceWanted(const std::uint64_t presenceId, const bool wanted)
