@@ -71,7 +71,7 @@ BuiltTorrent buildTorrent(const std::filesystem::path& root, const std::vector<F
 using TorrentReadFn = std::function<void(std::uint64_t offset, ByteBuffer out)>;
 
 BuiltTorrent buildTorrent(std::uint64_t length, const TorrentReadFn& read, const std::string& name,
-    const std::stop_token& stop = {});
+    const std::stop_token& stop = {}, const BuildProgressFn& progress = {});
 // The files' bytes read one after another; with a cipher, one file padded to paddedTorrentLength.
 BuiltTorrent buildTorrent(const std::vector<FolderFile>& files, const TorrentReadFn& read, const std::string& name,
     const std::shared_ptr<const TorrentCipher>& cipher, const std::stop_token& stop,

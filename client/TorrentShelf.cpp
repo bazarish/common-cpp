@@ -78,6 +78,11 @@ constexpr std::array<std::string_view, 4> kPublicTrackers{
     "http://2rv2kch37xsn2fqdz6huyevq76njop4inumscnspklh3ufo7mkwa.b32.i2p/a",  // tracker.insulaocculta.i2p
 };
 
+std::int64_t millisBetween(const std::chrono::steady_clock::time_point from, const std::chrono::steady_clock::time_point to)
+{
+    return std::chrono::duration_cast<std::chrono::milliseconds>(to - from).count();
+}
+
 bool isHex(const std::string& text, const std::size_t chars)
 {
     return text.size() == chars && std::all_of(text.begin(), text.end(), [](const char c) {
@@ -848,13 +853,16 @@ void TorrentShelf::shareStored(const std::string& fileId, const std::string& pee
     entry->worker = std::jthread([work = entry->work, vault = vault_, input, stored, key, kept, faststart,
                                      torrentName = key.empty() ? name : encryptedTorrentName(key, name),
                                      onEvent = onEvent_, fileId, peer](const std::stop_token& stop) {
-        auto shown = std::chrono::steady_clock::now();
+        const auto started = std::chrono::steady_clock::now();
+        auto shown = started;
+        const std::uint64_t passes = kept.has_value() ? 1 : 2;
+        std::uint64_t passed = 0;
         const BuildProgressFn progress = [&](const std::uint64_t read, const std::uint64_t total) {
             const auto now = std::chrono::steady_clock::now();
             if (!peer.empty() && now - shown >= kProgressEvery) {
                 shown = now;
-                onEvent(TransferEvent{fileId, peer, TransferState::eRequested, read, total, {},
-                    TransferStage::eEncrypting});
+                onEvent(TransferEvent{fileId, peer, TransferState::eRequested, passed * total + read, passes * total,
+                    {}, TransferStage::eEncrypting});
             }
         };
         runWork(work,
@@ -862,13 +870,18 @@ void TorrentShelf::shareStored(const std::string& fileId, const std::string& pee
                 work->media = kept.has_value() ? *kept
                                                : storeMedia(*vault, *input, key, stored, faststart, asked, progress);
                 bindSharedContent(*vault, stored, *work->media);
+                const auto storedAt = std::chrono::steady_clock::now();
+                passed = passes - 1;
                 work->built = buildTorrent(key.empty() ? work->media->size : paddedTorrentLength(work->media->size),
                     [&](const std::uint64_t offset, const ByteBuffer out) {
                         if (!vault->read(stored, offset, out)) {
                             throw LocalError(LocalFailure::eFileUnreadable, "the stored media cannot be read back");
                         }
                     },
-                    torrentName, asked);
+                    torrentName, asked, progress);
+                bazarish::log::info("torrents: {} ({} bytes) stored in {} ms, hashed in {} ms", fileId,
+                    work->media->size, millisBetween(started, storedAt),
+                    millisBetween(storedAt, std::chrono::steady_clock::now()));
             },
             stop);
     });

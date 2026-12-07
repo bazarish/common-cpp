@@ -298,7 +298,7 @@ BuiltTorrent buildTorrent(const std::filesystem::path& root, const std::vector<F
 }
 
 BuiltTorrent buildTorrent(const std::uint64_t length, const TorrentReadFn& read, const std::string& name,
-    const std::stop_token& stop)
+    const std::stop_token& stop, const BuildProgressFn& progress)
 {
     std::uint64_t offset = 0;
     return build(length,
@@ -306,7 +306,7 @@ BuiltTorrent buildTorrent(const std::uint64_t length, const TorrentReadFn& read,
             read(offset, out);
             offset += out.size();
         },
-        {}, name, {}, stop, {});
+        {}, name, {}, stop, progress);
 }
 
 BuiltTorrent buildTorrent(const std::vector<FolderFile>& files, const TorrentReadFn& read, const std::string& name,
