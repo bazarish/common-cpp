@@ -77,7 +77,8 @@ public:
     }
     void writeAll(const ByteView data) override { stream_->writeAll(data); }
     std::size_t pendingBytes() const override { return stream_->pendingBytes(); }
-    void close() override { stream_->close(); }
+    // close() would free the descriptor under a read blocked on it without waking that read.
+    void close() override { stream_->interrupt(); }
     bool answered() const override { return answered_.load(); }
 
 private:

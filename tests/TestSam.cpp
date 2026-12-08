@@ -829,6 +829,36 @@ void testStopWakesAHeldRead()
     CHECK(held.get());
 }
 
+void testCloseWakesAHeldRead()
+{
+    FakeRouter router;
+    i2p::Router over(samAt(router));
+    over.start();
+    i2p::EndpointConfig wanted;
+    wanted.keys = i2p::Keys::generate();
+    const std::shared_ptr<i2p::Endpoint> endpoint = over.createEndpoint(wanted);
+    CHECK(waitUntil([&endpoint]() { return endpoint->ready(); }));
+    const std::unique_ptr<i2p::Stream> stream
+        = endpoint->connect(kB33, std::chrono::duration_cast<std::chrono::seconds>(kDial));
+    CHECK(stream != nullptr);
+    std::future<bool> held = std::async(std::launch::async, [&stream]() {
+        std::array<unsigned char, kHeldReadBytes> chunk{};
+        try {
+            return stream->readSome(bazarish::ByteBuffer(chunk)) == 0;
+        } catch (const std::exception&) {
+            return true;
+        }
+    });
+    CHECK(held.wait_for(kStillHeld) == std::future_status::timeout);
+    stream->close();
+    const bool woken = held.wait_for(kWokenWithin) == std::future_status::ready;
+    if (!woken) {
+        router.dropConnections();
+    }
+    CHECK(woken);
+    CHECK(held.get());
+}
+
 void testWaitsForAHeldDestination()
 {
     FakeRouter router;
@@ -989,6 +1019,7 @@ try {
     testNoRouterCarriesItsCode();
     testEndpointTellsADestinationThatNeverCameUp();
     testStopWakesAHeldRead();
+    testCloseWakesAHeldRead();
     testWaitsForAHeldDestination();
     testDatagramsWaitForAHeldDestination();
     testRefusesWhatIsNotLoopback();
