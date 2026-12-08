@@ -42,6 +42,11 @@ add_library(bazarish_common STATIC
     src/BlindRsa.cpp
     src/MerkleLog.cpp
     src/RegistryBox.cpp
+    src/RegistryAnchors.cpp
+    src/RegistryChannel.cpp
+    src/RegistryCodec.cpp
+    src/RegistryRules.cpp
+    src/RegistryTypes.cpp
     src/RegistryCbor.cpp
     src/RegistryKeys.cpp
     src/SparseMerkle.cpp
