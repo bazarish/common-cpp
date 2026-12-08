@@ -123,6 +123,21 @@ void checkRewrittenHistory()
         forked.consistencyProof(first, kVectorEntries)));
 }
 
+void checkTruncate()
+{
+    MerkleLog log = logOf(kVectorEntries);
+    const std::uint64_t kept = 13;
+    log.truncate(kept);
+    CHECK(log.size() == kept);
+    CHECK(log.root(kept) == logOf(kept).root(kept));
+    for (std::uint64_t i = kept; i < kVectorEntries; ++i) {
+        log.append(entry(i));
+    }
+    CHECK(log.root(kVectorEntries) == logOf(kVectorEntries).root(kVectorEntries));
+    CHECK(log.consistencyProof(kept, kVectorEntries) == logOf(kVectorEntries).consistencyProof(kept, kVectorEntries));
+    CHECK_THROWS(log.truncate(kVectorEntries + 1));
+}
+
 }  // namespace
 
 int main()
@@ -131,6 +146,7 @@ try {
     checkProofDigest();
     checkVerification();
     checkRewrittenHistory();
+    checkTruncate();
     return 0;
 } catch (...) {
     return testutil::failed();

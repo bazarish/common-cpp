@@ -57,6 +57,16 @@ void MerkleLog::append(const Bytes& entry)
     }
 }
 
+void MerkleLog::truncate(const std::uint64_t newSize)
+{
+    if (newSize > size()) {
+        throw std::out_of_range("the log is shorter than that");
+    }
+    for (std::size_t height = 0; height < levels_.size(); ++height) {
+        levels_[height].resize(newSize >> height);
+    }
+}
+
 std::uint64_t MerkleLog::size() const
 {
     return levels_.empty() ? 0 : levels_[0].size();

@@ -14,6 +14,7 @@ Bytes logLeafHash(const Bytes& entry);
 class MerkleLog {
 public:
     void append(const Bytes& entry);
+    void truncate(std::uint64_t size);
     std::uint64_t size() const;
     const Bytes& leafHash(std::uint64_t index) const;
     Bytes root(std::uint64_t size) const;
