@@ -129,6 +129,35 @@ Key Key::fromRawX25519Private(const Bytes& rawPrivate)
     return Key(KeyPtr(key), true);
 }
 
+Key Key::fromRawEd25519Private(const SecretBytes& rawPrivate)
+{
+    EVP_PKEY* const key = EVP_PKEY_new_raw_private_key(
+        EVP_PKEY_ED25519, nullptr, rawPrivate.bytes().data(), rawPrivate.size());
+    if (key == nullptr) {
+        throw std::runtime_error("EVP_PKEY_new_raw_private_key failed");
+    }
+    return Key(KeyPtr(key), true);
+}
+
+Key Key::fromMlDsa65Seed(const SecretBytes& seed)
+{
+    const ossl::PkeyCtxPtr ctx(EVP_PKEY_CTX_new_from_name(nullptr, kPqSigningAlgorithm, nullptr));
+    if (ctx == nullptr || EVP_PKEY_fromdata_init(ctx.get()) != 1) {
+        throw std::runtime_error("ML-DSA-65 is unavailable");
+    }
+    SecretBytes seedCopy(seed);
+    const OSSL_PARAM params[] = {
+        OSSL_PARAM_construct_octet_string(OSSL_PKEY_PARAM_ML_DSA_SEED, seedCopy.data(), seedCopy.size()),
+        OSSL_PARAM_construct_end(),
+    };
+    EVP_PKEY* key = nullptr;
+    if (EVP_PKEY_fromdata(ctx.get(), &key, EVP_PKEY_KEYPAIR, const_cast<OSSL_PARAM*>(params)) != 1
+        || key == nullptr) {
+        throw std::runtime_error("ML-DSA-65 key from seed failed");
+    }
+    return Key(KeyPtr(key), true);
+}
+
 Key Key::fromPrivatePem(const std::string& pem)
 {
     return fromPemBuffer(viewOf(pem));

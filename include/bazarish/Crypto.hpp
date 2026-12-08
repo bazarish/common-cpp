@@ -38,6 +38,9 @@ public:
     static Key generateSealing();
     static Key generateX25519();
     static Key fromRawX25519Private(const Bytes& rawPrivate);
+    static Key fromRawEd25519Private(const SecretBytes& rawPrivate);
+    // FIPS 204 ML-DSA.KeyGen from the 32-byte seed xi.
+    static Key fromMlDsa65Seed(const SecretBytes& seed);
 
     static Key fromPrivatePem(const std::string& pem);
     static Key fromPrivatePem(const SecretBytes& pem);

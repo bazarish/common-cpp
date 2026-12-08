@@ -40,6 +40,11 @@ add_library(bazarish_common STATIC
     src/AccountKind.cpp
     src/Crypto.cpp
     src/BlindRsa.cpp
+    src/MerkleLog.cpp
+    src/RegistryBox.cpp
+    src/RegistryCbor.cpp
+    src/RegistryKeys.cpp
+    src/SparseMerkle.cpp
     src/Hybrid.cpp
     src/Epochs.cpp
     src/Tunnel.cpp
@@ -152,6 +157,11 @@ bazarish_add_test(TestPrivateFile)
 bazarish_add_test(TestCarryReturn)
 bazarish_add_test(TestCrypto)
 bazarish_add_test(TestBlindRsa)
+bazarish_add_test(TestRegistryCbor)
+bazarish_add_test(TestRegistryKeys)
+bazarish_add_test(TestMerkleLog)
+bazarish_add_test(TestSparseMerkle)
+bazarish_add_test(TestRegistryBox)
 bazarish_add_test(TestTls)
 bazarish_add_test(TestHybrid)
 bazarish_add_test(TestTunnel)
