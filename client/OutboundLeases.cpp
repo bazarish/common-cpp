@@ -47,10 +47,13 @@ private:
 
 }  // namespace
 
-bool leaseSpent(const std::chrono::steady_clock::time_point created,
+bool leaseSpent(const std::string& key, const std::chrono::steady_clock::time_point created,
     const std::chrono::steady_clock::time_point lastUsed,
     const std::chrono::steady_clock::time_point now)
 {
+    if (key == kSharedLeaseKey) {
+        return false;
+    }
     return now - created >= kLeaseMaxLife || now - lastUsed >= kLeaseIdleLife;
 }
 
@@ -96,7 +99,7 @@ void OutboundLeases::dropExpired(const std::chrono::steady_clock::time_point now
 {
     const bazarish::i2p::Privacy privacy = tunnelPrivacy();
     for (auto it = leases_.begin(); it != leases_.end();) {
-        if (leaseSpent(it->second.created, it->second.lastUsed, now)
+        if (leaseSpent(it->first, it->second.created, it->second.lastUsed, now)
             || it->second.privacy != privacy || it->second.endpoint->lost()) {
             it = leases_.erase(it);
         } else {
@@ -186,7 +189,7 @@ bool OutboundLeases::prepare(const std::string& toDest, const std::string& peerN
                 const auto now = std::chrono::steady_clock::now();
                 const auto found = leases_.find(key);
                 if (found != leases_.end()
-                    && !leaseSpent(found->second.created, found->second.lastUsed, now)) {
+                    && !leaseSpent(key, found->second.created, found->second.lastUsed, now)) {
                     endpoint = found->second.endpoint;
                 } else {
                     leases_[key] = Lease{endpoint, now, now, privacy};

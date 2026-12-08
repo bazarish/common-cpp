@@ -387,11 +387,15 @@ try {
     {
         const std::chrono::steady_clock::time_point made{};
         const std::chrono::seconds tick{1};
-        CHECK(!leaseSpent(made, made, made + kLeaseIdleLife - tick));
-        CHECK(leaseSpent(made, made, made + kLeaseIdleLife));
+        CHECK(!leaseSpent(dest, made, made, made + kLeaseIdleLife - tick));
+        CHECK(leaseSpent(dest, made, made, made + kLeaseIdleLife));
         const std::chrono::steady_clock::time_point busy = made + kLeaseMaxLife - tick;
-        CHECK(!leaseSpent(made, busy, made + kLeaseMaxLife - tick));
-        CHECK(leaseSpent(made, busy, made + kLeaseMaxLife));
+        CHECK(!leaseSpent(dest, made, busy, made + kLeaseMaxLife - tick));
+        CHECK(leaseSpent(dest, made, busy, made + kLeaseMaxLife));
+        const std::string everyone = leaseKeyFor(OutboundAddressing::eOneForAll, false, dest);
+        CHECK(!leaseSpent(everyone, made, made, made + kLeaseIdleLife));
+        CHECK(!leaseSpent(everyone, made, made, made + kLeaseMaxLife));
+        CHECK(leaseSpent(leaseKeyFor(OutboundAddressing::eOneForAll, true, dest), made, made, made + kLeaseIdleLife));
         CHECK(leaseKeyFor(OutboundAddressing::eOnePerCorrespondent, false, dest) == dest);
         CHECK(leaseKeyFor(OutboundAddressing::eOneForAll, false, dest)
             == leaseKeyFor(OutboundAddressing::eOneForAll, false, other));

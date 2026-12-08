@@ -24,7 +24,8 @@ inline constexpr std::chrono::seconds kLeaseMaxLife{3600};
 inline constexpr std::chrono::seconds kLeaseIdleLife{600};
 inline constexpr int kOutboundDestReadySeconds = 180;
 
-bool leaseSpent(std::chrono::steady_clock::time_point created,
+// A swept shared address fails the next post to every group member.
+bool leaseSpent(const std::string& key, std::chrono::steady_clock::time_point created,
     std::chrono::steady_clock::time_point lastUsed, std::chrono::steady_clock::time_point now);
 
 enum class OutboundAddressing { eOnePerCorrespondent, eOneForAll };
