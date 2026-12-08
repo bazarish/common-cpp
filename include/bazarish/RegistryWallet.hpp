@@ -1,0 +1,106 @@
+// Bazarish project (c) 2026
+#pragma once
+
+#include "bazarish/Address.hpp"
+#include "bazarish/RegistryChannel.hpp"
+#include "bazarish/RegistryReader.hpp"
+#include "bazarish/SecretBytes.hpp"
+
+#include <functional>
+#include <mutex>
+#include <optional>
+#include <string>
+
+namespace bazarish::registry {
+
+struct RegistryLink {
+    RegistryGet get;
+    std::vector<std::string> readHosts;
+    std::function<std::optional<Bytes>(const Bytes& sealed)> postSealed;
+    OwnerKey root;
+    std::function<std::uint64_t()> clock;
+    unsigned puzzleThreads = 1;
+};
+
+struct WalletStore {
+    std::function<std::optional<Bytes>()> load;
+    std::function<void(const Bytes&)> save;
+};
+
+class RegistryRefused : public std::runtime_error {
+public:
+    RegistryRefused(std::string code, const std::string& message, nlohmann::json detail);
+    const std::string& code() const;
+    const nlohmann::json& detail() const;
+
+private:
+    std::string code_;
+    nlohmann::json detail_;
+};
+
+struct DepositView {
+    Bytes depositId;
+    std::string address;
+    std::uint64_t creditedMicroUsd = 0;
+    std::uint64_t redeemedMicroUsd = 0;
+    bool cellMade = false;
+};
+
+struct HeldName {
+    std::string name;
+    std::string word;
+    std::uint32_t n = 0;
+    std::uint64_t expiresAt = 0;
+    bool bound = false;
+};
+
+class RegistryWallet {
+public:
+    RegistryWallet(SecretBytes nameSeed, RegistryLink link, WalletStore store);
+
+    DepositView openDeposit();
+    DepositView depositState(const Bytes& depositId);
+    std::vector<DepositView> deposits();
+    std::uint64_t redeem(const Bytes& depositId);
+    std::uint64_t balanceUsd() const;
+    bool hasCell() const;
+
+    void buy(const AliasQuery& name, std::uint64_t years);
+    void renew(const AliasQuery& name, std::uint64_t years);
+    void bind(const AliasQuery& name, const std::optional<std::string>& descriptor);
+    OwnerKey receivingKey(const AliasQuery& name) const;
+    Bytes offer(const AliasQuery& name, const OwnerKey& to, std::uint64_t expiresAt);
+    void revokeOffer(const AliasQuery& name);
+    void accept(const AliasQuery& name, const Bytes& offer);
+    std::vector<HeldName> names() const;
+
+    std::size_t resumeOpen();
+    void writeCell();
+    bool restoreFromCell();
+
+private:
+    nlohmann::json ask(const std::string& op, const nlohmann::json& body);
+    nlohmann::json runJournaled(const std::string& op, nlohmann::json body, const std::vector<Bytes>& inputs,
+        const std::vector<std::uint64_t>& outputs);
+    nlohmann::json sendEntry(nlohmann::json& entry);
+    std::vector<Bytes> pickExact(std::uint64_t valueUsd);
+    std::vector<DenomKeyBody> issuingKeys();
+    std::vector<std::uint64_t> issuingValues();
+    std::vector<Bytes> pay(std::uint64_t valueUsd);
+    const CheckedHead& masterHead();
+    nlohmann::json tokenJsonOf(const Bytes& prepared) const;
+    void noteName(const AliasQuery& name, std::uint32_t n, std::uint64_t expiresAt, std::optional<bool> bound);
+    Leaf currentLeaf(const NameSlot& slot);
+    void save();
+
+    SecretBytes nameSeed_;
+    RegistryLink link_;
+    WalletStore store_;
+    nlohmann::json state_;
+    std::optional<CheckedHead> head_;
+    mutable std::recursive_mutex mutex_;
+};
+
+std::vector<std::uint64_t> splitIntoDenominations(std::uint64_t valueUsd, std::vector<std::uint64_t> available);
+
+}  // namespace bazarish::registry

@@ -49,6 +49,8 @@ add_library(bazarish_common STATIC
     src/RegistryTypes.cpp
     src/RegistryCbor.cpp
     src/RegistryKeys.cpp
+    src/RegistryReader.cpp
+    src/RegistryWallet.cpp
     src/SparseMerkle.cpp
     src/Hybrid.cpp
     src/Epochs.cpp

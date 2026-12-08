@@ -12,8 +12,6 @@ namespace bazarish::registry {
 
 namespace {
 
-constexpr std::size_t kReceiptIdBytes = 32;
-
 nlohmann::json number(const std::uint64_t value)
 {
     return nlohmann::json(value);
@@ -464,6 +462,32 @@ Cell decodeCell(const Bytes& bytes)
     return Cell{ownerKeyFromJson(map.at("key")), numberOf(map, "seq"), numberOf(map, "writtenAt"),
         SealedBox{binaryOf(map, "salt", kBoxSaltBytes), binaryOf(map, "ct", kCellBytes)},
         readSignature(map, "sig")};
+}
+
+nlohmann::json proofJson(const SparseProof& proof)
+{
+    nlohmann::json siblings = nlohmann::json::array();
+    for (const Bytes& sibling : proof.siblings) {
+        siblings.push_back(binary(sibling));
+    }
+    return {{"empty", binary(proof.empty)}, {"siblings", siblings}};
+}
+
+SparseProof proofFromJson(const nlohmann::json& value)
+{
+    requireMap(value, {"empty", "siblings"});
+    SparseProof proof{binaryOf(value, "empty", kSparseKeyBytes), {}};
+    const nlohmann::json& siblings = value.at("siblings");
+    if (!siblings.is_array() || siblings.size() > kSparseDepth) {
+        throw std::invalid_argument("registry: a proof has at most one sibling a level");
+    }
+    for (const nlohmann::json& sibling : siblings) {
+        if (!sibling.is_binary() || sibling.get_binary().size() != kDigestBytes) {
+            throw std::invalid_argument("registry: a sibling is a hash");
+        }
+        proof.siblings.emplace_back(sibling.get_binary().begin(), sibling.get_binary().end());
+    }
+    return proof;
 }
 
 Bytes encodeUpdate(const Update& update)

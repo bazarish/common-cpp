@@ -1,0 +1,218 @@
+// Bazarish project (c) 2026
+#include "bazarish/RegistryReader.hpp"
+#include "bazarish/MerkleLog.hpp"
+#include "bazarish/RegistryCbor.hpp"
+#include "bazarish/RegistryCodec.hpp"
+#include "bazarish/SparseMerkle.hpp"
+
+#include <algorithm>
+#include <future>
+
+namespace bazarish::registry {
+
+namespace {
+
+std::string slotTarget(const SlotRef& slot)
+{
+    return "/api/slot/" + std::to_string(slot.length) + "/" + toHex(slot.id);
+}
+
+bool newer(const Head& a, const Head& b)
+{
+    return a.epoch != b.epoch ? a.epoch > b.epoch : a.seq > b.seq;
+}
+
+std::vector<ProvenEntry> askAll(const std::vector<std::string>& hosts, const std::string& target,
+    const RegistryGet& get, const std::function<ProvenEntry(const std::string&, const Bytes&)>& check)
+{
+    std::vector<std::future<std::optional<Bytes>>> asked;
+    for (const std::string& host : hosts) {
+        asked.push_back(std::async(std::launch::async, [&get, host, &target]() -> std::optional<Bytes> {
+            try {
+                return get(host, target);
+            } catch (const std::exception&) {
+                return std::nullopt;
+            }
+        }));
+    }
+    std::vector<ProvenEntry> checked;
+    for (std::size_t i = 0; i < hosts.size(); ++i) {
+        const std::optional<Bytes> body = asked[i].get();
+        if (!body.has_value()) {
+            continue;
+        }
+        try {
+            checked.push_back(check(hosts[i], *body));
+        } catch (const std::exception&) {
+            continue;
+        }
+    }
+    if (checked.empty()) {
+        throw RegistryUnavailable("no registry node gave an answer that checks out");
+    }
+    return checked;
+}
+
+}  // namespace
+
+CheckedHead checkSignedHead(const Bytes& bytes, const OwnerKey& root, const std::uint64_t now)
+{
+    const SignedHead signedHead = decodeSignedHead(bytes);
+    const Head head = decodeHead(signedHead.head);
+    if (!verifyBody(root, kHeadKeyDomain, signedHead.cert.body, signedHead.cert.sig)) {
+        throw std::runtime_error("registry: the head key is not the root's");
+    }
+    const HeadCert cert = decodeHeadCert(signedHead.cert.body);
+    if (head.time < cert.notBefore || head.time > cert.notAfter) {
+        throw std::runtime_error("registry: the head key was not certified at the head's time");
+    }
+    if (!verifyBody(cert.key, kHeadDomain, signedHead.head, signedHead.sig)) {
+        throw std::runtime_error("registry: the head's signature does not hold");
+    }
+    if (head.time > now + kClockSkewSeconds) {
+        throw std::runtime_error("registry: the head is from the future");
+    }
+    return CheckedHead{signedHead, head, cert};
+}
+
+ProvenEntry checkProvenAnswer(const std::string& host, const Bytes& body, const char* const itemKey, const Bytes& key,
+    const bool slotTree, const OwnerKey& root, const std::uint64_t now)
+{
+    const nlohmann::json value = parseCanonicalCbor(body);
+    const nlohmann::json& map = requireMap(value, {"head", "proof"}, {itemKey});
+    ProvenEntry entry{host, checkSignedHead(binaryOf(map, "head"), root, now), std::nullopt};
+    if (map.contains(itemKey)) {
+        entry.item = binaryOf(map, itemKey);
+    }
+    const std::optional<Bytes> leafHash
+        = entry.item.has_value() ? std::optional<Bytes>(sparseLeafHash(key, *entry.item)) : std::nullopt;
+    const Bytes expected = slotTree ? entry.head.head.stateRoot : entry.head.head.cellRoot;
+    if (sparseRootOf(key, leafHash, proofFromJson(map.at("proof"))) != expected) {
+        throw std::runtime_error("registry: the proof does not lead to the head's root");
+    }
+    return entry;
+}
+
+const ProvenEntry& chooseNewest(const std::vector<ProvenEntry>& answers, const RegistryGet& get)
+{
+    const auto newest = std::max_element(answers.begin(), answers.end(),
+        [](const ProvenEntry& a, const ProvenEntry& b) { return newer(b.head.head, a.head.head); });
+    for (const ProvenEntry& other : answers) {
+        const Head& older = other.head.head;
+        const Head& latest = newest->head.head;
+        if (older == latest) {
+            continue;
+        }
+        if (older.epoch == latest.epoch && older.seq == latest.seq) {
+            throw RegistryConflict("two heads of one seq differ");
+        }
+        if (older.logSize > latest.logSize) {
+            throw RegistryConflict("a newer head holds a shorter log");
+        }
+        if (older.logSize == latest.logSize) {
+            if (older.logRoot != latest.logRoot) {
+                throw RegistryConflict("two heads of one log size differ in the log");
+            }
+            continue;
+        }
+        if (older.logSize == 0) {
+            continue;
+        }
+        const std::optional<Bytes> body = get(newest->host,
+            "/api/consistency?from=" + std::to_string(older.logSize) + "&to=" + std::to_string(latest.logSize));
+        if (!body.has_value()) {
+            throw RegistryUnavailable("the newest node did not prove its log extends the others");
+        }
+        std::vector<Bytes> proof;
+        for (const nlohmann::json& hash : parseCanonicalCbor(*body)) {
+            proof.emplace_back(hash.get_binary().begin(), hash.get_binary().end());
+        }
+        if (!verifyConsistency(older.logSize, latest.logSize, older.logRoot, latest.logRoot, proof)) {
+            throw RegistryConflict("the newest head does not extend another node's");
+        }
+    }
+    return *newest;
+}
+
+NameAnswer nameFrom(const NameSlot& slot, const ProvenEntry& proven)
+{
+    NameAnswer answer;
+    answer.head = proven.head;
+    if (!proven.item.has_value()) {
+        return answer;
+    }
+    const Leaf leaf = decodeLeaf(*proven.item);
+    if (leaf.slot != slot.slot) {
+        throw RegistryConflict("the slot's leaf names another length");
+    }
+    answer.leaf = leaf;
+    const SlotState state = slotState(leaf, proven.head.head.time);
+    if (state == SlotState::eNever || state == SlotState::eFree) {
+        return answer;
+    }
+    answer.state = NameState::eNowhere;
+    if (state != SlotState::eActive || !leaf.record.has_value()) {
+        return answer;
+    }
+    const Record& record = *leaf.record;
+    if (!verifyBody(leaf.term->owner, kRecordDomain, recordSigned(leaf.slot, record.seq, record.box), record.sig)) {
+        throw RegistryConflict("a record not signed by the slot's owner");
+    }
+    const std::optional<RecordContent> content
+        = openRecord(slot.bindingKey, slot.slot, record.seq, keyIdOf(leaf.term->owner), record.box);
+    if (content.has_value() && content->descriptor.has_value()) {
+        answer.state = NameState::eDescriptor;
+        answer.descriptor = *content->descriptor;
+    }
+    return answer;
+}
+
+NameAnswer resolveName(const AliasQuery& query, const std::vector<std::string>& hosts, const RegistryGet& get,
+    const OwnerKey& root, const std::uint64_t now)
+{
+    return resolveSlot(deriveSlot(query), hosts, get, root, now);
+}
+
+NameAnswer resolveSlot(const NameSlot& slot, const std::vector<std::string>& hosts, const RegistryGet& get,
+    const OwnerKey& root, const std::uint64_t now)
+{
+    const std::vector<ProvenEntry> answers
+        = askAll(hosts, slotTarget(slot.slot), get, [&](const std::string& host, const Bytes& body) {
+              return checkProvenAnswer(host, body, "leaf", slot.slot.id, true, root, now);
+          });
+    for (const ProvenEntry& a : answers) {
+        for (const ProvenEntry& b : answers) {
+            if (!a.item.has_value() || !b.item.has_value() || a.item == b.item) {
+                continue;
+            }
+            const Leaf left = decodeLeaf(*a.item);
+            const Leaf right = decodeLeaf(*b.item);
+            if (left.record.has_value() && right.record.has_value() && left.record->seq == right.record->seq
+                && !(left.record == right.record)) {
+                throw RegistryConflict("two records of one seq differ");
+            }
+        }
+    }
+    return nameFrom(slot, chooseNewest(answers, get));
+}
+
+CellAnswer readCell(const Bytes& cellId, const std::vector<std::string>& hosts, const RegistryGet& get,
+    const OwnerKey& root, const std::uint64_t now)
+{
+    const std::vector<ProvenEntry> answers
+        = askAll(hosts, "/api/cell/" + toHex(cellId), get, [&](const std::string& host, const Bytes& body) {
+              return checkProvenAnswer(host, body, "cell", cellId, false, root, now);
+          });
+    const ProvenEntry& newest = chooseNewest(answers, get);
+    CellAnswer answer{std::nullopt, newest.head};
+    if (newest.item.has_value()) {
+        Cell cell = decodeCell(*newest.item);
+        if (cellIdOf(cell) != cellId) {
+            throw RegistryConflict("a cell under another id");
+        }
+        answer.cell = std::move(cell);
+    }
+    return answer;
+}
+
+}  // namespace bazarish::registry

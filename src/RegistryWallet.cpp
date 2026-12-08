@@ -1,0 +1,668 @@
+// Bazarish project (c) 2026
+#include "bazarish/RegistryWallet.hpp"
+#include "bazarish/BlindRsa.hpp"
+#include "bazarish/Hybrid.hpp"
+#include "bazarish/RegistryBox.hpp"
+#include "bazarish/RegistryCbor.hpp"
+#include "bazarish/RegistryCodec.hpp"
+#include "bazarish/ResolvePuzzle.hpp"
+
+#include <algorithm>
+
+namespace bazarish::registry {
+
+namespace {
+
+using nlohmann::json;
+
+constexpr char kHeld[] = "held";
+constexpr char kPending[] = "pending";
+constexpr char kSpent[] = "spent";
+
+Bytes bytesOf(const json& value)
+{
+    return Bytes(value.get_binary().begin(), value.get_binary().end());
+}
+
+int rankOf(const std::string& state)
+{
+    if (state == kSpent) {
+        return 2;
+    }
+    return state == kPending ? 1 : 0;
+}
+
+json emptyState()
+{
+    return {{"tokens", json::array()}, {"journal", json::array()}, {"deposits", json::array()},
+        {"names", json::array()}, {"cellSeq", 0}};
+}
+
+void mergeBy(json& mine, const json& theirs, const char* const key, const std::function<void(json&, const json&)>& both)
+{
+    for (const json& one : theirs) {
+        const auto found = std::find_if(mine.begin(), mine.end(), [&](const json& kept) { return kept.at(key) == one.at(key); });
+        if (found == mine.end()) {
+            mine.push_back(one);
+        } else {
+            both(*found, one);
+        }
+    }
+}
+
+void mergeState(json& mine, const json& theirs)
+{
+    mergeBy(mine["tokens"], theirs.at("tokens"), "prepared", [](json& kept, const json& other) {
+        if (rankOf(other.at("state")) > rankOf(kept.at("state"))) {
+            kept = other;
+        }
+    });
+    mergeBy(mine["journal"], theirs.at("journal"), "opId", [](json& kept, const json& other) {
+        if (!other.at("open").get<bool>()) {
+            kept["open"] = false;
+        }
+    });
+    mergeBy(mine["deposits"], theirs.at("deposits"), "claimSecret", [](json& kept, const json& other) {
+        if (!kept.contains("depositId") && other.contains("depositId")) {
+            kept = other;
+        }
+    });
+    mergeBy(mine["names"], theirs.at("names"), "name", [](json& kept, const json& other) {
+        if (other.at("expiresAt").get<std::uint64_t>() > kept.at("expiresAt").get<std::uint64_t>()) {
+            kept = other;
+        }
+    });
+}
+
+}  // namespace
+
+RegistryRefused::RegistryRefused(std::string code, const std::string& message, json detail)
+    : std::runtime_error(message), code_(std::move(code)), detail_(std::move(detail))
+{
+}
+
+const std::string& RegistryRefused::code() const
+{
+    return code_;
+}
+
+const json& RegistryRefused::detail() const
+{
+    return detail_;
+}
+
+std::vector<std::uint64_t> splitIntoDenominations(std::uint64_t valueUsd, std::vector<std::uint64_t> available)
+{
+    std::sort(available.rbegin(), available.rend());
+    std::vector<std::uint64_t> parts;
+    for (const std::uint64_t value : available) {
+        while (valueUsd >= value) {
+            parts.push_back(value);
+            valueUsd -= value;
+        }
+    }
+    if (valueUsd != 0) {
+        throw RegistryRefused("KEY", "the token keys issuing now cannot make this sum", nullptr);
+    }
+    return parts;
+}
+
+RegistryWallet::RegistryWallet(SecretBytes nameSeed, RegistryLink link, WalletStore store)
+    : nameSeed_(std::move(nameSeed)), link_(std::move(link)), store_(std::move(store))
+{
+    const std::optional<Bytes> saved = store_.load();
+    state_ = saved.has_value() ? parseCanonicalCbor(*saved) : emptyState();
+}
+
+void RegistryWallet::save()
+{
+    store_.save(canonicalCbor(state_));
+}
+
+const CheckedHead& RegistryWallet::masterHead()
+{
+    const std::optional<Bytes> body = link_.get(link_.readHosts.front(), "/api/head");
+    if (!body.has_value()) {
+        throw RegistryUnavailable("the registry's master does not answer");
+    }
+    head_ = checkSignedHead(*body, link_.root, link_.clock());
+    if (head_->head.rules != kKnownRulesVersion) {
+        throw RegistryRefused("RULES", "the registry runs rules this app does not know", nullptr);
+    }
+    return *head_;
+}
+
+json RegistryWallet::ask(const std::string& op, const json& body)
+{
+    const CheckedHead& head = masterHead();
+    const Key reply = Key::generateSealing();
+    const Bytes request = encodeChannelRequest(ChannelRequest{op, body, reply.publicDer()});
+    const Bytes sealed = hybrid::seal(padMessage(request), Key::fromPublicDer(head.cert.channel), {});
+    const std::optional<Bytes> answer = link_.postSealed(sealed);
+    if (!answer.has_value()) {
+        throw RegistryUnavailable("the registry's master gave no answer");
+    }
+    const SecretBytes opened = hybrid::unseal(*answer, reply);
+    const ChannelAnswer decoded = decodeChannelAnswer(unpadMessage(opened.bytes()));
+    if (!decoded.ok.has_value()) {
+        throw RegistryRefused(decoded.error, decoded.message, decoded.detail);
+    }
+    return *decoded.ok;
+}
+
+std::vector<DenomKeyBody> RegistryWallet::issuingKeys()
+{
+    const std::uint64_t now = link_.clock();
+    const std::optional<Bytes> keysBody = link_.get(link_.readHosts.front(), "/api/keys");
+    if (!keysBody.has_value()) {
+        throw RegistryUnavailable("the registry's master does not name its token keys");
+    }
+    std::vector<DenomKeyBody> keys;
+    for (const json& one : parseCanonicalCbor(*keysBody)) {
+        const RootSigned doc = rootDocFromJson(one.at("doc"));
+        if (one.at("stopped").get<bool>() || !verifyBody(link_.root, kDenomKeyDomain, doc.body, doc.sig)) {
+            continue;
+        }
+        DenomKeyBody key = decodeDenomKeyBody(doc.body);
+        if (key.issueFrom <= now && now < key.issueUntil) {
+            keys.push_back(std::move(key));
+        }
+    }
+    return keys;
+}
+
+std::vector<std::uint64_t> RegistryWallet::issuingValues()
+{
+    std::vector<std::uint64_t> values;
+    for (const DenomKeyBody& key : issuingKeys()) {
+        values.push_back(key.valueUsd);
+    }
+    return values;
+}
+
+json RegistryWallet::tokenJsonOf(const Bytes& prepared) const
+{
+    for (const json& token : state_.at("tokens")) {
+        if (bytesOf(token.at("prepared")) == prepared) {
+            return {{"keyId", token.at("keyId")}, {"prepared", token.at("prepared")}, {"sig", token.at("sig")}};
+        }
+    }
+    throw std::logic_error("registry wallet: no such token");
+}
+
+json RegistryWallet::runJournaled(const std::string& op, json body, const std::vector<Bytes>& inputs,
+    const std::vector<std::uint64_t>& outputs)
+{
+    const Bytes opId = randomBytes(kOpIdBytes);
+    body["opId"] = binary(opId);
+    json journalOutputs = json::array();
+    if (op == "deposit.redeem" || op == "token.exchange") {
+        const std::vector<DenomKeyBody> keys = issuingKeys();
+        json blinded = json::array();
+        for (const std::uint64_t value : outputs) {
+            const auto issuing = std::find_if(
+                keys.begin(), keys.end(), [value](const DenomKeyBody& key) { return key.valueUsd == value; });
+            if (issuing == keys.end()) {
+                throw RegistryRefused("KEY", "no token key issues " + std::to_string(value) + " USD now", nullptr);
+            }
+            const blindrsa::PublicKey pub = blindrsa::PublicKey::fromDer(issuing->spki);
+            const blindrsa::Blinded made = blindrsa::blind(pub, randomBytes(kSerialBytes));
+            blinded.push_back({{"keyId", binary(issuing->keyId)}, {"msg", binary(made.message)}});
+            journalOutputs.push_back({{"keyId", binary(issuing->keyId)}, {"spki", binary(issuing->spki)},
+                {"value", value}, {"prepared", binary(made.prepared)}, {"inverse", binary(made.inverse.bytes())}});
+        }
+        body["blinded"] = blinded;
+    }
+    json inputList = json::array();
+    if (op == "token.exchange" || op == "slot.buy" || op == "slot.renew") {
+        json tokens = json::array();
+        for (const Bytes& prepared : inputs) {
+            tokens.push_back(tokenJsonOf(prepared));
+            inputList.push_back(binary(prepared));
+            for (json& token : state_["tokens"]) {
+                if (bytesOf(token.at("prepared")) == prepared) {
+                    token["state"] = kPending;
+                    token["opId"] = binary(opId);
+                }
+            }
+        }
+        body["tokens"] = tokens;
+    }
+    state_["journal"].push_back({{"opId", binary(opId)}, {"op", op}, {"body", body}, {"inputs", inputList},
+        {"outputs", journalOutputs}, {"open", true}});
+    save();
+    return sendEntry(state_["journal"].back());
+}
+
+json RegistryWallet::sendEntry(json& entry)
+{
+    const auto settleInputs = [&](const std::optional<std::size_t> spentIndex, const bool done) {
+        const json& inputs = entry.at("inputs");
+        for (std::size_t i = 0; i < inputs.size(); ++i) {
+            const Bytes prepared = bytesOf(inputs[i]);
+            for (json& token : state_["tokens"]) {
+                if (bytesOf(token.at("prepared")) == prepared) {
+                    token["state"] = done || spentIndex == i ? kSpent : kHeld;
+                    token.erase("opId");
+                }
+            }
+        }
+    };
+    json answer;
+    try {
+        answer = ask(entry.at("op").get<std::string>(), entry.at("body"));
+    } catch (const RegistryRefused& refused) {
+        std::optional<std::size_t> spentIndex;
+        if (refused.code() == "SPENT" && refused.detail().is_object() && refused.detail().contains("index")) {
+            spentIndex = refused.detail().at("index").get<std::size_t>();
+        }
+        settleInputs(spentIndex, false);
+        entry["open"] = false;
+        entry.erase("body");
+        entry["inputs"] = json::array();
+        entry["outputs"] = json::array();
+        save();
+        throw;
+    }
+    const json& outputs = entry.at("outputs");
+    for (std::size_t i = 0; i < outputs.size(); ++i) {
+        const json& output = outputs[i];
+        const blindrsa::PublicKey pub = blindrsa::PublicKey::fromDer(bytesOf(output.at("spki")));
+        const blindrsa::Blinded blinded{bytesOf(output.at("prepared")), {}, SecretBytes(bytesOf(output.at("inverse")))};
+        const Bytes sig = blindrsa::finalize(pub, blinded, bytesOf(answer.at("sigs").at(i)));
+        const bool known = std::any_of(state_["tokens"].begin(), state_["tokens"].end(),
+            [&output](const json& token) { return token.at("prepared") == output.at("prepared"); });
+        if (known) {
+            continue;
+        }
+        state_["tokens"].push_back({{"keyId", output.at("keyId")}, {"prepared", output.at("prepared")},
+            {"sig", binary(sig)}, {"value", output.at("value")}, {"state", kHeld}});
+    }
+    settleInputs(std::nullopt, true);
+    entry["open"] = false;
+    entry["outputs"] = json::array();
+    const bool madeCell = entry.at("op") == "deposit.redeem" && entry.at("body").contains("cell");
+    if (entry.at("op") == "deposit.open") {
+        const Bytes signedBody = bytesOf(answer.at("body"));
+        const json opened = parseCanonicalCbor(signedBody);
+        for (json& deposit : state_["deposits"]) {
+            if (deposit.at("opId") == entry.at("opId")) {
+                deposit["depositId"] = opened.at("depositId");
+                deposit["address"] = opened.at("address");
+            }
+        }
+    }
+    if (madeCell) {
+        state_["cellSeq"] = 1;
+    }
+    entry.erase("body");
+    entry["inputs"] = json::array();
+    save();
+    return answer;
+}
+
+DepositView RegistryWallet::openDeposit()
+{
+    const std::lock_guard lock(mutex_);
+    const Bytes claimSecret = randomBytes(kClaimSecretBytes);
+    const Bytes claim = sha256(claimSecret);
+    const std::uint64_t nonce = solvePuzzle(claim, kDepositPuzzleBits, link_.puzzleThreads);
+    const Bytes opId = randomBytes(kOpIdBytes);
+    state_["deposits"].push_back({{"claimSecret", binary(claimSecret)}, {"opId", binary(opId)}});
+    const json body = {{"opId", binary(opId)}, {"claim", binary(claim)}, {"nonce", nonce}};
+    state_["journal"].push_back({{"opId", binary(opId)}, {"op", "deposit.open"}, {"body", body},
+        {"inputs", json::array()}, {"outputs", json::array()}, {"open", true}});
+    save();
+    (void)sendEntry(state_["journal"].back());
+    for (const json& deposit : state_.at("deposits")) {
+        if (bytesOf(deposit.at("opId")) == opId) {
+            return depositState(bytesOf(deposit.at("depositId")));
+        }
+    }
+    throw std::logic_error("registry wallet: the opened deposit is gone");
+}
+
+DepositView RegistryWallet::depositState(const Bytes& depositId)
+{
+    const std::lock_guard lock(mutex_);
+    for (const json& deposit : state_.at("deposits")) {
+        if (!deposit.contains("depositId") || bytesOf(deposit.at("depositId")) != depositId) {
+            continue;
+        }
+        const json answer = ask("deposit.state",
+            {{"depositId", deposit.at("depositId")}, {"claimSecret", deposit.at("claimSecret")}});
+        return DepositView{depositId, answer.at("address").get<std::string>(),
+            answer.at("creditedMicroUsd").get<std::uint64_t>(), answer.at("redeemedMicroUsd").get<std::uint64_t>(),
+            answer.at("cellMade").get<bool>()};
+    }
+    throw RegistryRefused("REFUSED", "no such deposit in this wallet", nullptr);
+}
+
+std::vector<DepositView> RegistryWallet::deposits()
+{
+    const std::lock_guard lock(mutex_);
+    std::vector<DepositView> views;
+    for (const json& deposit : state_.at("deposits")) {
+        if (deposit.contains("depositId")) {
+            views.push_back(DepositView{bytesOf(deposit.at("depositId")), deposit.at("address").get<std::string>()});
+        }
+    }
+    return views;
+}
+
+bool RegistryWallet::hasCell() const
+{
+    const std::lock_guard lock(mutex_);
+    return state_.at("cellSeq").get<std::uint64_t>() > 0;
+}
+
+std::uint64_t RegistryWallet::redeem(const Bytes& depositId)
+{
+    const std::lock_guard lock(mutex_);
+    const DepositView view = depositState(depositId);
+    const std::uint64_t fee = hasCell() ? 0 : kCellFeeUsd;
+    const std::uint64_t wholeUsd = (view.creditedMicroUsd - view.redeemedMicroUsd) / kMicroUsdPerUsd;
+    if (wholeUsd < fee || (wholeUsd == fee && fee == 0)) {
+        throw RegistryRefused("FUNDS", "the deposit holds no whole dollar to take", nullptr);
+    }
+    json body;
+    for (const json& deposit : state_.at("deposits")) {
+        if (deposit.contains("depositId") && bytesOf(deposit.at("depositId")) == depositId) {
+            body = {{"depositId", deposit.at("depositId")}, {"claimSecret", deposit.at("claimSecret")}};
+        }
+    }
+    if (fee != 0) {
+        const CellKeys keys = cellKeys(nameSeed_);
+        const SealedBox box = sealCell(keys.sealSeed, keys.cellId, 1, canonicalCbor(state_));
+        body["cell"] = {{"cellKey", ownerKeyJson(publicKeyOf(keys.signer))}, {"salt", binary(box.salt)},
+            {"ct", binary(box.ct)},
+            {"sig", signatureJson(signBody(keys.signer, kCellDomain, cellSigned(keys.cellId, 1, box)))}};
+    }
+    (void)runJournaled("deposit.redeem", body, {}, splitIntoDenominations(wholeUsd - fee, issuingValues()));
+    writeCell();
+    return wholeUsd - fee;
+}
+
+std::uint64_t RegistryWallet::balanceUsd() const
+{
+    const std::lock_guard lock(mutex_);
+    std::uint64_t total = 0;
+    for (const json& token : state_.at("tokens")) {
+        if (token.at("state") == kHeld) {
+            total += token.at("value").get<std::uint64_t>();
+        }
+    }
+    return total;
+}
+
+std::vector<Bytes> RegistryWallet::pickExact(const std::uint64_t valueUsd)
+{
+    std::vector<std::pair<std::uint64_t, Bytes>> held;
+    for (const json& token : state_.at("tokens")) {
+        if (token.at("state") == kHeld) {
+            held.emplace_back(token.at("value").get<std::uint64_t>(), bytesOf(token.at("prepared")));
+        }
+    }
+    std::vector<std::optional<std::pair<std::size_t, std::uint64_t>>> reach(valueUsd + 1);
+    std::vector<bool> reached(valueUsd + 1, false);
+    reached[0] = true;
+    for (std::size_t i = 0; i < held.size(); ++i) {
+        for (std::uint64_t sum = valueUsd; sum + 1 > held[i].first; --sum) {
+            if (!reached[sum] && reached[sum - held[i].first]) {
+                reached[sum] = true;
+                reach[sum] = std::make_pair(i, sum - held[i].first);
+            }
+            if (sum == held[i].first) {
+                break;
+            }
+        }
+    }
+    if (!reached[valueUsd]) {
+        return {};
+    }
+    std::vector<Bytes> picked;
+    for (std::uint64_t sum = valueUsd; sum != 0; sum = reach[sum]->second) {
+        picked.push_back(held[reach[sum]->first].second);
+    }
+    return picked;
+}
+
+std::vector<Bytes> RegistryWallet::pay(const std::uint64_t valueUsd)
+{
+    std::vector<Bytes> exact = pickExact(valueUsd);
+    if (!exact.empty()) {
+        return exact;
+    }
+    if (balanceUsd() < valueUsd) {
+        throw RegistryRefused("FUNDS", "the wallet holds less than the price", {{"priceUsd", valueUsd}});
+    }
+    std::vector<std::pair<std::uint64_t, Bytes>> held;
+    for (const json& token : state_.at("tokens")) {
+        if (token.at("state") == kHeld) {
+            held.emplace_back(token.at("value").get<std::uint64_t>(), bytesOf(token.at("prepared")));
+        }
+    }
+    std::sort(held.begin(), held.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
+    std::vector<Bytes> inputs;
+    std::uint64_t sum = 0;
+    for (const auto& [value, prepared] : held) {
+        if (sum >= valueUsd) {
+            break;
+        }
+        inputs.push_back(prepared);
+        sum += value;
+    }
+    const std::vector<std::uint64_t> available = issuingValues();
+    std::vector<std::uint64_t> outputs = splitIntoDenominations(valueUsd, available);
+    for (const std::uint64_t change : splitIntoDenominations(sum - valueUsd, available)) {
+        outputs.push_back(change);
+    }
+    (void)runJournaled("token.exchange", json::object(), inputs, outputs);
+    exact = pickExact(valueUsd);
+    if (exact.empty()) {
+        throw std::logic_error("registry wallet: change did not make the price");
+    }
+    return exact;
+}
+
+Leaf RegistryWallet::currentLeaf(const NameSlot& slot)
+{
+    const NameAnswer answer = resolveSlot(slot, link_.readHosts, link_.get, link_.root, link_.clock());
+    if (!answer.leaf.has_value() || !answer.leaf->term.has_value()) {
+        throw RegistryRefused("REFUSED", "no one holds this name", nullptr);
+    }
+    return *answer.leaf;
+}
+
+void RegistryWallet::noteName(
+    const AliasQuery& name, const std::uint32_t n, const std::uint64_t expiresAt, const std::optional<bool> bound)
+{
+    for (json& held : state_["names"]) {
+        if (held.at("name") == name.name) {
+            held["word"] = name.word;
+            held["n"] = n;
+            held["expiresAt"] = expiresAt;
+            if (bound.has_value()) {
+                held["bound"] = *bound;
+            }
+            save();
+            return;
+        }
+    }
+    state_["names"].push_back(
+        {{"name", name.name}, {"word", name.word}, {"n", n}, {"expiresAt", expiresAt}, {"bound", bound.value_or(false)}});
+    save();
+}
+
+void RegistryWallet::buy(const AliasQuery& name, const std::uint64_t years)
+{
+    const std::lock_guard lock(mutex_);
+    if (!hasCell()) {
+        throw RegistryRefused("NO_CELL", "the account's cell comes with its first deposit", nullptr);
+    }
+    const NameSlot slot = deriveSlot(name);
+    const Identity owner = ownerIdentity(nameSeed_, slot.slot, 0);
+    (void)masterHead();
+    const std::vector<Bytes> tokens = pay(priceOf(kFirstPrices, slot.slot.length) * years);
+    (void)runJournaled("slot.buy", withSlot({{"ownerKey", ownerKeyJson(publicKeyOf(owner))}, {"years", years}}, slot.slot),
+        tokens, {});
+    noteName(name, 0, currentLeaf(slot).term->expiresAt, false);
+    writeCell();
+}
+
+void RegistryWallet::renew(const AliasQuery& name, const std::uint64_t years)
+{
+    const std::lock_guard lock(mutex_);
+    const NameSlot slot = deriveSlot(name);
+    const Leaf leaf = currentLeaf(slot);
+    const std::vector<Bytes> tokens = pay(leaf.term->priceUsd * years);
+    (void)runJournaled("slot.renew", withSlot({{"years", years}}, slot.slot), tokens, {});
+    noteName(name, 0, currentLeaf(slot).term->expiresAt, std::nullopt);
+    writeCell();
+}
+
+void RegistryWallet::bind(const AliasQuery& name, const std::optional<std::string>& descriptor)
+{
+    const std::lock_guard lock(mutex_);
+    const NameSlot slot = deriveSlot(name);
+    const Leaf leaf = currentLeaf(slot);
+    const Identity owner = ownerIdentity(nameSeed_, slot.slot, 0);
+    if (leaf.term->owner != publicKeyOf(owner)) {
+        throw RegistryRefused("REFUSED", "this account does not hold the name", nullptr);
+    }
+    const std::uint64_t seq = leaf.lastSeq + 1;
+    const SealedBox box = sealRecord(slot.bindingKey, slot.slot, seq, keyIdOf(publicKeyOf(owner)), descriptor);
+    const Record record{seq, box, signBody(owner, kRecordDomain, recordSigned(slot.slot, seq, box))};
+    (void)runJournaled("slot.record", withSlot({{"record", recordToJson(record)}}, slot.slot), {}, {});
+    noteName(name, 0, leaf.term->expiresAt, descriptor.has_value());
+    writeCell();
+}
+
+OwnerKey RegistryWallet::receivingKey(const AliasQuery& name) const
+{
+    return publicKeyOf(ownerIdentity(nameSeed_, deriveSlot(name).slot, 0));
+}
+
+Bytes RegistryWallet::offer(const AliasQuery& name, const OwnerKey& to, const std::uint64_t expiresAt)
+{
+    const std::lock_guard lock(mutex_);
+    const NameSlot slot = deriveSlot(name);
+    const Leaf leaf = currentLeaf(slot);
+    const Identity owner = ownerIdentity(nameSeed_, slot.slot, 0);
+    const Bytes body
+        = encodeOfferBody(OfferBody{slot.slot, leaf.term->logIndex, keyIdOf(publicKeyOf(owner)), to, expiresAt});
+    const Offer made{body, signBody(owner, kOfferDomain, body)};
+    (void)runJournaled("slot.offer", withSlot({{"offer", offerToJson(made)}}, slot.slot), {}, {});
+    return canonicalCbor(offerToJson(made));
+}
+
+void RegistryWallet::revokeOffer(const AliasQuery& name)
+{
+    const std::lock_guard lock(mutex_);
+    const NameSlot slot = deriveSlot(name);
+    const Leaf leaf = currentLeaf(slot);
+    const Identity owner = ownerIdentity(nameSeed_, slot.slot, 0);
+    (void)runJournaled("slot.offer",
+        withSlot({{"revoke", signatureJson(signBody(owner, kRevokeDomain, revokeSigned(slot.slot, leaf.term->logIndex)))}},
+            slot.slot),
+        {}, {});
+}
+
+void RegistryWallet::accept(const AliasQuery& name, const Bytes& offerBytes)
+{
+    const std::lock_guard lock(mutex_);
+    if (!hasCell()) {
+        throw RegistryRefused("NO_CELL", "the account's cell comes with its first deposit", nullptr);
+    }
+    const NameSlot slot = deriveSlot(name);
+    const Offer offer = offerFromJson(parseCanonicalCbor(offerBytes));
+    const Identity next = ownerIdentity(nameSeed_, slot.slot, 0);
+    if (decodeOfferBody(offer.body).to != publicKeyOf(next) || decodeOfferBody(offer.body).slot != slot.slot) {
+        throw RegistryRefused("REFUSED", "the offer is not for this account and name", nullptr);
+    }
+    (void)runJournaled("slot.accept",
+        withSlot({{"offer", offerToJson(offer)}, {"accept", signatureJson(signBody(next, kAcceptDomain, offer.body))}},
+            slot.slot),
+        {}, {});
+    noteName(name, 0, currentLeaf(slot).term->expiresAt, false);
+    writeCell();
+}
+
+std::vector<HeldName> RegistryWallet::names() const
+{
+    const std::lock_guard lock(mutex_);
+    std::vector<HeldName> out;
+    for (const json& held : state_.at("names")) {
+        out.push_back(HeldName{held.at("name").get<std::string>(), held.at("word").get<std::string>(),
+            held.at("n").get<std::uint32_t>(), held.at("expiresAt").get<std::uint64_t>(), held.at("bound").get<bool>()});
+    }
+    return out;
+}
+
+std::size_t RegistryWallet::resumeOpen()
+{
+    const std::lock_guard lock(mutex_);
+    std::size_t settled = 0;
+    for (json& entry : state_["journal"]) {
+        if (!entry.at("open").get<bool>()) {
+            continue;
+        }
+        try {
+            (void)sendEntry(entry);
+        } catch (const RegistryRefused&) {
+        }
+        ++settled;
+    }
+    return settled;
+}
+
+void RegistryWallet::writeCell()
+{
+    const std::lock_guard lock(mutex_);
+    const CellKeys keys = cellKeys(nameSeed_);
+    while (true) {
+        const std::uint64_t seq = state_.at("cellSeq").get<std::uint64_t>() + 1;
+        const SealedBox box = sealCell(keys.sealSeed, keys.cellId, seq, canonicalCbor(state_));
+        const json body = {{"opId", binary(randomBytes(kOpIdBytes))}, {"cellId", binary(keys.cellId)}, {"seq", seq},
+            {"salt", binary(box.salt)}, {"ct", binary(box.ct)},
+            {"sig", signatureJson(signBody(keys.signer, kCellDomain, cellSigned(keys.cellId, seq, box)))}};
+        try {
+            (void)ask("cell.put", body);
+            state_["cellSeq"] = seq;
+            save();
+            return;
+        } catch (const RegistryRefused& refused) {
+            if (refused.code() != "CELL_SEQ") {
+                throw;
+            }
+            const Cell current = decodeCell(bytesOf(refused.detail().at("cell")));
+            const std::optional<SecretBytes> opened = openCell(keys.sealSeed, keys.cellId, current.seq, current.box);
+            if (!opened.has_value()) {
+                throw RegistryConflict("the account's cell does not open");
+            }
+            mergeState(state_, parseCanonicalCbor(opened->bytes()));
+            state_["cellSeq"] = current.seq;
+            save();
+        }
+    }
+}
+
+bool RegistryWallet::restoreFromCell()
+{
+    const std::lock_guard lock(mutex_);
+    const CellKeys keys = cellKeys(nameSeed_);
+    const CellAnswer answer = readCell(keys.cellId, link_.readHosts, link_.get, link_.root, link_.clock());
+    if (!answer.cell.has_value()) {
+        return false;
+    }
+    const std::optional<SecretBytes> opened = openCell(keys.sealSeed, keys.cellId, answer.cell->seq, answer.cell->box);
+    if (!opened.has_value()) {
+        throw RegistryConflict("the account's cell does not open");
+    }
+    mergeState(state_, parseCanonicalCbor(opened->bytes()));
+    state_["cellSeq"] = std::max(state_.at("cellSeq").get<std::uint64_t>(), answer.cell->seq);
+    save();
+    return true;
+}
+
+}  // namespace bazarish::registry

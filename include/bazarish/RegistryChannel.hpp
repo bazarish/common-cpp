@@ -13,6 +13,15 @@ namespace bazarish::registry {
 // Every sealed message is padded to the smallest of these that holds it.
 inline constexpr std::size_t kChannelBuckets[] = {4 * 1024, 16 * 1024, 128 * 1024};
 inline constexpr std::size_t kOpIdBytes = 32;
+inline constexpr char kReceiptDomain[] = "bazarish registry receipt v1";
+inline constexpr char kDepositDomain[] = "bazarish registry deposit v1";
+inline constexpr char kCreditDomain[] = "bazarish registry credit v1";
+
+inline constexpr std::size_t kDepositIdBytes = 16;
+inline constexpr std::size_t kClaimSecretBytes = 32;
+inline constexpr std::size_t kSerialBytes = 32;
+inline constexpr std::uint32_t kDepositPuzzleBits = 10;
+inline constexpr std::uint64_t kMicroUsdPerUsd = 1'000'000;
 
 Bytes padMessage(const Bytes& message);
 Bytes unpadMessage(const Bytes& padded);

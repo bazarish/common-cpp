@@ -6,6 +6,7 @@
 #include "bazarish/Bytes.hpp"
 #include "bazarish/RegistryBox.hpp"
 #include "bazarish/RegistryKeys.hpp"
+#include "bazarish/SparseMerkle.hpp"
 
 #include <nlohmann/json.hpp>
 
@@ -22,6 +23,8 @@ inline constexpr char kOfferDomain[] = "bazarish registry offer v1";
 inline constexpr char kAcceptDomain[] = "bazarish registry accept v1";
 inline constexpr char kRevokeDomain[] = "bazarish registry revoke v1";
 inline constexpr char kCellDomain[] = "bazarish registry cell v1";
+inline constexpr std::size_t kReceiptIdBytes = 32;
+
 inline constexpr char kHeadDomain[] = "bazarish registry head v1";
 inline constexpr char kHeadKeyDomain[] = "bazarish registry head key v1";
 inline constexpr char kDenomKeyDomain[] = "bazarish registry denom key v1";
@@ -234,6 +237,9 @@ struct Update {
     std::vector<Bytes> leaves;
     std::vector<Bytes> cells;
 };
+
+nlohmann::json proofJson(const SparseProof& proof);
+SparseProof proofFromJson(const nlohmann::json& value);
 
 Bytes encodeUpdate(const Update& update);
 Update decodeUpdate(const Bytes& bytes);
