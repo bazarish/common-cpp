@@ -18,6 +18,8 @@ constexpr std::size_t kMaxKnownDevices = 32;
 // All but the media and text of the heaviest picture or file message, as TestDeliveryPass weighs it.
 constexpr std::size_t kMediaMessageReserveBytes = 18356;
 constexpr std::size_t kMaxMediaBytes = kMaxSealedBodyBytes - kMediaMessageReserveBytes;
+constexpr std::size_t kBytesPerKiB = 1024;
+constexpr std::size_t kMaxMediaKiB = kMaxMediaBytes / kBytesPerKiB;
 constexpr std::size_t kMaxPendingContactRequests = 30;
 
 constexpr std::size_t kMaxContactRequestBytes = 33966;
