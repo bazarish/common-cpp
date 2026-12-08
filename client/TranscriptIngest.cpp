@@ -376,7 +376,7 @@ bool TranscriptIngest::takeIn(const IncomingMessage& message)
     m.attMime = message.attachmentMime;
     m.attSize = static_cast<std::int64_t>(message.attachmentSize);
     m.attDurationMs = message.attachmentDurationMs;
-    m.attRef = message.attachmentRef;
+    m.attRef = message.storyRef.empty() ? message.attachmentRef : message.storyRef;
     m.keyboard = message.keyboardJson;
     m.partOf = message.partOf;
     if (type == kTypeSeed) {

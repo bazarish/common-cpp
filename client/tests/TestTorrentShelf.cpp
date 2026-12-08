@@ -42,6 +42,8 @@ constexpr std::size_t kCrowdedFiles = 2200;
 constexpr std::size_t kLongNameBytes = 230;
 // Longer than one poll of the shelf.
 constexpr std::chrono::seconds kPollWindow{3};
+constexpr std::chrono::seconds kCopyRemovalWait{5};
+constexpr std::chrono::milliseconds kCopyRemovalPoll{50};
 // The shelf checks seeded data once a minute.
 constexpr std::chrono::seconds kDataCheckReach{90};
 // Past a plain fetch's few minutes of seeding and short of the sender's hour.
@@ -357,7 +359,8 @@ try {
 
         const std::filesystem::path kept = fetcherVault->fileFor("v1");
         const auto keep = [&]() {
-            fetcher.fetchMedia("v1", "alice", shared.ticket, "report.bin", shared.sha256, shared.size, kept);
+            fetcher.fetchMedia(
+                "v1", "alice", shared.ticket, "report.bin", shared.sha256, shared.size, kept, TorrentReach::ePublic);
         };
         keep();
         const std::int64_t firstAdded = itemOf(fetcher, "v1")->addedAtMs;
@@ -978,7 +981,7 @@ try {
         const std::filesystem::path stored = vault->fileFor("r3");
         const auto sendClip = [&]() {
             resending.shareStored("r3", "bob", [&]() { return localFiles()->stream(clip.string()); }, "clip.bin",
-                clipKey, stored, true);
+                clipKey, stored, true, TorrentReach::ePublic);
         };
         const std::optional<SharedFile> clipFirst = sentAgain("r3", sendClip);
         CHECK(clipFirst && clipFirst->sha256 == toHex(sha256(plain)));
@@ -992,6 +995,29 @@ try {
         CHECK(sourceGone && sourceGone->sha256 == clipFirst->sha256);
         CHECK(readAll(stored) == storedBytes && std::filesystem::last_write_time(stored) == storedAt);
         std::printf("TestTorrentShelf: a video sent again comes from its stored copy, its source unread\n");
+
+        const std::filesystem::path copyFolder = dir.path() / "converted-job";
+        std::filesystem::create_directories(copyFolder);
+        const std::filesystem::path copy = copyFolder / "clip.mp4";
+        overwrite(copy, plain);
+        const SecretBytes copyKey = freshKey();
+        const std::optional<SharedFile> fromCopy = sentAgain("r4", [&]() {
+            resending.shareStored("r4", "bob",
+                [&]() { return readThenRemove(localFiles()->stream(copy.string()), copy); }, "clip.mp4", copyKey,
+                vault->fileFor("r4"), true, TorrentReach::ePublic);
+        });
+        CHECK(fromCopy && fromCopy->sha256 == toHex(sha256(plain)));
+        const auto copyGoneBy = std::chrono::steady_clock::now() + kCopyRemovalWait;
+        while (std::filesystem::exists(copyFolder) && std::chrono::steady_clock::now() < copyGoneBy) {
+            std::this_thread::sleep_for(kCopyRemovalPoll);
+        }
+        CHECK(!std::filesystem::exists(copyFolder));
+        CHECK(sentAgain("r4", [&]() {
+            resending.shareStored("r4", "bob",
+                [&]() { return readThenRemove(localFiles()->stream(copy.string()), copy); }, "clip.mp4", copyKey,
+                vault->fileFor("r4"), true, TorrentReach::ePublic);
+        }).has_value());
+        std::printf("TestTorrentShelf: a converted copy is removed with its folder once stored\n");
     }
 
     {

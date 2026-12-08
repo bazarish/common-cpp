@@ -48,6 +48,9 @@ std::shared_ptr<const FileSource> localFiles();
 // Leaves the stream at its start.
 std::uint64_t streamLength(std::istream& in);
 
+// The copy sits alone in a directory of its own; both go once the stream closes.
+std::shared_ptr<std::istream> readThenRemove(std::unique_ptr<std::istream> stream, const std::filesystem::path& copy);
+
 class FileOutput {
 public:
     virtual ~FileOutput() = default;

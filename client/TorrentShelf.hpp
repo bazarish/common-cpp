@@ -61,6 +61,9 @@ struct SharedFile {
 
 enum class DataLoss { eNone, eMissing, eChanged };
 
+// A peers-only torrent is announced on no DHT and no tracker: its peers come from its ticket.
+enum class TorrentReach { ePublic, ePeersOnly };
+
 struct TorrentItem {
     std::string id;
     // The chat the torrent came with, empty for one added in Downloads.
@@ -106,7 +109,7 @@ public:
     using PersistFn = std::function<void(const std::string&)>;
     using SharedFn = std::function<void(const std::string& fileId, const std::optional<SharedFile>& shared)>;
     using AskSeedFn = std::function<void(const std::string& peer, const std::string& infoHash)>;
-    using SourceFn = std::function<std::unique_ptr<std::istream>()>;
+    using SourceFn = std::function<std::shared_ptr<std::istream>()>;
 
     // onShared is told on the shelf's thread once a shared file is seeded, or with nothing when it cannot be;
     // askSeed, when a file fetched from a chat has no peers, to ask that chat to seed it.
@@ -124,9 +127,11 @@ public:
         const std::filesystem::path& path, const std::string& name, const SecretBytes& key);
     // A copy in the account's store, made from source unless one is there; with no key, a plain torrent.
     void shareStored(const std::string& fileId, const std::string& peer, const SourceFn& source,
-        const std::string& name, const SecretBytes& key, const std::filesystem::path& stored, bool faststart);
+        const std::string& name, const SecretBytes& key, const std::filesystem::path& stored, bool faststart,
+        TorrentReach reach);
     void fetchMedia(const std::string& fileId, const std::string& peer, const TorrentTicket& ticket,
-        const std::string& name, const std::string& sha256, std::uint64_t size, const std::filesystem::path& stored);
+        const std::string& name, const std::string& sha256, std::uint64_t size, const std::filesystem::path& stored,
+        TorrentReach reach);
     // A plain torrent of the file or folder, seeded while listed.
     void seed(const std::string& id, const std::filesystem::path& path);
     // dest is the file, or with files the folder they are saved in; mine, the account's own file, seeds as sent.
@@ -160,6 +165,7 @@ public:
     // Stops it and takes it off the list; a part not yet whole is deleted, a fetched file too with withData,
     // a shared one never. Gives its chat.
     std::optional<std::string> drop(const std::string& fileId, bool withData = false);
+    bool listed(const std::string& fileId);
     void dropAllFor(const std::string& peer);
 
 private:

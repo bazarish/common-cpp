@@ -394,6 +394,7 @@ constexpr int kPublishWaitSeconds = 180;
 constexpr char kTorrentsRow[] = "torrents";
 constexpr char kOfferedFilesRow[] = "offered-files";
 constexpr char kSeedersRow[] = "seeders";
+constexpr char kStoriesRow[] = "stories";
 constexpr char kGroupDhtKeysRow[] = "group-dht-keys";
 constexpr char kGroupDhtStateRow[] = "group-dht-state";
 
@@ -1166,6 +1167,7 @@ std::unique_ptr<Session> Session::open(
     session->client_->setAccountLabel(session->accountLabel());
     session->loadOfferedFiles();
     session->loadSeeders();
+    session->loadStories();
     session->files_ = std::move(files);
     session->restoreTorrents();
     session->loadOutbox();
@@ -3493,6 +3495,7 @@ void Session::applySettled(const std::uint64_t seq, const DeliveryOutcome& outco
         maybeSendAvatarToContact(entry.peer);
         maybeSendStatusToContact(entry.peer);
         offerPresenceSchedule(entry.peer);
+        sendActiveStoriesTo(entry.peer);
     }
     if (outcome.carriedRouting || entry.terms.tellsRouting || entry.establishes) {
         noteExchange(entry.peer);
@@ -3983,11 +3986,18 @@ void Session::acceptContactRequest(const std::string& peerFingerprint)
 
 void Session::sendMessage(const std::string& peerFingerprint, const std::string& text,
     const std::string& e2eId, const DeliveryWatch& watch, const std::string& replyTo,
-    const bool forwarded, const std::string& after)
+    const bool forwarded, const std::string& after, const std::string& story)
 {
+    if (story.size() > kMaxMessageIdBytes) {
+        throw std::invalid_argument("a story is named by its id, at most "
+            + std::to_string(kMaxMessageIdBytes) + " bytes");
+    }
     nlohmann::json inner = envelope("text", e2eId.empty() ? newMessageId() : e2eId, {
         {"text", text},
     });
+    if (!story.empty()) {
+        inner["story"] = story;
+    }
     addReferences(inner, replyTo, forwarded, after);
     sendContent(peerFingerprint, std::move(inner), watch, /*establishOnFirstReply=*/true, userAct());
 }
@@ -4150,7 +4160,8 @@ void Session::announceTransfer(const std::string& type, const std::string& peerF
     if (inPlace) {
         shelf.share(id, peerFingerprint, file, name, key);
     } else {
-        shelf.shareStored(id, peerFingerprint, sourceAt(location), name, key, fileVault_->fileFor(id), false);
+        shelf.shareStored(
+            id, peerFingerprint, sourceAt(location), name, key, fileVault_->fileFor(id), false, TorrentReach::ePublic);
     }
     pendingShares_[id] = std::move(pending);
 }
@@ -4158,6 +4169,14 @@ void Session::announceTransfer(const std::string& type, const std::string& peerF
 TorrentShelf::SourceFn Session::sourceAt(const std::string& location) const
 {
     return [files = files_, location] { return files->stream(location); };
+}
+
+std::shared_ptr<std::istream> Session::openSource(const std::string& location, const SourceCopy copy) const
+{
+    if (copy == SourceCopy::eOriginal) {
+        return files_->stream(location);
+    }
+    return readThenRemove(files_->stream(location), pathFromUtf8(location));
 }
 
 void Session::sendSharedFiles()
@@ -4168,6 +4187,15 @@ void Session::sendSharedFiles()
         shared.swap(transfers_->shared);
     }
     for (const auto& [id, file] : shared) {
+        if (pendingStories_.contains(id)) {
+            if (file.has_value()) {
+                storyBuilt(id, *file);
+            } else {
+                pendingStories_.at(id).failed = true;
+                persistStories();
+            }
+            continue;
+        }
         const auto found = pendingShares_.find(id);
         if (found == pendingShares_.end()) {
             continue;
@@ -4786,7 +4814,8 @@ void Session::emitTransferTo(TransferRegistry& registry, const TransferEvent& ev
     }
 }
 
-void Session::sendMedia(const std::string& peerFingerprint, const std::string& location, const std::string& type,
+void Session::sendMedia(const std::string& peerFingerprint, const std::string& location, const SourceCopy copy,
+    const std::string& type,
     const SecretBytes& key, const std::string& e2eId, const DeliveryWatch& watch, const std::string& replyTo,
     const bool forwarded, const std::string& after, const Bytes& poster)
 {
@@ -4805,7 +4834,7 @@ void Session::sendMedia(const std::string& peerFingerprint, const std::string& l
     }
     const std::string mime = guessMime(pathFromUtf8(name));
     if (!kept && name.size() <= kMaxMediaNameBytes) {
-        const std::unique_ptr<std::istream> in = files_->stream(location);
+        const std::shared_ptr<std::istream> in = openSource(location, copy);
         const std::uint64_t length = streamLength(*in);
         if (length <= kMaxMediaBytes) {
             Bytes whole(static_cast<std::size_t>(length));
@@ -4820,7 +4849,8 @@ void Session::sendMedia(const std::string& peerFingerprint, const std::string& l
             return;
         }
     }
-    torrentShelf().shareStored(id, peerFingerprint, sourceAt(location), name, key, stored, true);
+    torrentShelf().shareStored(id, peerFingerprint, [this, location, copy] { return openSource(location, copy); }, name,
+        key, stored, true, TorrentReach::ePublic);
     pendingShares_[id]
         = PendingShare{peerFingerprint, type, name, mime, watch, replyTo, forwarded, after, MediaExtras{{}, {}, poster}};
 }
@@ -4833,7 +4863,7 @@ void Session::requestMedia(const std::string& peerFingerprint, const std::string
         throw LocalError(LocalFailure::eFileGone, "this media was not offered by this contact");
     }
     torrentShelf().fetchMedia(e2eId, peerFingerprint, found->second.ticket, found->second.name,
-        found->second.sha256, found->second.size, fileVault_->fileFor(e2eId));
+        found->second.sha256, found->second.size, fileVault_->fileFor(e2eId), TorrentReach::ePublic);
 }
 
 void Session::requestFile(const std::string& peerFingerprint, const std::string& e2eId,
@@ -4899,7 +4929,7 @@ void Session::seedDownload(const std::string& location, const bool encrypted)
         }
         const std::string id = newMessageId();
         torrentShelf().shareStored(id, {}, sourceAt(location), files_->name(location), key, fileVault_->fileFor(id),
-            false);
+            false, TorrentReach::ePublic);
         return;
     }
     if (encrypted) {
@@ -5469,6 +5499,12 @@ std::vector<IncomingMessage> Session::takeIn(
                     if (type == "text" || type == "contact.request") {
                         message.contentType = type;
                         message.text = body.value("text", std::string());
+                        if (type == "text") {
+                            message.storyRef = body.value("story", std::string());
+                            if (message.storyRef.size() > kMaxMessageIdBytes) {
+                                message.storyRef.clear();
+                            }
+                        }
                     } else if (type == kTypeGroupState && message.group) {
                         message.contentType = type;
                     } else if (type == kTypeGroupReactions && message.group) {
@@ -5563,6 +5599,20 @@ std::vector<IncomingMessage> Session::takeIn(
                         message.contentType = type;
                         message.refId = body.value("ref", std::string());
                         message.text = body.value("text", std::string());
+                    } else if (type == "delete" && body.value("story", false)) {
+                        if (message.fromFingerprint == fingerprint()) {
+                            const std::string ref = body.at("ref").get<std::string>();
+                            if (storyBook().remove(fingerprint(), ref)) {
+                                dropStoryMedia(ref);
+                                persistStories();
+                                message.contentType = kTypeStory;
+                            }
+                        }
+                    } else if (type == "delete" && !message.sentByUs
+                        && storyBook().remove(message.fromFingerprint, body.value("ref", std::string()))) {
+                        dropStoryMedia(body.at("ref").get<std::string>());
+                        persistStories();
+                        message.contentType = kTypeStory;
                     } else if (type == "delete") {
                         message.contentType = type;
                         message.refId = body.value("ref", std::string());
@@ -5578,6 +5628,9 @@ std::vector<IncomingMessage> Session::takeIn(
                             bazarish::log::info("oversized reaction from {} ignored",
                                 bazarish::log::redact(message.fromFingerprint));
                             continue;
+                        }
+                        if (takeStoryReaction(message)) {
+                            message.contentType = kTypeStorySeen;
                         }
                     } else if (type == "call.invite" || type == "call.accept" || type == "call.decline"
                         || type == "call.end" || type == "call.ring" || type == "call.taken") {
@@ -5847,6 +5900,28 @@ std::vector<IncomingMessage> Session::takeIn(
                         message.timerSeconds = body.at("seconds").get<std::int64_t>();
                     } else if (type == "contact.accept") {
                         message.contentType = type;
+                    } else if (type == kTypeStory) {
+                        if (!fromOurselves && !message.sentByUs) {
+                            takeStory(message, body);
+                        }
+                    } else if (type == kTypeStorySeen) {
+                        if (!fromOurselves && !message.sentByUs
+                            && storyBook().addViewer(body.at("ref").get<std::string>(), message.fromFingerprint)) {
+                            persistStories();
+                            message.contentType = type;
+                            message.refId = body.at("ref").get<std::string>();
+                        }
+                    } else if (type == kTypeDeviceStory) {
+                        if (message.fromFingerprint == fingerprint()) {
+                            takeOwnStory(body);
+                            message.contentType = kTypeStory;
+                        }
+                    } else if (type == kTypeDeviceStorySeen) {
+                        if (message.fromFingerprint == fingerprint()
+                            && storyBook().markSeen(body.at("author").get<std::string>(), body.at("ref").get<std::string>())) {
+                            persistStories();
+                            message.contentType = kTypeStorySeen;
+                        }
                     } else if (type == kTypeSeed) {
                         message.contentType = type;
                         message.seedJson = body.at("seed").dump();
@@ -5862,6 +5937,7 @@ std::vector<IncomingMessage> Session::takeIn(
                         if (!fromOurselves && !message.sentByUs && sender != contacts_.end()
                             && sender->second.kind == AccountKind::eSeeder) {
                             takeSeederState(message, body);
+                            takeStorySeederState(message.fromFingerprint, seederStateFromJson(body));
                         }
                     } else if (type == kTypeFileSeed) {
                         message.contentType = type;
@@ -5978,6 +6054,7 @@ std::vector<IncomingMessage> Session::takeIn(
     }
 
     for (const std::string& peer : establishedPeers) {
+        sendActiveStoriesTo(peer);
         maybeSendAvatarToContact(peer);
         maybeSendStatusToContact(peer);
         offerPresenceSchedule(peer);
@@ -8609,5 +8686,565 @@ void Session::importAccount(const fs::path& bundleFile, const fs::path& accountF
     importAccountBytes(Bytes(sealed.begin(), sealed.end()), accountFile, password,
         atRestPassphrase);
 }
+
+StoryBook& Session::storyBook()
+{
+    if (!storyBook_.has_value()) {
+        loadStories();
+    }
+    return *storyBook_;
+}
+
+void Session::loadStories()
+{
+    if (!db_->has(kStoriesRow)) {
+        storyBook_.emplace(fingerprint());
+        return;
+    }
+    const nlohmann::json stored = parseJson(db_->text(kStoriesRow));
+    storyBook_.emplace(StoryBook::fromJson(fingerprint(), stored.at("book")));
+    for (const nlohmann::json& item : stored.at("pending")) {
+        PendingStory pending;
+        pending.story = storyFromJson(item.at("story"));
+        pending.name = item.at("name").get<std::string>();
+        pending.mime = item.at("mime").get<std::string>();
+        pending.infoHash = item.at("infoHash").get<std::string>();
+        pending.body = item.at("body");
+        pending.askedSeeders = item.at("asked").get<std::set<std::string>>();
+        pending.refusedBy = item.at("refused").get<std::set<std::string>>();
+        pending.failed = item.at("failed").get<bool>();
+        pendingStories_[pending.story.id] = std::move(pending);
+    }
+}
+
+void Session::persistStories() const
+{
+    nlohmann::json pending = nlohmann::json::array();
+    for (const auto& [id, held] : pendingStories_) {
+        pending.push_back({
+            {"story", storyToJson(held.story)},
+            {"name", held.name},
+            {"mime", held.mime},
+            {"infoHash", held.infoHash},
+            {"body", held.body},
+            {"asked", held.askedSeeders},
+            {"refused", held.refusedBy},
+            {"failed", held.failed},
+        });
+    }
+    db_->putText(kStoriesRow, nlohmann::json{{"book", storyBook_->toJson()}, {"pending", pending}}.dump());
+}
+
+std::vector<std::string> Session::storyAudienceNow(const StoryAudience& audience) const
+{
+    std::vector<std::string> peers;
+    for (const auto& [peer, contact] : contacts_) {
+        if (contact.kind == AccountKind::eUser && contact.issuedToThem && !contact.sendPass.empty()
+            && !contact.servingSealingB64.empty() && peer != fingerprint() && !isBlocked(peer)
+            && audience.takes(peer)) {
+            peers.push_back(peer);
+        }
+    }
+    return peers;
+}
+
+nlohmann::json Session::storyEnvelope(const Story& story) const
+{
+    return envelope(kTypeStory, story.id, storyPayload(story));
+}
+
+nlohmann::json Session::storyPayload(const Story& story) const
+{
+    nlohmann::json body = storyBody(story);
+    if (story.kind == StoryKind::eVideo) {
+        if (const std::optional<Bytes> poster = db_->get(kPosterKeyPrefix + story.id)) {
+            body["video"]["poster"] = nlohmann::json::binary(*poster);
+        }
+    }
+    if (story.kind == StoryKind::eImage) {
+        const std::optional<Bytes> bytes = picture(story.id);
+        if (!bytes.has_value()) {
+            throw std::runtime_error("a photo story's picture is not in the profile");
+        }
+        body["image"] = imageBody({}, story.mime, *bytes);
+    }
+    return body;
+}
+
+void Session::sendStoryTo(const std::string& peerFingerprint, const Story& story)
+{
+    LetterTerms terms;
+    terms.notAfterMs = story.expiresAt;
+    try {
+        sendContent(peerFingerprint, storyEnvelope(story), {}, false, terms);
+    } catch (const StorageError&) {
+        throw;
+    } catch (const std::exception& error) {
+        bazarish::log::warn("story to {} not sent: {}", bazarish::log::redact(peerFingerprint), error.what());
+    }
+}
+
+void Session::sendActiveStoriesTo(const std::string& peerFingerprint)
+{
+    if (!storyBook_.has_value()) {
+        return;
+    }
+    const std::int64_t now = nowMillis();
+    for (const Story& story : storyBook_->of(fingerprint())) {
+        if (story.expiresAt <= now || !story.audience.has_value()) {
+            continue;
+        }
+        const std::vector<std::string> audience = storyAudienceNow(*story.audience);
+        if (std::find(audience.begin(), audience.end(), peerFingerprint) != audience.end()) {
+            sendStoryTo(peerFingerprint, story);
+        }
+    }
+}
+
+void Session::syncStoryToSelf(const Story& story)
+{
+    try {
+        sendSelf({
+            {"type", kTypeDeviceStory},
+            {"id", story.id},
+            {"story", storyPayload(story)},
+            {"audience", storyAudienceToJson(*story.audience)},
+        });
+    } catch (const StorageError&) {
+        throw;
+    } catch (const std::exception& error) {
+        bazarish::log::warn("story self-sync failed: {}", error.what());
+    }
+}
+
+bool Session::canPublishStory() const
+{
+    if (!storyBook_.has_value()) {
+        return false;
+    }
+    const std::int64_t now = nowMillis();
+    const std::size_t publishing = static_cast<std::size_t>(std::count_if(pendingStories_.begin(),
+        pendingStories_.end(), [](const auto& entry) { return !entry.second.failed; }));
+    return storyBook_->of(fingerprint()).size() + publishing < kMaxActiveStories && storyBook_->canPublish(now);
+}
+
+bool Session::storySeederReady() const
+{
+    return std::any_of(seeders_.begin(), seeders_.end(),
+        [this](const auto& entry) { return isActiveSeeder(entry.first); });
+}
+
+std::optional<StoryAudience> Session::lastStoryAudience() const
+{
+    return storyBook_.has_value() ? storyBook_->lastAudience() : std::nullopt;
+}
+
+std::string Session::publishPhotoStory(const Bytes& bytes, const std::string& name, const std::string& mime,
+    const std::string& text, const int lifeDays, const StoryAudience& audience)
+{
+    requireSwitchedOn();
+    if (!canPublishStory()) {
+        throw std::runtime_error("an account has at most " + std::to_string(kMaxActiveStories) + " stories");
+    }
+    if (bytes.empty() || bytes.size() > kMaxPictureBytes) {
+        throw std::invalid_argument("a photo story is at most " + std::to_string(kMaxPictureBytes) + " bytes");
+    }
+    if (name.size() > kMaxMediaNameBytes || mime.size() > kMaxMediaMimeBytes) {
+        throw std::invalid_argument("a photo's name and type are at most "
+            + std::to_string(kMaxMediaNameBytes) + " bytes each");
+    }
+    const std::int64_t now = nowMillis();
+    Story story;
+    story.id = newMessageId();
+    story.author = fingerprint();
+    story.sentAt = now;
+    story.expiresAt = storyEnd(now, lifeDays);
+    story.text = text;
+    story.mime = mime;
+    story.audience = audience;
+    putPicture(story.id, bytes);
+    storyBook().addOwn(story);
+    persistStories();
+    for (const std::string& peer : storyAudienceNow(audience)) {
+        sendStoryTo(peer, story);
+    }
+    syncStoryToSelf(story);
+    return story.id;
+}
+
+std::string Session::publishVideoStory(const std::string& location, const SourceCopy copy, const Bytes& poster,
+    const std::string& text,
+    const int lifeDays, const StoryAudience& audience)
+{
+    requireSwitchedOn();
+    if (!canPublishStory()) {
+        throw std::runtime_error("an account has at most " + std::to_string(kMaxActiveStories) + " stories");
+    }
+    if (!storySeederReady()) {
+        throw LocalError(LocalFailure::eNoSeeder, "a video story is sent only through a seeder");
+    }
+    if (poster.size() > kMaxPosterBytes) {
+        throw std::invalid_argument("a poster is at most " + std::to_string(kMaxPosterBytes) + " bytes");
+    }
+    const std::string name = files_->name(location);
+    if (name.empty() || name.size() > kMaxMediaNameBytes) {
+        throw LocalError(LocalFailure::eFileUnreadable, "a video story is sent from a file on this device");
+    }
+    if (streamLength(*files_->stream(location)) > kMaxStoryVideoBytes) {
+        throw std::invalid_argument(
+            "a video story is at most " + std::to_string(kMaxStoryVideoBytes) + " bytes");
+    }
+    const std::int64_t now = nowMillis();
+    PendingStory pending;
+    pending.story.id = newMessageId();
+    pending.story.author = fingerprint();
+    pending.story.sentAt = now;
+    pending.story.expiresAt = storyEnd(now, lifeDays);
+    pending.story.text = text;
+    pending.story.kind = StoryKind::eVideo;
+    pending.story.audience = audience;
+    pending.name = name;
+    pending.mime = guessMime(pathFromUtf8(name));
+    const std::string id = pending.story.id;
+    if (!poster.empty()) {
+        putPoster(id, poster);
+    }
+    const SecretBytes key(randomBytes(kTorrentKeyBytes));
+    pendingStories_[id] = std::move(pending);
+    persistStories();
+    torrentShelf().shareStored(
+        id, {}, [this, location, copy] { return openSource(location, copy); }, name, key, fileVault_->fileFor(id), true,
+        TorrentReach::ePeersOnly);
+    return id;
+}
+
+void Session::storyBuilt(const std::string& id, const SharedFile& file)
+{
+    PendingStory& pending = pendingStories_.at(id);
+    pending.infoHash = file.ticket.infoHash;
+    pending.body = {
+        {"name", pending.name},
+        {"size", file.size},
+        {"sha256", file.sha256},
+        {"mime", pending.mime},
+        {"torrent", torrentTicketToJson(file.ticket)},
+    };
+    if (file.torrentFile.size() > kMaxMediaBytes) {
+        pending.failed = true;
+    }
+    for (const auto& [peer, state] : seeders_) {
+        if (pending.failed || !isActiveSeeder(peer)) {
+            continue;
+        }
+        try {
+            sendContent(peer, envelope(kTypeSeed, newMessageId(),
+                {{"seed", seedRequestToJson(SeedRequest{file.torrentFile, file.ticket.peers,
+                    pending.story.expiresAt})}}));
+            pending.askedSeeders.insert(peer);
+        } catch (const StorageError&) {
+            throw;
+        } catch (const std::exception& error) {
+            bazarish::log::warn("a story was not handed to the seeder {}: {}", bazarish::log::redact(peer),
+                error.what());
+        }
+    }
+    if (pending.askedSeeders.empty()) {
+        pending.failed = true;
+    }
+    persistStories();
+}
+
+void Session::takeStorySeederState(const std::string& seeder, const SeederState& state)
+{
+    std::vector<std::pair<std::string, std::string>> seeded;
+    bool changed = false;
+    for (auto& [id, pending] : pendingStories_) {
+        if (pending.failed || pending.infoHash.empty() || !pending.askedSeeders.contains(seeder)) {
+            continue;
+        }
+        for (const SeedFileState& file : state.files) {
+            if (file.infoHash != pending.infoHash) {
+                continue;
+            }
+            if (file.phase == SeedPhase::eSeeding && !state.host.empty()) {
+                seeded.emplace_back(id, state.host);
+            } else if (file.phase == SeedPhase::eTooLarge || file.phase == SeedPhase::eRefused
+                || file.phase == SeedPhase::eNoRoom || file.phase == SeedPhase::eEvicted) {
+                pending.refusedBy.insert(seeder);
+                pending.failed = pending.refusedBy == pending.askedSeeders;
+                changed = true;
+            }
+        }
+    }
+    if (changed) {
+        persistStories();
+    }
+    for (const auto& [id, host] : seeded) {
+        storySeeded(id, {host});
+    }
+}
+
+void Session::storySeeded(const std::string& id, const std::vector<std::string>& hosts)
+{
+    const auto found = pendingStories_.find(id);
+    if (found == pendingStories_.end()) {
+        return;
+    }
+    PendingStory pending = std::move(found->second);
+    pendingStories_.erase(found);
+    TorrentTicket ticket = torrentTicketFromJson(pending.body.at("torrent"));
+    ticket.peers = hosts;
+    pending.body["torrent"] = torrentTicketToJson(ticket);
+    Story story = std::move(pending.story);
+    story.video = std::move(pending.body);
+    storyBook().addOwn(story);
+    persistStories();
+    torrentShelf().drop(id);
+    for (const std::string& peer : storyAudienceNow(*story.audience)) {
+        sendStoryTo(peer, story);
+    }
+    syncStoryToSelf(story);
+}
+
+void Session::takeStory(IncomingMessage& message, const nlohmann::json& body)
+{
+    const auto contact = contacts_.find(message.fromFingerprint);
+    if (contact == contacts_.end() || contact->second.kind != AccountKind::eUser) {
+        return;
+    }
+    Story story = storyFromBody(body, message.e2eId, message.fromFingerprint, message.sentAt);
+    Bytes photo;
+    if (story.kind == StoryKind::eImage) {
+        const nlohmann::json::binary_t& raw = body.at("image").at("data").get_binary();
+        photo.assign(raw.begin(), raw.end());
+        if (photo.empty() || photo.size() > kMaxPictureBytes) {
+            return;
+        }
+    }
+    keepStoryPoster(story);
+    const StoryBook::Taken taken = storyBook().take(story, nowMillis());
+    for (const std::string& evicted : taken.evicted) {
+        dropStoryMedia(evicted);
+    }
+    if (!taken.taken) {
+        persistStories();
+        return;
+    }
+    if (!photo.empty()) {
+        putPicture(story.id, photo);
+    }
+    persistStories();
+    message.contentType = kTypeStory;
+    if (story.kind == StoryKind::eVideo && storyFetching_) {
+        fetchStoryVideo(story);
+    }
+}
+
+void Session::takeOwnStory(const nlohmann::json& body)
+{
+    Story story = storyFromBody(body.at("story"), body.at("id").get<std::string>(), fingerprint(), nowMillis());
+    story.sentAt = story.expiresAt - kMaxStoryLifeDays * kStoryDayMs;
+    story.audience = storyAudienceFromJson(body.at("audience"));
+    if (story.kind == StoryKind::eImage) {
+        const nlohmann::json::binary_t& raw = body.at("story").at("image").at("data").get_binary();
+        putPicture(story.id, Bytes(raw.begin(), raw.end()));
+    }
+    keepStoryPoster(story);
+    storyBook().addOwn(story);
+    persistStories();
+    if (story.kind == StoryKind::eVideo && storyFetching_) {
+        fetchStoryVideo(story);
+    }
+}
+
+void Session::fetchStoryVideo(const Story& story)
+{
+    if (hasStoredMedia(fileVault_->fileFor(story.id)) || torrentShelf().listed(story.id)) {
+        return;
+    }
+    const TorrentTicket ticket = torrentTicketFromJson(story.video.at("torrent"));
+    torrentShelf().fetchMedia(story.id, story.author, ticket, story.video.at("name").get<std::string>(),
+        story.video.at("sha256").get<std::string>(), story.video.at("size").get<std::uint64_t>(),
+        fileVault_->fileFor(story.id), TorrentReach::ePeersOnly);
+}
+
+// The poster is kept apart: the book is stored as text JSON, which carries no binary.
+void Session::keepStoryPoster(Story& story)
+{
+    if (story.kind != StoryKind::eVideo || !story.video.contains("poster")) {
+        return;
+    }
+    const nlohmann::json::binary_t raw = story.video.at("poster").get_binary();
+    story.video.erase("poster");
+    if (!raw.empty() && raw.size() <= kMaxPosterBytes) {
+        putPoster(story.id, Bytes(raw.begin(), raw.end()));
+    }
+}
+
+void Session::dropStoryMedia(const std::string& id)
+{
+    db_->erase(pictureKey(id));
+    db_->erase(kPosterKeyPrefix + id);
+    if (torrents_ != nullptr) {
+        torrents_->drop(id, true);
+    }
+    clearStoredMedia(fileVault_->fileFor(id));
+}
+
+void Session::openStory(const std::string& author, const std::string& id)
+{
+    if (!storyBook().markSeen(author, id)) {
+        return;
+    }
+    persistStories();
+    if (author == fingerprint()) {
+        return;
+    }
+    if (contacts_.contains(author)) {
+        sendContent(author, envelope(kTypeStorySeen, newMessageId(), {{"ref", id}}));
+    }
+    try {
+        sendSelf({{"type", kTypeDeviceStorySeen}, {"ref", id}, {"author", author}});
+    } catch (const StorageError&) {
+        throw;
+    } catch (const std::exception& error) {
+        bazarish::log::warn("story-seen self-sync failed: {}", error.what());
+    }
+}
+
+void Session::reactToStory(const std::string& author, const std::string& id, const std::string& emoji)
+{
+    if (author == fingerprint() || !storyBook().find(author, id).has_value()) {
+        return;
+    }
+    sendReaction(author, id, emoji);
+    if (storyBook().setReaction(author, id, fingerprint(), emoji)) {
+        persistStories();
+    }
+}
+
+// A reaction to a story lands on the story: on the author's own, or, echoed from another device, on the one read.
+bool Session::takeStoryReaction(const IncomingMessage& message)
+{
+    const bool own = message.fromFingerprint == fingerprint();
+    for (const Story& story : storyBook().all()) {
+        if (story.id != message.refId) {
+            continue;
+        }
+        const bool fits = own ? story.author != fingerprint() : story.author == fingerprint();
+        if (!fits) {
+            return false;
+        }
+        const std::string reactor = own ? fingerprint() : message.fromFingerprint;
+        if (storyBook().setReaction(story.author, story.id, reactor, message.text)) {
+            persistStories();
+        }
+        return true;
+    }
+    return false;
+}
+
+void Session::fetchStory(const std::string& author, const std::string& id)
+{
+    const std::optional<Story> story = storyBook().find(author, id);
+    if (story.has_value() && story->kind == StoryKind::eVideo) {
+        fetchStoryVideo(*story);
+    }
+}
+
+void Session::setStoryFetching(const bool asItComes)
+{
+    storyFetching_ = asItComes;
+}
+
+void Session::deleteStory(const std::string& id)
+{
+    const auto pending = pendingStories_.find(id);
+    if (pending != pendingStories_.end()) {
+        for (const std::string& seeder : pending->second.askedSeeders) {
+            stopSeeding(seeder, pending->second.infoHash);
+        }
+        pendingStories_.erase(pending);
+        dropStoryMedia(id);
+        persistStories();
+        return;
+    }
+    const std::optional<Story> story = storyBook().find(fingerprint(), id);
+    if (!story.has_value()) {
+        return;
+    }
+    for (const std::string& peer : storyAudienceNow(*story->audience)) {
+        sendContent(peer, envelope(kTypeDelete, newMessageId(), {{"ref", id}}));
+    }
+    if (story->kind == StoryKind::eVideo) {
+        const std::string infoHash = torrentTicketFromJson(story->video.at("torrent")).infoHash;
+        for (const auto& [seeder, state] : seeders_) {
+            if (isActiveSeeder(seeder)) {
+                stopSeeding(seeder, infoHash);
+            }
+        }
+    }
+    storyBook().remove(fingerprint(), id);
+    dropStoryMedia(id);
+    persistStories();
+    try {
+        sendSelf({{"type", kTypeDelete}, {"ref", id}, {"story", true}});
+    } catch (const StorageError&) {
+        throw;
+    } catch (const std::exception& error) {
+        bazarish::log::warn("story delete self-sync failed: {}", error.what());
+    }
+}
+
+std::vector<Session::StoryItem> Session::stories() const
+{
+    std::vector<StoryItem> items;
+    if (!storyBook_.has_value()) {
+        return items;
+    }
+    for (const Story& story : storyBook_->all()) {
+        StoryItem item{story, StoryPhase::eReady};
+        if (story.kind == StoryKind::eVideo && !hasStoredMedia(fileVault_->fileFor(story.id))) {
+            item.phase = StoryPhase::eNotFetched;
+        }
+        items.push_back(std::move(item));
+    }
+    for (const auto& [id, pending] : pendingStories_) {
+        items.push_back(StoryItem{pending.story, pending.failed ? StoryPhase::eFailed : StoryPhase::ePublishing});
+    }
+    return items;
+}
+
+void Session::sweepStories()
+{
+    if (!storyBook_.has_value()) {
+        return;
+    }
+    const std::int64_t now = nowMillis();
+    std::vector<std::string> ended = storyBook_->sweep(now);
+    for (auto at = pendingStories_.begin(); at != pendingStories_.end();) {
+        if (at->second.story.expiresAt > now) {
+            ++at;
+            continue;
+        }
+        ended.push_back(at->first);
+        at = pendingStories_.erase(at);
+    }
+    for (const std::string& id : ended) {
+        dropStoryMedia(id);
+    }
+    if (!ended.empty()) {
+        persistStories();
+    }
+    if (!storyFetching_) {
+        return;
+    }
+    for (const Story& story : storyBook_->all()) {
+        if (story.kind == StoryKind::eVideo) {
+            fetchStoryVideo(story);
+        }
+    }
+}
+
 
 }  // namespace bazarish::client

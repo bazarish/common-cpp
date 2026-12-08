@@ -237,6 +237,8 @@ public:
     [[nodiscard]] bool editContent(
         std::int64_t id, const std::string& text, const std::string& keyboard);
     [[nodiscard]] bool setType(std::int64_t id, const std::string& type);
+    [[nodiscard]] bool setAttachmentSource(std::int64_t id, const std::string& path, const std::string& name,
+        const std::string& mime, std::int64_t size);
     // Takes the row's picture, voice note and reactions with it.
     [[nodiscard]] bool removeById(std::int64_t id);
     // Every row whose timer ran out, in one change; nothing when the store failed.

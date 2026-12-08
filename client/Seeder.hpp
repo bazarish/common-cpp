@@ -20,7 +20,7 @@ inline constexpr std::int64_t kAskSeedEveryMs = 10 * 60 * 1000;
 
 enum class SeederService { ePending, eActive, eSuspended };
 
-enum class SeedPhase { eConnecting, eFetching, eSeeding, ePaused, eTooLarge, eRefused, eEvicted };
+enum class SeedPhase { eConnecting, eFetching, eSeeding, ePaused, eTooLarge, eRefused, eEvicted, eNoRoom };
 
 struct SeedFileState {
     std::string infoHash;
@@ -42,6 +42,7 @@ struct SeederState {
 struct SeedRequest {
     Bytes torrentFile;
     std::vector<std::string> peers;
+    std::optional<std::int64_t> until = std::nullopt;
 };
 
 std::string seederServiceName(SeederService service);

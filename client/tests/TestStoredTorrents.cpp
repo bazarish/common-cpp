@@ -275,7 +275,8 @@ try {
 
     Events aliceEvents;
     std::unique_ptr<TorrentShelf> sharer = alice.shelf(router, aliceEvents, aliceShared);
-    sharer->shareStored(kFileId, "bob", streamOf(source), "clip.bin", key, alice.vault->fileFor(kFileId), true);
+    sharer->shareStored(
+        kFileId, "bob", streamOf(source), "clip.bin", key, alice.vault->fileFor(kFileId), true, TorrentReach::ePublic);
     CHECK(testutil::waitFor([&]() { return aliceShared.told(); }, kTransferLimit));
     const SharedFile shared = *aliceShared.shared();
     CHECK(shared.size == kSourceBytes && shared.sha256 == toHex(sha256(plain)));
@@ -293,7 +294,7 @@ try {
 
     std::unique_ptr<TorrentShelf> fetcher = bob.shelf(router, events, none);
     fetcher->fetchMedia(kFileId, "alice", shared.ticket, "clip.bin", shared.sha256, shared.size,
-        bob.vault->fileFor(kFileId));
+        bob.vault->fileFor(kFileId), TorrentReach::ePublic);
     CHECK(testutil::waitFor([&]() { return events.ended(kFileId).has_value(); }, kTransferLimit));
     CHECK(events.ended(kFileId) == TransferState::eDone);
     CHECK(storedMediaMatches(*bob.vault, bob.vault->fileFor(kFileId), key, kSourceBytes, shared.sha256));
@@ -391,7 +392,7 @@ try {
     Events erinEvents;
     std::unique_ptr<TorrentShelf> fetching = erin.shelf(router, erinEvents, none);
     fetching->fetchMedia(kFileId, "dave", fromDave->ticket, "clip.bin", shared.sha256, shared.size,
-        erin.vault->fileFor(kFileId));
+        erin.vault->fileFor(kFileId), TorrentReach::ePublic);
     Bytes caught;
     CHECK(testutil::waitFor(
         [&]() {
@@ -434,7 +435,8 @@ try {
     Events plainEvents;
     std::unique_ptr<TorrentShelf> plainSharer = alice.shelf(router, plainEvents, none);
     const fs::path plainCopy = alice.vault->fileFor(kPlainId);
-    plainSharer->shareStored(kPlainId, {}, streamOf(source), "clip.bin", SecretBytes(), plainCopy, false);
+    plainSharer->shareStored(
+        kPlainId, {}, streamOf(source), "clip.bin", SecretBytes(), plainCopy, false, TorrentReach::ePublic);
     CHECK(testutil::waitFor(
         [&]() {
             const std::optional<TorrentItem> item = itemOf(*plainSharer, kPlainId);

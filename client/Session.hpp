@@ -13,6 +13,7 @@
 #include "EpochRing.hpp"
 #include "FileTransfer.hpp"
 #include "Seeder.hpp"
+#include "Stories.hpp"
 #include "TorrentShelf.hpp"
 #include "TransferEvents.hpp"
 #include "KeptMail.hpp"
@@ -219,6 +220,8 @@ struct IncomingMessage {
     bool refIncoming = false;
 
     std::string replyTo;
+    // Stories.md: a text that answers a story names it here.
+    std::string storyRef;
     // Messages.md: the message the sender's chat held last when this one was written.
     std::string after;
     std::string partOf;
@@ -439,6 +442,29 @@ public:
     void setAvatar(const Bytes& data, const std::string& mime);
     const std::string& status() const;
     void setStatus(const std::string& text);
+
+    enum class StoryPhase { eReady, eNotFetched, eFetching, ePublishing, eFailed };
+    struct StoryItem {
+        Story story;
+        StoryPhase phase = StoryPhase::eReady;
+    };
+    std::string publishPhotoStory(const Bytes& picture, const std::string& name, const std::string& mime,
+        const std::string& text, int lifeDays, const StoryAudience& audience);
+    // A converted copy sits alone in a directory of its own; both go once the copy is read.
+    enum class SourceCopy { eOriginal, eConverted };
+    std::string publishVideoStory(const std::string& location, SourceCopy copy, const Bytes& poster,
+        const std::string& text, int lifeDays, const StoryAudience& audience);
+    void deleteStory(const std::string& id);
+    void openStory(const std::string& author, const std::string& id);
+    void reactToStory(const std::string& author, const std::string& id, const std::string& emoji);
+    void fetchStory(const std::string& author, const std::string& id);
+    // Whether a video story is fetched as it comes; otherwise only when asked.
+    void setStoryFetching(bool asItComes);
+    std::vector<StoryItem> stories() const;
+    std::optional<StoryAudience> lastStoryAudience() const;
+    bool canPublishStory() const;
+    bool storySeederReady() const;
+    void sweepStories();
 
     std::string contactDisplayName(const std::string& peerFingerprint) const;
     Bytes contactAvatar(const std::string& peerFingerprint) const;
@@ -666,7 +692,7 @@ public:
     void sendMessage(const std::string& peerFingerprint, const std::string& text,
         const std::string& e2eId = {},
         const DeliveryWatch& watch = {}, const std::string& replyTo = {},
-        bool forwarded = false, const std::string& after = {});
+        bool forwarded = false, const std::string& after = {}, const std::string& story = {});
 
     // key, hex, encrypts the torrent of a file over the message limit; a smaller one goes inside its message.
     void sendFile(const std::string& peerFingerprint, const std::string& location,
@@ -798,7 +824,7 @@ public:
     std::shared_ptr<bazarish::i2p::TorrentHost> openGroupDht();
     std::shared_ptr<bazarish::i2p::TorrentHost> openSeedHost(const Bytes& keys);
 
-    void sendMedia(const std::string& peerFingerprint, const std::string& location, const std::string& type,
+    void sendMedia(const std::string& peerFingerprint, const std::string& location, SourceCopy copy, const std::string& type,
         const SecretBytes& key, const std::string& e2eId, const DeliveryWatch& watch, const std::string& replyTo = {},
         bool forwarded = false, const std::string& after = {}, const Bytes& poster = {});
     void requestMedia(const std::string& peerFingerprint, const std::string& e2eId);
@@ -1223,6 +1249,7 @@ private:
         const std::string& replyTo, bool forwarded, const std::string& after,
         const MediaExtras& extras, const SecretBytes& key);
     TorrentShelf::SourceFn sourceAt(const std::string& location) const;
+    std::shared_ptr<std::istream> openSource(const std::string& location, SourceCopy copy) const;
 
     TorrentShelf& torrentShelf();
     void restoreTorrents();
@@ -1305,6 +1332,37 @@ private:
     void forgetOffered(const std::string& e2eId, const std::string& peerFingerprint);
     std::map<std::string, SeederState> seeders_;
     std::function<void(const IncomingMessage&)> localEcho_;
+    std::optional<StoryBook> storyBook_;
+    struct PendingStory {
+        Story story;
+        std::string name;
+        std::string mime;
+        std::string infoHash;
+        nlohmann::json body;
+        std::set<std::string> askedSeeders;
+        std::set<std::string> refusedBy;
+        bool failed = false;
+    };
+    std::map<std::string, PendingStory> pendingStories_;
+    bool storyFetching_ = false;
+    StoryBook& storyBook();
+    void loadStories();
+    void persistStories() const;
+    std::vector<std::string> storyAudienceNow(const StoryAudience& audience) const;
+    nlohmann::json storyEnvelope(const Story& story) const;
+    nlohmann::json storyPayload(const Story& story) const;
+    void sendStoryTo(const std::string& peerFingerprint, const Story& story);
+    void sendActiveStoriesTo(const std::string& peerFingerprint);
+    void syncStoryToSelf(const Story& story);
+    void storyBuilt(const std::string& id, const SharedFile& file);
+    void storySeeded(const std::string& id, const std::vector<std::string>& hosts);
+    void takeStorySeederState(const std::string& seeder, const SeederState& state);
+    void takeStory(IncomingMessage& message, const nlohmann::json& body);
+    void takeOwnStory(const nlohmann::json& body);
+    bool takeStoryReaction(const IncomingMessage& message);
+    void keepStoryPoster(Story& story);
+    void dropStoryMedia(const std::string& id);
+    void fetchStoryVideo(const Story& story);
     // Shared with the torrents' thread, which besides this only saves the torrents row and wakes the courier.
     struct TransferRegistry {
         std::mutex mutex;

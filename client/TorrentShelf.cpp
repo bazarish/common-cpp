@@ -597,6 +597,7 @@ struct TorrentShelf::Entry {
     std::vector<FolderFile> files;
     std::filesystem::path folder;
     std::vector<std::string> trackers;
+    bool peersOnly = false;
     Bytes torrentFile;
     bool done = false;
     // Its chat was told of the share; a saved one was.
@@ -786,6 +787,7 @@ void TorrentShelf::restore(const std::string& saved)
         }
         entry->folder = pathFromUtf8(item.at("folder").get<std::string>());
         entry->trackers = item.at("trackers").get<std::vector<std::string>>();
+        entry->peersOnly = item.value("peersOnly", false);
         entry->torrentFile = fromBase64(item.at("torrent").get<std::string>());
         entry->done = item.at("done").get<bool>();
         entry->mine = item.value("mine", false);
@@ -831,7 +833,8 @@ void TorrentShelf::share(const std::string& fileId, const std::string& peer,
 }
 
 void TorrentShelf::shareStored(const std::string& fileId, const std::string& peer, const SourceFn& source,
-    const std::string& name, const SecretBytes& key, const std::filesystem::path& stored, const bool faststart)
+    const std::string& name, const SecretBytes& key, const std::filesystem::path& stored, const bool faststart,
+    const TorrentReach reach)
 {
     const std::optional<StoredMedia> kept = sharedContent(*vault_, stored);
     const std::shared_ptr<std::istream> input = kept.has_value() ? nullptr : source();
@@ -844,6 +847,7 @@ void TorrentShelf::shareStored(const std::string& fileId, const std::string& pee
     entry->name = name;
     entry->path = stored;
     entry->stored = true;
+    entry->peersOnly = reach == TorrentReach::ePeersOnly;
     entry->size = size;
     entry->ticket.key = toHex(key.bytes());
     entry->work = std::make_shared<Work>();
@@ -888,7 +892,8 @@ void TorrentShelf::shareStored(const std::string& fileId, const std::string& pee
 }
 
 void TorrentShelf::fetchMedia(const std::string& fileId, const std::string& peer, const TorrentTicket& ticket,
-    const std::string& name, const std::string& sha256, const std::uint64_t size, const std::filesystem::path& stored)
+    const std::string& name, const std::string& sha256, const std::uint64_t size, const std::filesystem::path& stored,
+    const TorrentReach reach)
 {
     const std::lock_guard<std::mutex> busy(busy_);
     if (const std::shared_ptr<Entry> listed = find(fileId)) {
@@ -910,6 +915,7 @@ void TorrentShelf::fetchMedia(const std::string& fileId, const std::string& peer
     entry->size = size;
     entry->path = stored;
     entry->stored = true;
+    entry->peersOnly = reach == TorrentReach::ePeersOnly;
     list(entry);
     open(*entry);
     save();
@@ -1323,6 +1329,11 @@ std::shared_ptr<TorrentShelf::Entry> TorrentShelf::find(const std::string& fileI
     return found == entries_.end() ? nullptr : found->second;
 }
 
+bool TorrentShelf::listed(const std::string& fileId)
+{
+    return find(fileId) != nullptr;
+}
+
 Bytes TorrentShelf::torrentFile(const std::string& fileId)
 {
     const std::lock_guard<std::mutex> busy(busy_);
@@ -1467,8 +1478,13 @@ void TorrentShelf::dropAllFor(const std::string& peer)
 
 void TorrentShelf::open(Entry& entry)
 {
-    bazarish::i2p::TorrentHostConfig config
-        = bazarish::i2p::publicTorrentShape(entry.kind == kKindShare ? "Shared file" : "Fetched file");
+    const std::string label = entry.kind == kKindShare ? "Shared file" : "Fetched file";
+    bazarish::i2p::TorrentHostConfig config;
+    if (entry.peersOnly) {
+        config.label = label;
+    } else {
+        config = bazarish::i2p::publicTorrentShape(label);
+    }
     config.accountLabel = accountLabel_;
     config.trackers.insert(config.trackers.end(), entry.trackers.begin(), entry.trackers.end());
     std::shared_ptr<bazarish::i2p::TorrentHost> host;
@@ -1951,6 +1967,7 @@ void TorrentShelf::save()
                 {"files", folderFilesToJson(entry->files)},
                 {"folder", utf8OfPath(entry->folder)},
                 {"trackers", entry->trackers},
+                {"peersOnly", entry->peersOnly},
                 {"torrent", toBase64(entry->torrentFile)},
                 {"done", entry->done},
                 {"mine", entry->mine},

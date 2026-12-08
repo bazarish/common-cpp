@@ -235,6 +235,7 @@ if(BAZARISH_WITH_CLIENT)
         client/AudioCodec.cpp
         client/Authorship.cpp
         client/BotMenu.cpp
+        client/Stories.cpp
         client/MediaStore.cpp
         client/Mp4Faststart.cpp
         client/Seeder.cpp
@@ -304,6 +305,7 @@ if(NOT WIN32)
 endif()
     bazarish_client_add_test(TestAuthorship)
     bazarish_client_add_test(TestBotMenu)
+    bazarish_client_add_test(TestStories)
     bazarish_client_add_test(TestFileVault)
     bazarish_client_add_test(TestMediaStore)
     bazarish_client_add_test(TestApiClient)

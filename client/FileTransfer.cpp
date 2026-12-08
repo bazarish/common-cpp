@@ -107,6 +107,30 @@ public:
     }
 };
 
+struct HeldCopy {
+    explicit HeldCopy(fs::path at)
+        : path(std::move(at))
+    {
+    }
+    ~HeldCopy()
+    {
+        stream.reset();
+        std::error_code failed;
+        fs::remove(path, failed);
+        if (!failed) {
+            fs::remove(path.parent_path(), failed);
+        }
+        if (failed) {
+            bazarish::log::warn("a converted copy was not removed: {}", failed.message());
+        }
+    }
+    HeldCopy(const HeldCopy&) = delete;
+    HeldCopy& operator=(const HeldCopy&) = delete;
+
+    fs::path path;
+    std::unique_ptr<std::istream> stream;
+};
+
 }  // namespace
 
 bool FileSource::isTree(const std::string&) const
@@ -138,6 +162,13 @@ std::shared_ptr<const FileSource> localFiles()
 std::unique_ptr<FileOutput> openLocalOutput(const fs::path& dest)
 {
     return std::make_unique<LocalFileOutput>(dest);
+}
+
+std::shared_ptr<std::istream> readThenRemove(std::unique_ptr<std::istream> stream, const std::filesystem::path& copy)
+{
+    auto held = std::make_shared<HeldCopy>(copy);
+    held->stream = std::move(stream);
+    return std::shared_ptr<std::istream>(held, held->stream.get());
 }
 
 }  // namespace bazarish::client

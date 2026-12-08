@@ -897,6 +897,19 @@ bool TranscriptStore::setType(const std::int64_t id, const std::string& type)
     return query.exec() || failed();
 }
 
+bool TranscriptStore::setAttachmentSource(const std::int64_t id, const std::string& path, const std::string& name,
+    const std::string& mime, const std::int64_t size)
+{
+    Query query(db_);
+    query.prepare("UPDATE messages SET attSrcPath = ?, attName = ?, attMime = ?, attSize = ? WHERE id = ?");
+    query.bind(path);
+    query.bind(name);
+    query.bind(mime);
+    query.bind(size);
+    query.bind(id);
+    return query.exec() || failed();
+}
+
 bool TranscriptStore::removeById(const std::int64_t id)
 {
     Transaction change(db_);

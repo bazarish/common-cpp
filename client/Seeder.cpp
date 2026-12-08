@@ -17,7 +17,7 @@ constexpr std::array<std::pair<SeederService, const char*>, 3> kServiceNames{{
     {SeederService::eSuspended, "suspended"},
 }};
 
-constexpr std::array<std::pair<SeedPhase, const char*>, 7> kPhaseNames{{
+constexpr std::array<std::pair<SeedPhase, const char*>, 8> kPhaseNames{{
     {SeedPhase::eConnecting, "connecting"},
     {SeedPhase::eFetching, "fetching"},
     {SeedPhase::eSeeding, "seeding"},
@@ -25,6 +25,7 @@ constexpr std::array<std::pair<SeedPhase, const char*>, 7> kPhaseNames{{
     {SeedPhase::eTooLarge, "too-large"},
     {SeedPhase::eRefused, "refused"},
     {SeedPhase::eEvicted, "evicted"},
+    {SeedPhase::eNoRoom, "no-room"},
 }};
 
 template <typename Enum, std::size_t N>
@@ -138,10 +139,14 @@ SeederState seederStateFromJson(const nlohmann::json& json)
 
 nlohmann::json seedRequestToJson(const SeedRequest& request)
 {
-    return {
+    nlohmann::json json{
         {"torrent", toBase64(request.torrentFile)},
         {"peers", request.peers},
     };
+    if (request.until.has_value()) {
+        json["until"] = *request.until;
+    }
+    return json;
 }
 
 SeedRequest seedRequestFromJson(const nlohmann::json& json)
@@ -149,6 +154,9 @@ SeedRequest seedRequestFromJson(const nlohmann::json& json)
     SeedRequest request;
     request.torrentFile = fromBase64(json.at("torrent").get<std::string>());
     request.peers = peersFrom(json.at("peers"));
+    if (json.contains("until")) {
+        request.until = json.at("until").get<std::int64_t>();
+    }
     return request;
 }
 
