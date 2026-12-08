@@ -150,6 +150,10 @@ public:
 
     virtual void setReseedUrls(const std::vector<std::string>& urls) = 0;
     virtual ReseedState reseedState() const = 0;
+    virtual RouterStatus status() const
+    {
+        throw std::logic_error("bazarish::i2p: only the router inside the process reports its status");
+    }
     virtual void repointGateway(const GatewayTarget&)
     {
         throw std::logic_error("bazarish::i2p: only a gateway router is pointed at a gateway");

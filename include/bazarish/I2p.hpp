@@ -340,6 +340,66 @@ struct TransportPeer {
     bool outbound = false;
 };
 
+// i2pd's own words: status OK, Firewalled, Unknown, Proxy, Mesh or Stan; the error is empty when none.
+struct NetworkState {
+    std::string status;
+    bool testing = false;
+    std::string error;
+};
+
+struct RouterAddress {
+    std::string transport;
+    std::string host;
+    int port = 0;
+    bool v6 = false;
+    bool published = false;
+};
+
+struct ServiceSession {
+    std::string id;
+    std::string host;
+};
+
+struct ClientService {
+    std::string name;
+    std::string address;
+    int port = 0;
+    std::vector<ServiceSession> sessions;
+};
+
+struct RouterStatus {
+    std::string ident;
+    std::string caps;
+    std::string version;
+    std::int64_t uptimeSeconds = 0;
+    std::optional<NetworkState> v4;
+    std::optional<NetworkState> v6;
+    bool floodfill = false;
+    bool acceptsTransit = false;
+    std::vector<RouterAddress> addresses;
+    std::uint64_t receivedBytes = 0;
+    std::uint64_t sentBytes = 0;
+    std::uint64_t transitBytes = 0;
+    // Bytes per second over the last 15 seconds.
+    std::uint64_t receivedRate = 0;
+    std::uint64_t sentRate = 0;
+    std::uint64_t transitRate = 0;
+    int tunnelSuccessPercent = 0;
+    int knownRouters = 0;
+    int floodfills = 0;
+    int leaseSets = 0;
+    int inboundTunnels = 0;
+    int outboundTunnels = 0;
+    int transitTunnels = 0;
+    int ntcp2Sessions = 0;
+    int ssu2Sessions = 0;
+    std::vector<ClientService> services;
+};
+
+// One top-level option of the router's i2pd.conf, which is written with the role's settings when missing.
+std::optional<std::string> confOption(const std::filesystem::path& dataDir, Role role, const std::string& name);
+void setConfOption(const std::filesystem::path& dataDir, Role role, const std::string& name, const std::string& value);
+
 enum class I2pLogLevel { eNone, eError, eWarn, eInfo, eDebug };
 
 std::optional<I2pLogLevel> i2pLogLevelFromString(std::string_view text);
@@ -420,6 +480,7 @@ public:
     std::vector<TransportPeer> transportPeers() const;
     std::vector<LocalDestination> localDestinations() const;
     std::optional<DestinationDetail> destinationDetail(const std::string& host) const;
+    RouterStatus status() const;
     // Asks the netDb for remoteHost's lease set past what localHost holds, which stays as it is; blocks.
     LeaseSetRefresh refreshLeaseSet(const std::string& localHost, const std::string& remoteHost);
 

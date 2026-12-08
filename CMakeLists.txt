@@ -60,6 +60,7 @@ add_library(bazarish_common STATIC
     src/I2pAddress.cpp
     src/Sam.cpp
     src/I2p.cpp
+    src/RouterStatusJson.cpp
     src/I2pGateway.cpp
     src/I2pSam.cpp
     src/DeliveryEnvelope.cpp
@@ -127,7 +128,7 @@ set_source_files_properties(src/HttpServer.cpp src/HttpClient.cpp PROPERTIES
     COMPILE_OPTIONS -Wno-mismatched-new-delete)
 
 # i2pd and Boost headers arrive as SYSTEM through Bazarish::I2pd, out of -Werror.
-target_sources(bazarish_common PRIVATE src/I2pEmbedded.cpp src/I2pTorrents.cpp src/GatewayTorrentHost.cpp src/I2pTorrentPool.cpp)
+target_sources(bazarish_common PRIVATE src/I2pEmbedded.cpp src/I2pdConf.cpp src/I2pTorrents.cpp src/GatewayTorrentHost.cpp src/I2pTorrentPool.cpp)
 target_link_libraries(bazarish_common PUBLIC Bazarish::I2pd Bazarish::I2pdTorrents)
 add_executable(i2p_smoke tests/I2pSmoke.cpp)
 target_link_libraries(i2p_smoke PRIVATE bazarish_common)
@@ -167,6 +168,7 @@ bazarish_add_test(TestSocketKeepalive)
 bazarish_add_test(TestKeyedSeal)
 bazarish_add_test(TestHttpServer)
 bazarish_add_test(TestEmbeddedRouter)
+bazarish_add_test(TestI2pdConf)
 bazarish_add_test(TestI2pLogging)
 bazarish_add_test(TestDestinationDetail)
 bazarish_add_test(TestErrors)

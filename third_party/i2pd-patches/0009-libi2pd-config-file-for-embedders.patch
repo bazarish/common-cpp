@@ -1,0 +1,66 @@
+diff --git a/libi2pd/Config.cpp b/libi2pd/Config.cpp
+index 46f5a60c..5eecaea4 100644
+--- a/libi2pd/Config.cpp
++++ b/libi2pd/Config.cpp
+@@ -11,6 +11,8 @@
+ #include <fstream>
+ #include <map>
+ #include <string>
++#include <stdexcept>
++#include <vector>
+ #include <boost/program_options/cmdline.hpp>
+ #include <boost/program_options/options_description.hpp>
+ #include <boost/program_options/parsers.hpp>
+@@ -519,6 +521,26 @@ namespace config {
+ 		};
+ 	}
+ 
++	std::vector<std::string> ParseConfigFile(const std::string& path)
++	{
++		std::ifstream config(path, std::ios::in);
++		if (!config.is_open())
++			throw std::runtime_error("unreadable config file: " + path);
++		std::vector<std::string> names;
++		try
++		{
++			const auto parsed = boost::program_options::parse_config_file(config, m_OptionsDesc);
++			for (const auto& option: parsed.options)
++				names.push_back(option.string_key);
++			store(parsed, m_Options);
++		}
++		catch (const boost::program_options::error& e)
++		{
++			throw std::runtime_error(path + ": " + e.what());
++		}
++		return names;
++	}
++
+ 	void Finalize()
+ 	{
+ 		notify(m_Options);
+diff --git a/libi2pd/Config.h b/libi2pd/Config.h
+index 47f3cdd9..a9e41bae 100644
+--- a/libi2pd/Config.h
++++ b/libi2pd/Config.h
+@@ -10,6 +10,7 @@
+ #define CONFIG_H
+ 
+ #include <string>
++#include <vector>
+ #include <boost/program_options/options_description.hpp>
+ #include <boost/program_options/variables_map.hpp>
+ 
+@@ -66,6 +67,13 @@ namespace config {
+ 	 */
+ 	void ParseConfig(const std::string& path);
+ 
++	/**
++	 * @brief Parses a config file for an embedder, which cannot have the process exit
++	 * @return the names of the options the file sets
++	 * @throw std::runtime_error when the file is unreadable or names an unknown option
++	 */
++	std::vector<std::string> ParseConfigFile(const std::string& path);
++
+ 	/**
+ 	 * @brief Used to combine options from cmdline, config and default values
+ 	 */

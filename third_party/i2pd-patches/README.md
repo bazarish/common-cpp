@@ -106,3 +106,9 @@ file here.
   `.magnet` file, and `Torrent::SetResume` gives a torrent its pieces in place of a
   `.resume` file, which it then never writes, so the embedder keeps all of that in its
   own encrypted store.
+- `0009-libi2pd-config-file-for-embedders.patch` - adds `config::ParseConfigFile`, which
+  reads a config file like `ParseConfig` but throws `std::runtime_error` instead of
+  ending the process, and returns the names of the options the file sets. An embedder
+  reads the user's `i2pd.conf` with it: a typo there must refuse the router, not exit
+  the program around it, and the names let it refuse what only i2pd's daemon applies.
+  Drop this patch if/when an equivalent is merged upstream.

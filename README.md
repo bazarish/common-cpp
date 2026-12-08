@@ -18,7 +18,12 @@ component, so there is no duplicated crypto code.
   inside the process; a router outside it over **SAM v3** (`bazarish::sam`,
   loopback only), which lets one router serve many processes; and a **private
   gateway** reached over a pinned-TLS WebSocket, which is a router somebody else
-  runs for this device.
+  runs for this device. The libi2pd router reads `i2pd.conf` from its data
+  directory, written with the role's settings on first start: transports,
+  transit, floodfill, bandwidth and SAM, HTTP and SOCKS proxies, BOB and I2CP
+  as in i2pd. A client service runs only when the file enables it. The router
+  refuses to start on tunnels from config and on the webconsole, I2PControl
+  and UPnP options.
 - **Auth** - hybrid request signing/verification for the client API.
 - **Addressing**, the **delivery passes** that admit mail to a mailbox, typed
   **errors**, base32/64 and hex helpers.

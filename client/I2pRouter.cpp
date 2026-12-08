@@ -218,7 +218,7 @@ std::optional<GatewayAddress> g_gateway;
 std::string g_transportRefusal;
 bool g_routerRetired = false;
 int g_samPort = 0;
-bool g_transit = false;
+bazarish::i2p::Role g_role = bazarish::i2p::Role::eClient;
 int g_proxyPort = 0;
 
 std::mutex& proxyMutex()
@@ -342,10 +342,10 @@ void setSamTransport(std::string host, const int port)
     g_samPort = port;
 }
 
-void setRouterTransit(const bool transit)
+void setRouterRole(const bazarish::i2p::Role role)
 {
     const std::lock_guard<std::mutex> lock(proxyMutex());
-    g_transit = transit;
+    g_role = role;
 }
 
 void setGatewayTransport(const GatewayAddress& address)
@@ -434,7 +434,7 @@ bazarish::i2p::RouterConfig routerConfigFor(const std::filesystem::path& dataDir
     config.dataDir = dataDir;
     {
         const std::lock_guard<std::mutex> lock(proxyMutex());
-        config.role = g_transit ? bazarish::i2p::Role::eServer : bazarish::i2p::Role::eClient;
+        config.role = g_role;
     }
     config.reseedUrls = reseedUrls();
     {

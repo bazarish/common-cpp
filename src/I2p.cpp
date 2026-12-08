@@ -728,6 +728,11 @@ std::optional<DestinationDetail> Router::destinationDetail(const std::string& ho
     return impl_->transport->destinationDetail(host);
 }
 
+RouterStatus Router::status() const
+{
+    return impl_->transport->status();
+}
+
 bool publishedLater(const LeaseSetSeen& candidate, const std::optional<LeaseSetSeen>& than)
 {
     return !than.has_value() || candidate.publishedAt > than->publishedAt;

@@ -3,6 +3,7 @@
 
 #include "I2pBackend.hpp"
 #include "I2pTorrentsEmbedded.hpp"
+#include "I2pdConf.hpp"
 
 #include "bazarish/Clock.hpp"
 #include "bazarish/I2pAddress.hpp"
@@ -16,6 +17,10 @@
 #include <boost/asio.hpp>
 
 #include "api.h"
+#include "BOB.h"
+#include "ClientContext.h"
+#include "I2CP.h"
+#include "SAM.h"
 #include "Base.h"
 #include "Blinding.h"
 #include "Config.h"
@@ -86,7 +91,6 @@ constexpr std::size_t kB32SuffixLen = 8;
 constexpr std::size_t kB32LabelBytesMax = 64;
 constexpr std::size_t kIdentHashBytes = 32;
 constexpr int kReceivePollSeconds = 5;
-constexpr int kServerShareRatio = 100;
 constexpr int kSessionSnapshotSeconds = 2;
 constexpr std::chrono::seconds kRawLookupPause{2};
 // RFC 862's echo port: path probes and their echoes, apart from the call media on port 0.
@@ -1158,6 +1162,7 @@ public:
     std::vector<TransportPeer> transportPeers() const override;
     std::vector<LocalDestination> localDestinations() const override;
     std::optional<DestinationDetail> destinationDetail(const std::string& host) const override;
+    RouterStatus status() const override;
     LeaseSetRefresh refreshLeaseSet(
         const std::string& localHost, const std::string& remoteHost) override;
     void setSocksProxy(const std::string& host, int port) override;
@@ -1176,6 +1181,9 @@ public:
     bool started = false;
     std::string builtInReseedUrls;
     std::shared_ptr<IoService> io;
+    std::unique_ptr<engine::EngineRun> run;
+    // What i2pd.conf sets for the clearnet side, back in force once the app's proxy is off.
+    ProxyState confProxy;
     const std::shared_ptr<PoolSignals> poolSignals = std::make_shared<PoolSignals>();
     std::optional<TransportWatch> networkWatch;
 
@@ -1203,7 +1211,7 @@ public:
         if (started)
         {
             i2pd::tunnel::tunnels.SetPoolOutboundTunnelCreatedHandler(nullptr);
-            i2pd::api::StopI2P();
+            run.reset();
         }
         if (inited)
         {
@@ -1256,42 +1264,40 @@ EmbeddedRouter::EmbeddedRouter(const RouterConfig& config)
     }
     owns = true;
 
-    std::vector<std::string> args;
-    args.push_back("bazarish-i2p");
-    args.push_back("--datadir=" + config.dataDir.string());
-    args.push_back("--loglevel=warn");
-    args.push_back("--persist.profiles=false");
-
-    std::vector<char*> argv;
-    argv.reserve(args.size());
-    for (auto& arg : args) { argv.push_back(arg.data()); }
-
-    i2pd::api::InitI2P(static_cast<int>(argv.size()), argv.data(), "bazarish-i2p");
-    inited = true;
-    // libi2pd parses transit and bandwidth options but only the i2pd daemon applies them.
-    const bool server = config.role == Role::eServer;
-    i2pd::context.SetAcceptsTunnels(server);
-    if (server)
+    try
     {
-        i2pd::context.SetBandwidth(i2pd::data::CAPS_FLAG_EXTRA_BANDWIDTH2);
-        i2pd::context.SetShareRatio(kServerShareRatio);
+        engine::initEngine(config.dataDir,
+            {"bazarish-i2p", "--datadir=" + config.dataDir.string(), "--loglevel=warn", "--persist.profiles=false"},
+            config.role);
+        inited = true;
+        engine::applyRouterOptions();
+        bazarish::log::info("i2p: engine initialised");
+        i2pd::config::GetOption("reseed.urls", builtInReseedUrls);
+        if (!config.reseedFile.empty() && !i2pd::config::SetOption("reseed.file", config.reseedFile.string()))
+        {
+            throw std::runtime_error("bazarish::i2p: this engine has no reseed option to set");
+        }
+        setReseedUrls(config.reseedUrls);
+        i2pd::config::GetOption("ntcp2.proxy", confProxy.ntcp2);
+        i2pd::config::GetOption("ssu2.proxy", confProxy.ssu2);
+        i2pd::config::GetOption("reseed.proxy", confProxy.reseed);
+        i2pd::config::GetOption("ssu2.enabled", confProxy.ssu2Enabled);
+        setSocksProxy(config.socksProxyHost, config.socksProxyPort);
+        start();
     }
-    bazarish::log::info("i2p: engine initialised");
-    i2pd::config::GetOption("reseed.urls", builtInReseedUrls);
-    if (!i2pd::config::SetOption("reseed.file", config.reseedFile.string()))
+    catch (...)
     {
-        throw std::runtime_error("bazarish::i2p: this engine has no reseed option to set");
+        if (inited) { i2pd::api::TerminateI2P(); }
+        g_routerLive = false;
+        throw;
     }
-    setReseedUrls(config.reseedUrls);
-    setSocksProxy(config.socksProxyHost, config.socksProxyPort);
-    start();
 }
 
 void EmbeddedRouter::start()
 {
     const std::lock_guard<std::mutex> lock(lifecycleMutex);
     if (started) { return; }
-    i2pd::api::StartI2P([](LogLevel level, const std::string& text)
+    run = std::make_unique<engine::EngineRun>([](LogLevel level, const std::string& text)
     {
         if (level == eLogNone || level > i2pdLevelOf(i2pLogLevel())) { return; }
         bazarish::log::emit(mapLevel(level), text);
@@ -1329,16 +1335,20 @@ ReseedState EmbeddedRouter::reseedState() const
 void EmbeddedRouter::setSocksProxy(const std::string& host, const int port)
 {
     const bool wanted = !host.empty() && port > 0;
-    const std::string url
-        = wanted ? "socks://" + host + ":" + std::to_string(port) : std::string();
+    if (!wanted)
+    {
+        i2pd::config::SetOption("ntcp2.proxy", confProxy.ntcp2);
+        i2pd::config::SetOption("reseed.proxy", confProxy.reseed);
+        i2pd::config::SetOption("ssu2.proxy", confProxy.ssu2);
+        i2pd::config::SetOption("ssu2.enabled", confProxy.ssu2Enabled);
+        return;
+    }
+    const std::string url = "socks://" + host + ":" + std::to_string(port);
     i2pd::config::SetOption("ntcp2.proxy", url);
     i2pd::config::SetOption("reseed.proxy", url);
     i2pd::config::SetOption("ssu2.proxy", std::string());
-    i2pd::config::SetOption("ssu2.enabled", !wanted);
-    if (wanted)
-    {
-        bazarish::log::info("i2p: clearnet side through {}, SSU2 off", url);
-    }
+    i2pd::config::SetOption("ssu2.enabled", false);
+    bazarish::log::info("i2p: clearnet side through {}, SSU2 off", url);
 }
 
 ProxyState EmbeddedRouter::proxyState() const
@@ -1358,7 +1368,7 @@ void EmbeddedRouter::stop()
     networkWatch.reset();
     io.reset();
     i2pd::tunnel::tunnels.SetPoolOutboundTunnelCreatedHandler(nullptr);
-    i2pd::api::StopI2P();
+    run.reset();
     started = false;
 }
 
@@ -1388,6 +1398,133 @@ int EmbeddedRouter::inboundTunnels() const
 int EmbeddedRouter::outboundTunnels() const
 {
     return static_cast<int>(i2pd::tunnel::tunnels.CountOutboundTunnels());
+}
+
+namespace {
+
+NetworkState networkState(const i2pd::RouterStatus status, const bool testing, const i2pd::RouterError error)
+{
+    NetworkState state;
+    state.status = i2pd::ROUTER_STATUS_NAMES[status];
+    state.testing = testing;
+    switch (error) {
+    case i2pd::eRouterErrorNone: break;
+    case i2pd::eRouterErrorClockSkew: state.error = "clock skew"; break;
+    case i2pd::eRouterErrorOffline: state.error = "offline"; break;
+    case i2pd::eRouterErrorSymmetricNAT: state.error = "symmetric NAT"; break;
+    case i2pd::eRouterErrorFullConeNAT: state.error = "full cone NAT"; break;
+    case i2pd::eRouterErrorNoDescriptors: state.error = "no descriptors"; break;
+    }
+    return state;
+}
+
+std::string b32Of(const i2pd::data::IdentHash& ident)
+{
+    return ident.ToBase32() + ".b32.i2p";
+}
+
+ClientService serviceAt(const std::string& name)
+{
+    ClientService service;
+    service.name = name;
+    i2pd::config::GetOption(name + ".address", service.address);
+    std::uint16_t port = 0;
+    i2pd::config::GetOption(name + ".port", port);
+    service.port = port;
+    return service;
+}
+
+std::vector<ClientService> clientServices()
+{
+    std::vector<ClientService> services;
+    auto& clients = i2pd::client::context;
+    if (const auto* const sam = clients.GetSAMBridge()) {
+        ClientService service = serviceAt("sam");
+        for (const auto& [id, session] : sam->GetSessionsList()) {
+            const auto local = session ? session->GetLocalDestination() : nullptr;
+            service.sessions.push_back({id, local ? b32Of(local->GetIdentHash()) : std::string()});
+        }
+        services.push_back(std::move(service));
+    }
+    if (const auto* const bob = clients.GetBOBCommandChannel()) {
+        ClientService service = serviceAt("bob");
+        for (const auto& [name, destination] : bob->GetDestinations()) {
+            const auto local = destination ? destination->GetLocalDestination() : nullptr;
+            service.sessions.push_back({name, local ? b32Of(local->GetIdentHash()) : std::string()});
+        }
+        services.push_back(std::move(service));
+    }
+    if (const auto i2cp = clients.GetI2CPServer()) {
+        ClientService service = serviceAt("i2cp");
+        for (const auto& [id, session] : i2cp->GetSessionsList()) {
+            const auto local = session ? session->GetDestination() : nullptr;
+            service.sessions.push_back({std::to_string(id), local ? b32Of(local->GetIdentHash()) : std::string()});
+        }
+        services.push_back(std::move(service));
+    }
+    if (clients.GetHttpProxy()) {
+        services.push_back(serviceAt("httpproxy"));
+    }
+    if (clients.GetSocksProxy()) {
+        services.push_back(serviceAt("socksproxy"));
+    }
+    return services;
+}
+
+}  // namespace
+
+RouterStatus EmbeddedRouter::status() const
+{
+    RouterStatus status;
+    const auto& info = i2pd::context.GetRouterInfo();
+    status.ident = info.GetIdentHashBase64();
+    status.caps = info.GetProperty("caps");
+    status.version = VERSION;
+    status.uptimeSeconds = i2pd::context.GetUptime();
+    if (i2pd::context.SupportsV4() || i2pd::context.GetStatus() != i2pd::eRouterStatusUnknown) {
+        status.v4 = networkState(i2pd::context.GetStatus(), i2pd::context.GetTesting(), i2pd::context.GetError());
+    }
+    if (i2pd::context.SupportsV6()) {
+        status.v6 = networkState(
+            i2pd::context.GetStatusV6(), i2pd::context.GetTestingV6(), i2pd::context.GetErrorV6());
+    }
+    status.floodfill = i2pd::context.IsFloodfill();
+    status.acceptsTransit = i2pd::context.AcceptsTunnels();
+    if (const auto addresses = info.GetAddresses()) {
+        for (const auto& address : *addresses) {
+            if (!address) {
+                continue;
+            }
+            RouterAddress shown;
+            shown.transport = address->transportStyle == i2pd::data::RouterInfo::eTransportNTCP2 ? "NTCP2"
+                : address->transportStyle == i2pd::data::RouterInfo::eTransportSSU2               ? "SSU2"
+                                                                                                    : "unknown";
+            shown.host = address->host.is_unspecified() ? std::string() : address->host.to_string();
+            shown.port = address->port;
+            shown.v6 = address->IsV6();
+            shown.published = address->published;
+            status.addresses.push_back(std::move(shown));
+        }
+    }
+    const auto& transports = i2pd::transport::transports;
+    status.receivedBytes = transports.GetTotalReceivedBytes();
+    status.sentBytes = transports.GetTotalSentBytes();
+    status.transitBytes = transports.GetTotalTransitTransmittedBytes();
+    status.receivedRate = transports.GetInBandwidth15s();
+    status.sentRate = transports.GetOutBandwidth15s();
+    status.transitRate = transports.GetTransitBandwidth15s();
+    status.tunnelSuccessPercent = i2pd::tunnel::tunnels.GetTunnelCreationSuccessRate();
+    status.knownRouters = knownRouters();
+    status.floodfills = floodfills();
+    status.leaseSets = i2pd::data::netdb.GetNumLeaseSets();
+    status.inboundTunnels = inboundTunnels();
+    status.outboundTunnels = outboundTunnels();
+    status.transitTunnels = transitTunnels();
+    for (const TransportPeer& peer : transportPeers()) {
+        ++(peer.transport == "NTCP2" ? status.ntcp2Sessions : status.ssu2Sessions);
+    }
+    status.services = clientServices();
+    return status;
 }
 
 std::vector<TransportPeer> EmbeddedRouter::transportPeers() const

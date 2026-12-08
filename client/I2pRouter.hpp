@@ -94,7 +94,8 @@ void reportConnectProgressToAll(ConnectMilestone milestone);
 
 void setSamTransport(std::string host, int port);
 
-void setRouterTransit(bool transit);
+// What the router writes into an i2pd.conf it does not find yet.
+void setRouterRole(bazarish::i2p::Role role);
 
 void setGatewayTransport(const GatewayAddress& address);
 void clearGatewayTransport();
