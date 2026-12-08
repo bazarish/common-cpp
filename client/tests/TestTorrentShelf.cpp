@@ -556,10 +556,16 @@ try {
         CHECK(itemOf(lapsing, "f2")->state.phase != i2p::TorrentPhase::eStopped);
         std::printf("TestTorrentShelf: a peer's ask to seed does not undo a pause\n");
         std::filesystem::remove(lapse);
-        lapsing.seedAgain("f2");
+        lapsing.seedAsked(seen.find("f2")->ticket.infoHash);
         CHECK(events.saw("f2", TransferStage::eFileMissing));
+        CHECK(itemOf(lapsing, "f2")->state.phase == i2p::TorrentPhase::eStopped);
+        lapsing.seedAgain("f2");
         const std::optional<TorrentItem> gone = itemOf(lapsing, "f2");
         CHECK(gone && gone->state.phase == i2p::TorrentPhase::eStopped);
+        CHECK(lapsing.drop("f2"));
+        lapsing.seedAsked(seen.find("f2")->ticket.infoHash);
+        CHECK(!itemOf(lapsing, "f2").has_value());
+        std::printf("TestTorrentShelf: an ask to seed a deleted or removed file starts nothing\n");
     }
 
     {
@@ -662,7 +668,7 @@ try {
         CHECK(!itemOf(plainShelf, "s1")->endless && itemOf(plainShelf, "s1")->seedUntilMs > nowMillis());
         plainShelf.seedForever("s1", true);
         CHECK(itemOf(plainShelf, "s1")->endless && itemOf(plainShelf, "s1")->seedUntilMs == 0);
-        CHECK(!seen.told("s1") && !events.saw("s1", TransferStage::eEncrypting));
+        CHECK(seen.told("s1") && !events.saw("s1", TransferStage::eEncrypting));
 
         const BuiltTorrent built = buildTorrent(file, {}, "report.bin");
         CHECK(bazarish::i2p::torrentHashText(built.infoHash) == passed.ticket.infoHash);
@@ -1018,6 +1024,15 @@ try {
                 vault->fileFor("r4"), true, TorrentReach::ePublic);
         }).has_value());
         std::printf("TestTorrentShelf: a converted copy is removed with its folder once stored\n");
+
+        const std::filesystem::path storyCopy = vault->fileFor("r5");
+        CHECK(sentAgain("r5", [&]() {
+            resending.shareStored("r5", {}, [&]() { return localFiles()->stream(sent.string()); }, "story.mp4",
+                freshKey(), storyCopy, true, TorrentReach::ePeersOnly);
+        }).has_value());
+        resending.release("r5");
+        CHECK(!itemOf(resending, "r5").has_value() && hasStoredMedia(storyCopy));
+        std::printf("TestTorrentShelf: a released share leaves its stored copy to the caller\n");
     }
 
     {

@@ -1430,7 +1430,13 @@ std::optional<std::string> TorrentShelf::drop(const std::string& fileId, const b
     return chat;
 }
 
-std::optional<std::string> TorrentShelf::dropHeld(const std::string& fileId)
+void TorrentShelf::release(const std::string& fileId)
+{
+    const std::lock_guard<std::mutex> busy(busy_);
+    static_cast<void>(dropHeld(fileId, true));
+}
+
+std::optional<std::string> TorrentShelf::dropHeld(const std::string& fileId, const bool keepStored)
 {
     std::shared_ptr<Entry> entry;
     {
@@ -1452,7 +1458,7 @@ std::optional<std::string> TorrentShelf::dropHeld(const std::string& fileId)
     if (!entry->note.empty()) {
         removeStoredMedia(entry->note);
     }
-    if (entry->stored && entry->listedOnly()) {
+    if (entry->stored && entry->listedOnly() && !keepStored) {
         removeStoredMedia(entry->path);
     }
     save();
@@ -1727,10 +1733,12 @@ bool TorrentShelf::settle(const std::shared_ptr<Entry>& entry, const std::int64_
                 report(*entry, TransferEvent{entry->fileId, entry->peer, TransferState::eFailed, 0,
                                    entry->size, work->error, TransferStage::eNone, work->cause});
             }
-            if (entry->kind == kKindShare && !entry->listedOnly()) {
+            if (entry->kind == kKindShare) {
                 onShared_(entry->fileId, std::nullopt);
-                dropHeld(entry->fileId);
-                return false;
+                if (!entry->listedOnly()) {
+                    dropHeld(entry->fileId);
+                    return false;
+                }
             }
             halt(*entry, work->error);
             return true;
@@ -1746,11 +1754,9 @@ bool TorrentShelf::settle(const std::shared_ptr<Entry>& entry, const std::int64_
             entry->seedUntilMs = nowMs + kSeedForMs;
             entry->stamp = entry->newestWrite();
             open(*entry);
-            if (!entry->listedOnly()) {
-                onShared_(entry->fileId,
-                    SharedFile{entry->ticket, entry->name, entry->sha256, entry->size, entry->files, entry->torrentFile});
-                entry->told = true;
-            }
+            onShared_(entry->fileId,
+                SharedFile{entry->ticket, entry->name, entry->sha256, entry->size, entry->files, entry->torrentFile});
+            entry->told = true;
             report(*entry, TransferEvent{entry->fileId, entry->peer, TransferState::eDone, entry->size,
                                entry->size, {}, TransferStage::eNone});
             reportSeeding(*entry);
@@ -1898,10 +1904,12 @@ void TorrentShelf::fail(Entry& entry, const std::exception& error)
 {
     report(entry, TransferEvent{entry.fileId, entry.peer, TransferState::eFailed, 0, entry.size, error.what(),
                       TransferStage::eNone, causeOf(error)});
-    if (entry.kind == kKindShare && !entry.listedOnly() && !entry.told) {
+    if (entry.kind == kKindShare && !entry.told) {
         onShared_(entry.fileId, std::nullopt);
-        dropHeld(entry.fileId);
-        return;
+        if (!entry.listedOnly()) {
+            dropHeld(entry.fileId);
+            return;
+        }
     }
     halt(entry, error.what());
     reportSeeding(entry);

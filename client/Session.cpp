@@ -96,6 +96,26 @@ bool isAvatarPicture(const Bytes& data, const std::string& mime)
 
 namespace {
 
+std::optional<Session::StoryRefusal> storyRefusalOf(const SeedPhase phase)
+{
+    switch (phase) {
+    case SeedPhase::eTooLarge:
+        return Session::StoryRefusal::eTooLarge;
+    case SeedPhase::eNoRoom:
+        return Session::StoryRefusal::eNoRoom;
+    case SeedPhase::eRefused:
+        return Session::StoryRefusal::eRefused;
+    case SeedPhase::eEvicted:
+        return Session::StoryRefusal::eEvicted;
+    case SeedPhase::eConnecting:
+    case SeedPhase::eFetching:
+    case SeedPhase::eSeeding:
+    case SeedPhase::ePaused:
+        return std::nullopt;
+    }
+    throw std::logic_error("an unknown seed phase");
+}
+
 SecretBytes secretText(const nlohmann::json& value)
 {
     const std::string& text = value.get_ref<const std::string&>();
@@ -490,7 +510,7 @@ std::string callRecordId(const std::string& callId)
 bool echoesToOwnDevices(const nlohmann::json& inner)
 {
     static const std::set<std::string> kEchoed{
-        "text", "image", "audio", "edit", "delete", "reaction", "chat.clear", "chat.timer"};
+        "text", "image", "audio", "edit", "delete", "reaction", "pin", "chat.clear", "chat.timer"};
     const std::string type = inner.value("type", std::string());
     if (type == kTypeFile) {
         return true;
@@ -635,6 +655,7 @@ nlohmann::json groupBlockToJson(const GroupBlock& block)
         {"write", block.write},
         {"admin", block.admin},
         {"at", block.at},
+        {"timer", block.timer},
     };
 }
 
@@ -740,6 +761,8 @@ nlohmann::json relayedEnvelopeFrom(const std::string& from, const RelayedPost& p
         return envelopeFrom(from, "delete", post.id, {{"ref", post.ref}});
     case RelayKind::eReactions:
         return envelopeFrom(from, kTypeGroupReactions, post.id, {{"reactions", post.reactions}});
+    case RelayKind::ePin:
+        return envelopeFrom(from, kTypePin, post.id, {{"ref", post.ref}, {"pinned", post.pinned}});
     case RelayKind::ePost:
         break;
     }
@@ -775,7 +798,7 @@ std::size_t relayFittingFor(const DeviceCredential& device, const std::vector<Re
 {
     const nlohmann::json widestBlock = groupBlockToJson(GroupBlock{GroupKind::eChannel,
         std::numeric_limits<std::int64_t>::max(), true, true,
-        std::numeric_limits<std::int64_t>::max()});
+        std::numeric_limits<std::int64_t>::max(), kChatTimerChoices.back()});
     std::vector<nlohmann::json> items;
     for (const RelayedPost& post : posts) {
         nlohmann::json inner = relayedEnvelopeFrom(device.account(), post);
@@ -806,6 +829,10 @@ GroupBlock groupBlockFromJson(const nlohmann::json& body)
     block.write = body.at("write").get<bool>();
     block.admin = body.at("admin").get<bool>();
     block.at = body.at("at").get<std::int64_t>();
+    block.timer = body.at("timer").get<std::int64_t>();
+    if (!isChatTimerChoice(block.timer)) {
+        throw std::runtime_error("a group block names an auto-delete timer that is not a choice");
+    }
     return block;
 }
 
@@ -4191,7 +4218,7 @@ void Session::sendSharedFiles()
             if (file.has_value()) {
                 storyBuilt(id, *file);
             } else {
-                pendingStories_.at(id).failed = true;
+                pendingStories_.at(id).refusal = StoryRefusal::eNotBuilt;
                 persistStories();
             }
             continue;
@@ -4763,6 +4790,19 @@ void Session::sendReaction(const std::string& peerFingerprint, const std::string
         {"ref", refMessageId},
         {"text", emoji},
     });
+    sendContent(peerFingerprint, std::move(inner), {}, false, userAct());
+}
+
+void Session::sendPin(const std::string& peerFingerprint, const std::string& refMessageId,
+    const bool incoming, const bool pinned)
+{
+    nlohmann::json inner = envelope(kTypePin, newMessageId(), {
+        {"ref", refMessageId},
+        {"pinned", pinned},
+    });
+    if (incoming) {
+        inner["incoming"] = true;
+    }
     sendContent(peerFingerprint, std::move(inner), {}, false, userAct());
 }
 
@@ -5617,6 +5657,11 @@ std::vector<IncomingMessage> Session::takeIn(
                         message.contentType = type;
                         message.refId = body.value("ref", std::string());
                         message.refIncoming = body.value("incoming", false);
+                    } else if (type == kTypePin) {
+                        message.contentType = type;
+                        message.refId = body.at("ref").get<std::string>();
+                        message.refIncoming = body.value("incoming", false);
+                        message.pinned = body.at("pinned").get<bool>();
                     } else if (type == "receipt") {
                         message.contentType = type;
                         message.refId = body.value("ref", std::string());
@@ -8712,7 +8757,10 @@ void Session::loadStories()
         pending.body = item.at("body");
         pending.askedSeeders = item.at("asked").get<std::set<std::string>>();
         pending.refusedBy = item.at("refused").get<std::set<std::string>>();
-        pending.failed = item.at("failed").get<bool>();
+        pending.refusal = static_cast<StoryRefusal>(item.at("refusal").get<int>());
+        if (pending.infoHash.empty() && pending.refusal == StoryRefusal::eNone) {
+            pending.refusal = StoryRefusal::eInterrupted;
+        }
         pendingStories_[pending.story.id] = std::move(pending);
     }
 }
@@ -8729,7 +8777,7 @@ void Session::persistStories() const
             {"body", held.body},
             {"asked", held.askedSeeders},
             {"refused", held.refusedBy},
-            {"failed", held.failed},
+            {"refusal", static_cast<int>(held.refusal)},
         });
     }
     db_->putText(kStoriesRow, nlohmann::json{{"book", storyBook_->toJson()}, {"pending", pending}}.dump());
@@ -8824,7 +8872,7 @@ bool Session::canPublishStory() const
     }
     const std::int64_t now = nowMillis();
     const std::size_t publishing = static_cast<std::size_t>(std::count_if(pendingStories_.begin(),
-        pendingStories_.end(), [](const auto& entry) { return !entry.second.failed; }));
+        pendingStories_.end(), [](const auto& entry) { return entry.second.refusal == StoryRefusal::eNone; }));
     return storyBook_->of(fingerprint()).size() + publishing < kMaxActiveStories && storyBook_->canPublish(now);
 }
 
@@ -8890,7 +8938,8 @@ std::string Session::publishVideoStory(const std::string& location, const Source
     if (name.empty() || name.size() > kMaxMediaNameBytes) {
         throw LocalError(LocalFailure::eFileUnreadable, "a video story is sent from a file on this device");
     }
-    if (streamLength(*files_->stream(location)) > kMaxStoryVideoBytes) {
+    const std::uint64_t size = streamLength(*files_->stream(location));
+    if (size > kMaxStoryVideoBytes) {
         throw std::invalid_argument(
             "a video story is at most " + std::to_string(kMaxStoryVideoBytes) + " bytes");
     }
@@ -8903,6 +8952,7 @@ std::string Session::publishVideoStory(const std::string& location, const Source
     pending.story.text = text;
     pending.story.kind = StoryKind::eVideo;
     pending.story.audience = audience;
+    pending.story.video = {{"name", name}, {"size", size}};
     pending.name = name;
     pending.mime = guessMime(pathFromUtf8(name));
     const std::string id = pending.story.id;
@@ -8930,10 +8980,10 @@ void Session::storyBuilt(const std::string& id, const SharedFile& file)
         {"torrent", torrentTicketToJson(file.ticket)},
     };
     if (file.torrentFile.size() > kMaxMediaBytes) {
-        pending.failed = true;
+        pending.refusal = StoryRefusal::eTooLarge;
     }
     for (const auto& [peer, state] : seeders_) {
-        if (pending.failed || !isActiveSeeder(peer)) {
+        if (pending.refusal != StoryRefusal::eNone || !isActiveSeeder(peer)) {
             continue;
         }
         try {
@@ -8948,8 +8998,8 @@ void Session::storyBuilt(const std::string& id, const SharedFile& file)
                 error.what());
         }
     }
-    if (pending.askedSeeders.empty()) {
-        pending.failed = true;
+    if (pending.askedSeeders.empty() && pending.refusal == StoryRefusal::eNone) {
+        pending.refusal = StoryRefusal::eNoSeeder;
     }
     persistStories();
 }
@@ -8959,20 +9009,25 @@ void Session::takeStorySeederState(const std::string& seeder, const SeederState&
     std::vector<std::pair<std::string, std::string>> seeded;
     bool changed = false;
     for (auto& [id, pending] : pendingStories_) {
-        if (pending.failed || pending.infoHash.empty() || !pending.askedSeeders.contains(seeder)) {
+        if (pending.refusal != StoryRefusal::eNone || pending.infoHash.empty()
+            || !pending.askedSeeders.contains(seeder)) {
             continue;
         }
         for (const SeedFileState& file : state.files) {
             if (file.infoHash != pending.infoHash) {
                 continue;
             }
+            const std::optional<StoryRefusal> refusal = storyRefusalOf(file.phase);
             if (file.phase == SeedPhase::eSeeding && !state.host.empty()) {
                 seeded.emplace_back(id, state.host);
-            } else if (file.phase == SeedPhase::eTooLarge || file.phase == SeedPhase::eRefused
-                || file.phase == SeedPhase::eNoRoom || file.phase == SeedPhase::eEvicted) {
+            } else if (refusal.has_value()) {
                 pending.refusedBy.insert(seeder);
-                pending.failed = pending.refusedBy == pending.askedSeeders;
+                if (pending.refusedBy == pending.askedSeeders) {
+                    pending.refusal = *refusal;
+                }
                 changed = true;
+            } else {
+                pending.percent = std::max(pending.percent, file.percent);
             }
         }
     }
@@ -8999,7 +9054,7 @@ void Session::storySeeded(const std::string& id, const std::vector<std::string>&
     story.video = std::move(pending.body);
     storyBook().addOwn(story);
     persistStories();
-    torrentShelf().drop(id);
+    torrentShelf().release(id);
     for (const std::string& peer : storyAudienceNow(*story.audience)) {
         sendStoryTo(peer, story);
     }
@@ -9210,7 +9265,9 @@ std::vector<Session::StoryItem> Session::stories() const
         items.push_back(std::move(item));
     }
     for (const auto& [id, pending] : pendingStories_) {
-        items.push_back(StoryItem{pending.story, pending.failed ? StoryPhase::eFailed : StoryPhase::ePublishing});
+        items.push_back(StoryItem{pending.story,
+            pending.refusal == StoryRefusal::eNone ? StoryPhase::ePublishing : StoryPhase::eFailed, pending.percent,
+            pending.refusal});
     }
     return items;
 }

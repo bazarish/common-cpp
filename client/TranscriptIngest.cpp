@@ -9,6 +9,7 @@
 #include <bazarish/Clock.hpp>
 #include <bazarish/Log.hpp>
 #include <bazarish/JsonRead.hpp>
+#include <bazarish/Links.hpp>
 
 #include <nlohmann/json.hpp>
 
@@ -21,6 +22,8 @@
 namespace bazarish::client {
 
 namespace {
+
+constexpr char kGroupTimerNotePrefix[] = "group-timer-";
 
 constexpr int kReceived = static_cast<int>(DeliveryState::eReceived);
 constexpr int kAtRecipientServer = static_cast<int>(DeliveryState::eAtRecipientServer);
@@ -275,6 +278,9 @@ bool TranscriptIngest::takeIn(const IncomingMessage& message)
         }
         return true;
     }
+    if (type == kTypePin) {
+        return applyPin(message);
+    }
     if (type == kTypeDelete) {
         const std::int64_t localId
             = store_.idForKey(peer, message.refId, message.sentByUs && !message.refIncoming);
@@ -405,7 +411,7 @@ bool TranscriptIngest::takeIn(const IncomingMessage& message)
         m.author = message.author;
         m.contactable = message.contactable;
         m.fromHost = message.fromHost;
-        m.mentionsMe = !m.outgoing && mentionsMe(peer, m.text, m.replyTo);
+        m.mentionsMe = !m.outgoing && (mentionsMe(peer, m.text, m.replyTo) || asksMe(message));
     }
     const Placement placement = placeReceived(message.sentAt, nowMillis(), orderFloor(message));
     m.ts = placement.displayTs;
@@ -505,6 +511,21 @@ bool TranscriptIngest::noteGroupBlock(const IncomingMessage& message)
         return false;
     }
     listener_.groupChanged(peer);
+    const std::int64_t timer = message.group->timer;
+    if (timer == store_.chatTimer(peer)) {
+        return true;
+    }
+    if (!store_.setChatTimer(peer, timer)) {
+        return false;
+    }
+    IncomingMessage marked = message;
+    marked.e2eId = kGroupTimerNotePrefix + std::to_string(state.at);
+    const std::int64_t id = appendNote(marked, notes_.chatTimer(timer, false, peer), true);
+    if (id == 0) {
+        return false;
+    }
+    listener_.chatTimerChanged(peer, timer);
+    listener_.rowAdded(peer, id, false);
     return true;
 }
 
@@ -546,6 +567,39 @@ bool TranscriptIngest::mentionsMe(
         return true;
     }
     return mentionsName(text, store_.groupMembers(peer), store_.ownGroupName(peer));
+}
+
+bool TranscriptIngest::applyPin(const IncomingMessage& message)
+{
+    const std::string& peer = message.fromFingerprint;
+    std::int64_t localId = 0;
+    if (message.sentByUs) {
+        localId = store_.idForKey(peer, message.refId, !message.refIncoming);
+    } else if (message.group) {
+        // A post's id is unique in the group: the host's pin names it with no direction.
+        localId = store_.idForKey(peer, message.refId, false);
+        if (localId == 0) {
+            localId = store_.idForKey(peer, message.refId, true);
+        }
+    } else if (!store_.groupState(peer).has_value()) {
+        localId = store_.idForKey(peer, message.refId, message.refIncoming);
+    }
+    if (localId == 0) {
+        return true;
+    }
+    if (!store_.setMessagePinned(peer, localId, message.pinned)) {
+        return false;
+    }
+    listener_.rowChanged(peer, localId);
+    listener_.pinsChanged(peer);
+    return true;
+}
+
+bool TranscriptIngest::asksMe(const IncomingMessage& message)
+{
+    return message.group && message.author.empty() && !message.fromHost
+        && message.contentType == kTypeText
+        && message.text.find(webLink(kInviteKind)) != std::string::npos;
 }
 
 void TranscriptIngest::askMemberList(const std::string& peer)

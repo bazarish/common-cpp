@@ -191,7 +191,8 @@ const std::string kMessageColumns = "id, peer, outgoing, type, e2eId, text, attN
                                     " WHERE g.peer = messages.peer AND g.e2eId = messages.e2eId),"
                                     " EXISTS (SELECT 1 FROM group_mentions n WHERE n.id = messages.id),"
                                     " (SELECT partOf FROM album_members a"
-                                    " WHERE a.peer = messages.peer AND a.e2eId = messages.e2eId)";
+                                    " WHERE a.peer = messages.peer AND a.e2eId = messages.e2eId),"
+                                    " EXISTS (SELECT 1 FROM pinned_messages p WHERE p.id = messages.id)";
 
 void sortByOrder(std::vector<StoredMessage>& rows)
 {
@@ -234,6 +235,7 @@ StoredMessage readMessageRow(const Query& query)
     m.fromHost = !query.isNull(23) && m.author.empty();
     m.mentionsMe = query.flag(25);
     m.partOf = query.text(26);
+    m.pinnedMessage = query.flag(27);
     return m;
 }
 
@@ -417,6 +419,9 @@ bool TranscriptStore::open(const fs::path& file, const std::string& passphrase)
              "CREATE TABLE IF NOT EXISTS group_mentions ("
              "id INTEGER PRIMARY KEY, peer TEXT NOT NULL)",
              "CREATE INDEX IF NOT EXISTS group_mentions_by_peer ON group_mentions (peer, id)",
+             "CREATE TABLE IF NOT EXISTS pinned_messages ("
+             "id INTEGER PRIMARY KEY, peer TEXT NOT NULL)",
+             "CREATE INDEX IF NOT EXISTS pinned_messages_by_peer ON pinned_messages (peer, id)",
              "CREATE TABLE IF NOT EXISTS chat_timers ("
              "peer TEXT PRIMARY KEY, seconds INTEGER NOT NULL)",
              "CREATE TABLE IF NOT EXISTS bot_menus (peer TEXT PRIMARY KEY, items TEXT NOT NULL)",
@@ -693,7 +698,8 @@ const std::string kSearchableColumns = "SELECT id, ts, text, outgoing, attName, 
                                        " (SELECT partOf FROM album_members a"
                                        " WHERE a.peer = messages.peer AND a.e2eId = messages.e2eId),"
                                        " EXISTS (SELECT 1 FROM album_members h"
-                                       " WHERE h.peer = messages.peer AND h.partOf = messages.e2eId)"
+                                       " WHERE h.peer = messages.peer AND h.partOf = messages.e2eId),"
+                                       " EXISTS (SELECT 1 FROM group_mentions n WHERE n.id = messages.id)"
                                        " FROM messages";
 
 std::vector<SearchableRow> searchableFrom(Query& query)
@@ -704,7 +710,7 @@ std::vector<SearchableRow> searchableFrom(Query& query)
     }
     while (query.next()) {
         rows.push_back({query.number(0), query.number(1), query.text(2), query.text(4), query.text(5),
-            query.text(6), query.text(7), query.flag(3), query.flag(8)});
+            query.text(6), query.text(7), query.flag(3), query.flag(8), query.flag(9)});
     }
     return rows;
 }
@@ -1035,7 +1041,8 @@ std::optional<std::string> TranscriptStore::removeRow(const std::int64_t id)
         }
     }
     for (const char* const statement : {"DELETE FROM expiries WHERE id = ?",
-             "DELETE FROM group_mentions WHERE id = ?", "DELETE FROM messages WHERE id = ?"}) {
+             "DELETE FROM group_mentions WHERE id = ?", "DELETE FROM pinned_messages WHERE id = ?",
+             "DELETE FROM messages WHERE id = ?"}) {
         Query query(db_);
         query.prepare(statement);
         query.bind(id);
@@ -1056,7 +1063,8 @@ bool TranscriptStore::clearPeerRows(const std::string& peer)
              "DELETE FROM read_state WHERE peer = ?", "DELETE FROM group_posts WHERE peer = ?",
              "DELETE FROM album_members WHERE peer = ?",
              "DELETE FROM group_reaction_counts WHERE peer = ?",
-             "DELETE FROM group_mentions WHERE peer = ?"}) {
+             "DELETE FROM group_mentions WHERE peer = ?",
+             "DELETE FROM pinned_messages WHERE peer = ?"}) {
         Query query(db_);
         query.prepare(statement);
         query.bind(peer);
@@ -1221,6 +1229,35 @@ std::int64_t TranscriptReader::firstUnreadMentionId(const std::string& peer) con
         return 0;
     }
     return query.number(0);
+}
+
+std::vector<std::int64_t> TranscriptReader::pinnedMessageIds(const std::string& peer) const
+{
+    Query query(db_);
+    query.prepare("SELECT id FROM pinned_messages WHERE peer = ? ORDER BY id");
+    query.bind(peer);
+    std::vector<std::int64_t> ids;
+    if (!query.exec()) {
+        return ids;
+    }
+    while (query.next()) {
+        ids.push_back(query.number(0));
+    }
+    return ids;
+}
+
+bool TranscriptStore::setMessagePinned(const std::string& peer, const std::int64_t id, const bool pinned)
+{
+    Query query(db_);
+    if (pinned) {
+        query.prepare("INSERT OR IGNORE INTO pinned_messages (id, peer) VALUES (?, ?)");
+        query.bind(id);
+        query.bind(peer);
+    } else {
+        query.prepare("DELETE FROM pinned_messages WHERE id = ?");
+        query.bind(id);
+    }
+    return query.exec() || failed();
 }
 
 bool TranscriptStore::replaceGroupMembers(const std::string& peer,
@@ -1938,6 +1975,16 @@ std::int64_t TranscriptStore::pruneRowsOf(const std::string& peer, const int kee
     mentions.bind(peer);
     if (!mentions.exec()) {
         throw std::runtime_error("the mentions of trimmed messages could not be removed");
+    }
+    Query pins(db_);
+    if (!pins.prepare("DELETE FROM pinned_messages WHERE peer = ? AND id NOT IN ("
+                      "SELECT id FROM messages WHERE peer = ?)")) {
+        throw std::runtime_error("the pins of trimmed messages could not be removed");
+    }
+    pins.bind(peer);
+    pins.bind(peer);
+    if (!pins.exec()) {
+        throw std::runtime_error("the pins of trimmed messages could not be removed");
     }
     return removed;
 }

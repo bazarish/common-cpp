@@ -111,6 +111,8 @@ struct GroupBlock {
     bool write = false;
     bool admin = false;
     std::int64_t at = 0;
+    // Seconds, one of kChatTimerChoices.
+    std::int64_t timer = 0;
 };
 
 nlohmann::json groupBlockToJson(const GroupBlock& block);
@@ -147,6 +149,7 @@ enum class RelayKind {
     eDelete,
     eReactions,
     eMembers,
+    ePin,
 };
 
 // A post, or an edit, delete or reaction; `ref` names the post the last three are about.
@@ -179,6 +182,7 @@ struct RelayedPost {
     // A file announced as a torrent: the `file` body to relay in place of one carrying media.
     nlohmann::json fileOffer;
     MemberListLetter members;
+    bool pinned = false;
 };
 
 inline constexpr std::int64_t kLowEpochReserveDays = 14;
@@ -218,6 +222,7 @@ struct IncomingMessage {
     std::int64_t sentAt = 0;
     std::string refId;
     bool refIncoming = false;
+    bool pinned = false;
 
     std::string replyTo;
     // Stories.md: a text that answers a story names it here.
@@ -444,9 +449,12 @@ public:
     void setStatus(const std::string& text);
 
     enum class StoryPhase { eReady, eNotFetched, eFetching, ePublishing, eFailed };
+    enum class StoryRefusal { eNone, eNotBuilt, eTooLarge, eNoSeeder, eNoRoom, eRefused, eEvicted, eInterrupted };
     struct StoryItem {
         Story story;
         StoryPhase phase = StoryPhase::eReady;
+        int percent = 0;
+        StoryRefusal refusal = StoryRefusal::eNone;
     };
     std::string publishPhotoStory(const Bytes& picture, const std::string& name, const std::string& mime,
         const std::string& text, int lifeDays, const StoryAudience& audience);
@@ -804,6 +812,8 @@ public:
 
     void sendReaction(const std::string& peerFingerprint, const std::string& refMessageId,
         const std::string& emoji);
+    void sendPin(const std::string& peerFingerprint, const std::string& refMessageId, bool incoming,
+        bool pinned);
 
     void sendChatClear(const std::string& peerFingerprint);
     void sendChatTimer(const std::string& peerFingerprint, std::int64_t seconds);
@@ -1341,7 +1351,8 @@ private:
         nlohmann::json body;
         std::set<std::string> askedSeeders;
         std::set<std::string> refusedBy;
-        bool failed = false;
+        StoryRefusal refusal = StoryRefusal::eNone;
+        int percent = 0;
     };
     std::map<std::string, PendingStory> pendingStories_;
     bool storyFetching_ = false;

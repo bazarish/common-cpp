@@ -57,6 +57,7 @@ struct StoredMessage {
     bool contactable = false;
     bool fromHost = false;
     bool mentionsMe = false;
+    bool pinnedMessage = false;
     std::string partOf;
 };
 
@@ -70,6 +71,7 @@ struct SearchableRow {
     std::string partOf;
     bool outgoing = false;
     bool albumHead = false;
+    bool mentionsMe = false;
 };
 
 // An outgoing row a delivery was under way for when the profile last closed.
@@ -157,7 +159,6 @@ public:
     std::int64_t chatTimer(const std::string& peer) const;
     // Empty when the bot shows no menu.
     std::string botMenu(const std::string& peer) const;
-    // Oldest first.
     std::vector<std::pair<std::string, std::int64_t>> expiredBy(std::int64_t nowMs) const;
     // Milliseconds; none while no message waits to expire.
     std::optional<std::int64_t> nextExpiryAt() const;
@@ -189,6 +190,7 @@ public:
     int unreadMentionCount(const std::string& peer) const;
     // 0 when no unread message mentions this account.
     std::int64_t firstUnreadMentionId(const std::string& peer) const;
+    std::vector<std::int64_t> pinnedMessageIds(const std::string& peer) const;
     std::vector<ChatWeight> chatWeights() const;
     DatabaseFootprint footprint() const;
 
@@ -249,6 +251,7 @@ public:
     [[nodiscard]] bool setLastReadId(const std::string& peer, std::int64_t id);
     [[nodiscard]] bool applyReadThrough(const std::string& peer, std::int64_t sentAtMs);
     [[nodiscard]] bool setPinned(const std::string& peer, bool pinned);
+    [[nodiscard]] bool setMessagePinned(const std::string& peer, std::int64_t id, bool pinned);
     [[nodiscard]] bool setChatTimer(const std::string& peer, std::int64_t seconds);
     [[nodiscard]] bool setBotMenu(const std::string& peer, const std::string& itemsJson);
     [[nodiscard]] bool setReaction(const std::string& peer, const std::string& target,

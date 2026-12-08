@@ -165,6 +165,8 @@ public:
     // Stops it and takes it off the list; a part not yet whole is deleted, a fetched file too with withData,
     // a shared one never. Gives its chat.
     std::optional<std::string> drop(const std::string& fileId, bool withData = false);
+    // Stops it and takes it off the list; its stored copy passes to the caller.
+    void release(const std::string& fileId);
     bool listed(const std::string& fileId);
     void dropAllFor(const std::string& peer);
 
@@ -185,7 +187,7 @@ private:
     void list(std::shared_ptr<Entry> entry);
     // Under mutex_: refuses a torrent listed under any id but except.
     void requireUnlisted(const std::string& infoHash, const std::string& except) const;
-    std::optional<std::string> dropHeld(const std::string& fileId);
+    std::optional<std::string> dropHeld(const std::string& fileId, bool keepStored = false);
     std::shared_ptr<Entry> find(const std::string& fileId);
     void check(Entry& entry, const std::filesystem::path& path, bool resume);
     void open(Entry& entry);

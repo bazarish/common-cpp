@@ -42,6 +42,7 @@ public:
     virtual void reactionSet(
         const std::string&, const std::string&, const std::string&, const std::string&) {}
     virtual void groupReactionsChanged(const std::string&) {}
+    virtual void pinsChanged(const std::string&) {}
     virtual void groupReactionAdded(const std::string&, const std::string&, const std::string&) {}
     virtual void groupChanged(const std::string&) {}
     // The app answers with Session::askGroupMembers.
@@ -67,11 +68,14 @@ public:
 
 private:
     bool noteGroupBlock(const IncomingMessage& message);
+    bool applyPin(const IncomingMessage& message);
     bool applyGroupReactions(const std::string& peer, const std::string& json);
     bool applyMemberList(const std::string& peer, const MemberListLetter& letter);
     bool applyMemberChange(const std::string& peer, const MemberListLetter& letter);
     void askMemberList(const std::string& peer);
     bool mentionsMe(const std::string& peer, const std::string& text, const std::string& replyTo) const;
+    // The host's own words to this member alone that pass on someone's descriptor: a request.
+    static bool asksMe(const IncomingMessage& message);
     bool markOutgoingRead(const std::string& peer, std::int64_t uptoId);
     void noteReceiptAhead(const std::string& peer, const std::string& refId);
     bool appendCallRecord(const IncomingMessage& message);

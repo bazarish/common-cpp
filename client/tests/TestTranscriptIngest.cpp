@@ -9,6 +9,7 @@
 
 #include <bazarish/Bytes.hpp>
 #include <bazarish/Limits.hpp>
+#include <bazarish/Links.hpp>
 
 #include <nlohmann/json.hpp>
 
@@ -247,6 +248,30 @@ void checkGroupIngest(const fs::path& file)
     CHECK(ingest.takeIn(fromHost(kTypeGroupState, "state-2")));
     CHECK(listener.asked.size() == 1);
 
+    const auto timerNotes = [&store]() {
+        const std::vector<StoredMessage> rows = store.latestMessages(kHost, kSeedRowsRead);
+        return std::count_if(rows.begin(), rows.end(),
+            [](const StoredMessage& row) { return row.type == kTypeSystem && row.text == "timer"; });
+    };
+    CHECK(store.chatTimer(kHost) == kChatTimerOff && timerNotes() == 0);
+    for (const char* const id : {"timed-1", "timed-2"}) {
+        IncomingMessage timed = fromHost(kTypeGroupState, id);
+        timed.group->at = kBlockAt + 1;
+        timed.group->timer = kSecondsPerDay;
+        CHECK(ingest.takeIn(timed));
+    }
+    CHECK(store.chatTimer(kHost) == kSecondsPerDay && timerNotes() == 1);
+    nlohmann::json block = groupBlockToJson(GroupBlock{GroupKind::eGroup, 1, true, false, kBlockAt, kSecondsPerDay});
+    CHECK(groupBlockFromJson(block).timer == kSecondsPerDay);
+    block["timer"] = kSecondsPerDay + 1;
+    bool refusedTimer = false;
+    try {
+        (void)groupBlockFromJson(block);
+    } catch (const std::exception&) {
+        refusedTimer = true;
+    }
+    CHECK(refusedTimer);
+
     CHECK(ingest.takeIn(listLetter("full-1", fullPart(1, 2, 3, {"Anna", "Me Self"}, "Me Self"))));
     CHECK(store.memberListState(kHost) == MemberListState::eUnknown);
     MemberListLetter lastPart = fullPart(2, 2, 3, {"Bob"});
@@ -313,6 +338,31 @@ void checkGroupIngest(const fs::path& file)
     CHECK(store.setLastReadId(kHost, namedId));
     CHECK(store.unreadMentionCount(kHost) == 1);
     CHECK(store.firstUnreadMentionId(kHost) == replyId);
+
+    const std::string invite = webLink(std::string(kInviteKind) + "v=1&fp=ab&dest=cd&key=ef");
+    IncomingMessage ask = fromHost(kTypeText, "ask-1");
+    ask.text = "Anna asks you to write.\n" + invite;
+    IncomingMessage prompt = fromHost(kTypeText, "prompt-1");
+    prompt.text = "Your contact request was sent to Anna.";
+    IncomingMessage hostPost = fromHost(kTypeText, "host-post-1");
+    hostPost.text = "Join the walk: " + invite;
+    hostPost.fromHost = true;
+    for (const IncomingMessage& message : {ask, prompt, hostPost}) {
+        CHECK(ingest.takeIn(message));
+    }
+    CHECK(store.messageById(store.idForKey(kHost, "ask-1", false)).mentionsMe);
+    CHECK(!store.messageById(store.idForKey(kHost, "prompt-1", false)).mentionsMe);
+    CHECK(!store.messageById(store.idForKey(kHost, "host-post-1", false)).mentionsMe);
+
+    IncomingMessage hostPin = fromHost(kTypePin, "group-pin-1");
+    hostPin.refId = "mine";
+    hostPin.pinned = true;
+    CHECK(ingest.takeIn(hostPin));
+    hostPin.e2eId = "group-pin-2";
+    hostPin.refId = "named";
+    CHECK(ingest.takeIn(hostPin));
+    CHECK(store.pinnedMessageIds(kHost)
+        == (std::vector<std::int64_t>{store.idForKey(kHost, "mine", true), namedId}));
 
     IncomingMessage counting = fromHost(kTypeGroupReactions, "counts-1");
     counting.groupReactionsJson = R"([{"ref":"mine","counts":{"👍":1}}])";
@@ -488,6 +538,34 @@ try {
         CHECK(ingest.takeIn(dropOwn));
         CHECK(store.idForKey(kPeer, "echo", true) == 0);
         CHECK(store.idForKey(kPeer, "theirs", false) != 0);
+
+        IncomingMessage ours = incoming(kTypeText, "ours", composedAt + 3);
+        ours.sentByUs = true;
+        CHECK(ingest.takeIn(ours));
+        const std::int64_t theirsId = store.idForKey(kPeer, "theirs", false);
+        const std::int64_t oursId = store.idForKey(kPeer, "ours", true);
+        const auto pin = [&](const std::string& id, const std::string& ref, const bool refIncoming,
+                             const bool pinned, const bool byUs) {
+            IncomingMessage message = incoming(kTypePin, id, composedAt + 4);
+            message.refId = ref;
+            message.refIncoming = refIncoming;
+            message.pinned = pinned;
+            message.sentByUs = byUs;
+            CHECK(ingest.takeIn(message));
+        };
+        pin("pin-1", "theirs", false, true, false);
+        pin("pin-2", "ours", true, true, false);
+        CHECK(store.pinnedMessageIds(kPeer) == (std::vector<std::int64_t>{theirsId, oursId}));
+        CHECK(store.messageById(theirsId).pinnedMessage && store.messageById(oursId).pinnedMessage);
+        pin("pin-3", "theirs", true, false, true);
+        pin("pin-4", "ours", false, true, false);
+        pin("pin-5", "nowhere", false, true, false);
+        CHECK(store.pinnedMessageIds(kPeer) == (std::vector<std::int64_t>{oursId}));
+        IncomingMessage dropOurs = incoming(kTypeDelete, "drop-ours", composedAt + 4);
+        dropOurs.sentByUs = true;
+        dropOurs.refId = "ours";
+        CHECK(ingest.takeIn(dropOurs));
+        CHECK(store.pinnedMessageIds(kPeer).empty());
 
         IncomingMessage record = incoming(kTypeCallRecord, "call-record", composedAt + 4);
         record.sentByUs = true;

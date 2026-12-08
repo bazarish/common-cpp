@@ -16,6 +16,7 @@ inline constexpr char kTypeSeederAck[] = "seeder.ack";
 inline constexpr char kTypeEdit[] = "edit";
 inline constexpr char kTypeDelete[] = "delete";
 inline constexpr char kTypeReaction[] = "reaction";
+inline constexpr char kTypePin[] = "pin";
 inline constexpr char kTypeReceipt[] = "receipt";
 inline constexpr char kTypeChatClear[] = "chat.clear";
 inline constexpr char kTypeChatTimer[] = "chat.timer";
