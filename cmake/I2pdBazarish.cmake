@@ -63,6 +63,21 @@ file(GLOB I2PD_LANG_SRC CONFIGURE_DEPENDS ${I2PD_DIR}/i18n/*.cpp)
 add_library(i2pd_bazarish STATIC ${I2PD_CORE_SRC} ${I2PD_LANG_SRC})
 add_library(Bazarish::I2pd ALIAS i2pd_bazarish)
 
+# The pin is a patched upstream commit, so the version names it the way git describe does.
+execute_process(
+    COMMAND ${GIT_EXECUTABLE} -C ${I2PD_DIR} describe --tags --always
+    OUTPUT_VARIABLE I2PD_GIT_VERSION OUTPUT_STRIP_TRAILING_WHITESPACE
+    RESULT_VARIABLE _describe_rc)
+execute_process(
+    COMMAND ${GIT_EXECUTABLE} -C ${I2PD_DIR} rev-parse --absolute-git-dir
+    OUTPUT_VARIABLE _i2pd_git_dir OUTPUT_STRIP_TRAILING_WHITESPACE
+    RESULT_VARIABLE _git_dir_rc)
+if(NOT _describe_rc EQUAL 0 OR NOT _git_dir_rc EQUAL 0)
+    message(FATAL_ERROR "the i2pd submodule at ${I2PD_DIR} has no git history to name its version")
+endif()
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${_i2pd_git_dir}/HEAD)
+target_compile_definitions(i2pd_bazarish PUBLIC GITVER=${I2PD_GIT_VERSION})
+
 target_include_directories(i2pd_bazarish SYSTEM PUBLIC
     ${I2PD_DIR}/libi2pd
     ${I2PD_DIR}/libi2pd_client
