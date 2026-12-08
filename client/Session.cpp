@@ -3069,6 +3069,7 @@ Letter Session::letterFor(const std::uint64_t seq, const OutboxEntry& entry) con
     const LetterAddress address = contact != contacts_.end() ? letterAddressOf(contact->second) : entry.departed.value();
     letter.sealTo = address.epochs;
     letter.route = address.dest;
+    letter.peer = entry.peer;
     letter.servingSealingDer = fromBase64(address.servingSealingB64);
     letter.peerName = address.displayName.empty()
         ? entry.peer.substr(0, std::min(entry.peer.size(), kShortFingerprintChars))

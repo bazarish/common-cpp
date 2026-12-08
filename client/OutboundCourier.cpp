@@ -122,6 +122,11 @@ std::string routeName(const std::string& route)
                                      : bazarish::log::redact(route);
 }
 
+std::string routeName(const std::string& route, const std::string& peer)
+{
+    return peer.empty() ? routeName(route) : routeName(route) + " of " + bazarish::log::redact(peer);
+}
+
 }  // namespace
 
 OutboundCourier::OutboundCourier(
@@ -417,7 +422,7 @@ void OutboundCourier::expireLocked(const std::int64_t nowMs, std::vector<Settled
         const Letter& letter = held->second.letter;
         if (!held->second.inFlight && letter.notAfterMs != 0 && letter.notAfterMs <= nowMs) {
             bazarish::log::info("a {} to {} went out of date before it could be delivered",
-                letter.kind, routeName(letter.route));
+                letter.kind, routeName(letter.route, letter.peer));
             out.push_back(settleLocked(held, expired));
         }
         held = next;
@@ -652,24 +657,24 @@ void OutboundCourier::runAttempt(const Job& job)
                     waiting.emplace_back(watch, held->second.phase);
                 }
                 bazarish::log::warn("a {} to {} waits: this device holds no current key of its"
-                                    " recipient", job.letter.kind, routeName(job.route));
+                                    " recipient", job.letter.kind, routeName(job.route, job.letter.peer));
             } else if (moved && !ownLink) {
                 bazarish::log::info("{} was not reached while this device moved network:"
-                                    " sending again", routeName(job.route));
+                                    " sending again", routeName(job.route, job.letter.peer));
             } else if (held->second.letter.route == job.route && ownLink) {
                 waiting = closeGateLocked(job.route, true);
                 bazarish::log::warn("{} was not reached: this device {}; what waits for it goes"
                                     " when our server answers",
-                    routeName(job.route),
+                    routeName(job.route, job.letter.peer),
                     answer == Answer::eUnprepared ? "has no address with tunnels to send from"
                                                   : "lost its own link");
             } else if (answer == Answer::eBroken) {
                 bazarish::log::info("{} answered and the stream broke: sending again",
-                    routeName(job.route));
+                    routeName(job.route, job.letter.peer));
             } else if (held->second.letter.route == job.route) {
                 waiting = closeGateLocked(job.route, false);
                 bazarish::log::warn("{} did not answer: what waits for it goes {}",
-                    routeName(job.route),
+                    routeName(job.route, job.letter.peer),
                     job.route == kOwnMailboxRoute ? "when our server answers"
                                                   : "on a newer lease set, looked up every "
                             + std::to_string(timings_.recheck.count()) + " s");
@@ -692,7 +697,7 @@ void OutboundCourier::runLookup(const Job& job)
         found = links_.lookup(job.route);
     } catch (const std::exception& error) {
         bazarish::log::warn(
-            "the lease set of {} was not looked up: {}", routeName(job.route), error.what());
+            "the lease set of {} was not looked up: {}", routeName(job.route, job.letter.peer), error.what());
     }
     bool newer = false;
     {
@@ -710,10 +715,10 @@ void OutboundCourier::runLookup(const Job& job)
                 gate.awaitsServer = false;
                 newer = true;
                 bazarish::log::info(
-                    "{} published a newer lease set: trying again", routeName(job.route));
+                    "{} published a newer lease set: trying again", routeName(job.route, job.letter.peer));
             } else {
                 bazarish::log::info("{} holds the lease set of the failed attempt: waiting",
-                    routeName(job.route));
+                    routeName(job.route, job.letter.peer));
             }
         }
     }
@@ -790,7 +795,7 @@ OutboundCourier::Answer OutboundCourier::attemptFederation(const Letter& letter,
     try {
         ready = links_.prepare(toDest, letter.peerName);
     } catch (const std::exception& error) {
-        bazarish::log::warn("no address to send to {} from: {}", routeName(toDest), error.what());
+        bazarish::log::warn("no address to send to {} from: {}", routeName(toDest, letter.peer), error.what());
     }
     if (!ready) {
         return Answer::eUnprepared;
@@ -800,7 +805,7 @@ OutboundCourier::Answer OutboundCourier::attemptFederation(const Letter& letter,
     try {
         stream = links_.openStream(toDest, timings_.dial);
     } catch (const std::exception& error) {
-        bazarish::log::warn("no stream to {}: {}", routeName(toDest), error.what());
+        bazarish::log::warn("no stream to {}: {}", routeName(toDest, letter.peer), error.what());
     }
     if (!stream) {
         return Answer::eUnanswered;
@@ -816,7 +821,7 @@ OutboundCourier::Answer OutboundCourier::attemptFederation(const Letter& letter,
         reply = federationSendDeliver(traced, sealed, letter.payload);
     } catch (const std::exception& error) {
         unwatch(stream);
-        bazarish::log::warn("delivery to {} did not complete after {} ms: {}; {}", routeName(toDest),
+        bazarish::log::warn("delivery to {} did not complete after {} ms: {}; {}", routeName(toDest, letter.peer),
             millisSince(wroteAt, Clock::now()), error.what(),
             traced.where(buildFederationDeliverHeader(sealed, letter.payload.size()).size()
                 + kLineEndBytes + letter.payload.size()));
@@ -825,7 +830,7 @@ OutboundCourier::Answer OutboundCourier::attemptFederation(const Letter& letter,
     unwatch(stream);
     if (reply.delivered && !signedForUs(reply, letter.deliveryId)) {
         bazarish::log::warn(
-            "delivery to {} was claimed without a valid signature", routeName(toDest));
+            "delivery to {} was claimed without a valid signature", routeName(toDest, letter.peer));
         return Answer::eUnanswered;
     }
     outcome.stored = reply.delivered;

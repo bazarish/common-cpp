@@ -85,6 +85,8 @@ struct Letter {
     std::uint64_t seq = 0;
     // The recipient's serving destination, or kOwnMailboxRoute.
     std::string route;
+    // The recipient's fingerprint; empty for the account's own mailbox.
+    std::string peer;
     std::string peerName;
     std::string mailbox;
     std::string deliveryClass;
