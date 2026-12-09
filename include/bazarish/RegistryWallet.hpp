@@ -62,6 +62,7 @@ public:
     DepositView depositState(const Bytes& depositId);
     std::vector<DepositView> deposits();
     std::uint64_t redeem(const Bytes& depositId);
+    std::uint64_t takeableUsd(const DepositView& view) const;
     std::uint64_t balanceUsd() const;
     bool hasCell() const;
 

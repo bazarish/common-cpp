@@ -27,10 +27,10 @@ constexpr std::uint64_t kRenewYears = 1;
 constexpr std::int64_t kOfferClockMarginSeconds = 3600;
 constexpr std::size_t kAliasesMessageIdBytes = 8;
 
-Session::AliasDeposit depositOf(const registry::DepositView& view)
+Session::AliasDeposit depositOf(const registry::DepositView& view, const registry::RegistryWallet& wallet)
 {
-    return Session::AliasDeposit{
-        toHex(view.depositId), view.address, view.creditedMicroUsd, view.redeemedMicroUsd, view.cellMade};
+    return Session::AliasDeposit{toHex(view.depositId), view.address, view.creditedMicroUsd, view.redeemedMicroUsd,
+        view.cellMade, wallet.takeableUsd(view)};
 }
 
 std::int64_t renewMomentFor(const std::int64_t notAfter)
@@ -129,19 +129,22 @@ void Session::takeDevicesAliases(const nlohmann::json& body)
 
 Session::AliasDeposit Session::aliasOpenDeposit()
 {
-    return depositOf(openWallet()->openDeposit());
+    const auto wallet = openWallet();
+    return depositOf(wallet->openDeposit(), *wallet);
 }
 
 Session::AliasDeposit Session::aliasDepositState(const std::string& id)
 {
-    return depositOf(openWallet()->depositState(fromHex(id)));
+    const auto wallet = openWallet();
+    return depositOf(wallet->depositState(fromHex(id)), *wallet);
 }
 
 std::vector<Session::AliasDeposit> Session::aliasDeposits()
 {
     std::vector<AliasDeposit> out;
-    for (const registry::DepositView& view : openWallet()->deposits()) {
-        out.push_back(depositOf(view));
+    const auto wallet = openWallet();
+    for (const registry::DepositView& view : wallet->deposits()) {
+        out.push_back(depositOf(view, *wallet));
     }
     return out;
 }

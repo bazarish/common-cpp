@@ -370,8 +370,8 @@ std::uint64_t RegistryWallet::redeem(const Bytes& depositId)
     const std::lock_guard lock(mutex_);
     const DepositView view = depositState(depositId);
     const std::uint64_t fee = hasCell() ? 0 : kCellFeeUsd;
-    const std::uint64_t wholeUsd = (view.creditedMicroUsd - view.redeemedMicroUsd) / kMicroUsdPerUsd;
-    if (wholeUsd < fee || (wholeUsd == fee && fee == 0)) {
+    const std::uint64_t taken = takeableUsd(view);
+    if (taken == 0) {
         throw RegistryRefused("FUNDS", "the deposit holds no whole dollar to take", nullptr);
     }
     json body;
@@ -387,9 +387,16 @@ std::uint64_t RegistryWallet::redeem(const Bytes& depositId)
             {"ct", binary(box.ct)},
             {"sig", signatureJson(signBody(keys.signer, kCellDomain, cellSigned(keys.cellId, 1, box)))}};
     }
-    (void)runJournaled("deposit.redeem", body, {}, splitIntoDenominations(wholeUsd - fee, issuingValues()));
+    (void)runJournaled("deposit.redeem", body, {}, splitIntoDenominations(taken, issuingValues()));
     cellChanged();
-    return wholeUsd - fee;
+    return taken;
+}
+
+std::uint64_t RegistryWallet::takeableUsd(const DepositView& view) const
+{
+    const std::uint64_t fee = hasCell() ? 0 : kCellFeeUsd;
+    const std::uint64_t wholeUsd = (view.creditedMicroUsd - view.redeemedMicroUsd) / kMicroUsdPerUsd;
+    return wholeUsd > fee ? wholeUsd - fee : 0;
 }
 
 std::uint64_t RegistryWallet::balanceUsd() const

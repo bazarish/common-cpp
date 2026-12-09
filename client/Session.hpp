@@ -763,6 +763,7 @@ public:
         std::uint64_t creditedMicroUsd = 0;
         std::uint64_t redeemedMicroUsd = 0;
         bool cellMade = false;
+        std::uint64_t takeableUsd = 0;
     };
 
     AliasDeposit aliasOpenDeposit();
