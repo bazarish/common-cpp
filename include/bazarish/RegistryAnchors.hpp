@@ -55,7 +55,8 @@ inline constexpr char kRootPqHex[] =
 
 // The master's own address; reads go to it and to the relays, writes only to it.
 inline constexpr char kMasterAddress[] = "fgit4q5z7qvssfb5db2vnfc75kouolnxpogok4pcob74jdtjkbda.b32.i2p";
-inline constexpr const char* kRelayAddresses[] = {"5pxm6cy6qn5etjkeu6h7dcnqfinilsm5vycww6xx6pe6mkwevava.b32.i2p"};
+inline constexpr const char* kRelayAddresses[] = {"5pxm6cy6qn5etjkeu6h7dcnqfinilsm5vycww6xx6pe6mkwevava.b32.i2p",
+    "73qwqi6o6vef4aryeaeaqatuczderqzeho33tbmqaawywaaaantq.b32.i2p"};
 
 OwnerKey builtInRoot();
 std::vector<std::string> builtInHosts();
