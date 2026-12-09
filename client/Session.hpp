@@ -22,7 +22,7 @@
 #include "PresenceSeed.hpp"
 
 #include <bazarish/AccountKind.hpp>
-#include <bazarish/AliasMaintenance.hpp>
+#include <bazarish/RegistryWallet.hpp>
 #include <bazarish/Bytes.hpp>
 #include <bazarish/Clock.hpp>
 #include <bazarish/Crypto.hpp>
@@ -330,6 +330,8 @@ struct ContactDevice {
     bool revoked = false;
 };
 
+using RegistryLinkMaker = std::function<registry::RegistryLink()>;
+
 // One thread, its owner, calls a Session; only the static functions may run on any thread.
 class Session {
     // Only the factories make a Session: its threads and callbacks hold its address.
@@ -614,7 +616,7 @@ public:
         Bytes deviceCert;
         ServerEndpoint endpoint;
         std::filesystem::path i2pDataDir;
-        ResolverCoordinate resolver;
+        RegistryLinkMaker registry;
         bazarish::i2p::Privacy privacy = bazarish::i2p::Privacy::eMax;
         std::string accountLabel;
         FetchTransport transport;
@@ -624,30 +626,25 @@ public:
     };
     struct AliasErrandContext {
         std::string rootPem;
-        ResolverCoordinate resolver;
+        RegistryLinkMaker registry;
         bazarish::i2p::Privacy privacy = bazarish::i2p::Privacy::eMax;
         std::string accountLabel;
-        std::string fingerprint;
-        std::string dest;
-        Bytes cardKey;
-        std::string pushedDest;
-        FetchTransport transport;
+        std::vector<AliasQuery> names;
+        std::string descriptor;
     };
 
-    struct AliasStatusAnswer {
-        AliasStatus status;
-        Bytes recordDer;
-        Bytes delegationDer;
+    struct AliasSeen {
+        std::string alias;
+        bool ours = false;
+        std::int64_t notAfter = 0;
+        bool live = false;
     };
 
     struct AliasErrandResult {
         bool ok = false;
         std::string error;
         FailureCause cause = {};
-        bool haveStatus = false;
-        AliasStatusAnswer answer;
-        bool pointed = false;
-        std::string pushedDest;
+        std::vector<AliasSeen> seen;
     };
 
     struct ContactCardRequest {
@@ -664,7 +661,7 @@ public:
     std::vector<PendingContactAdd> pendingContactAdds() const;
     void notePendingContactAdd(const PendingContactAdd& pending);
     void forgetPendingContactAdd(const std::string& opId);
-    enum class CardStep { eLookingUpAlias, eSolvingPuzzle, eFetchingCard };
+    enum class CardStep { eLookingUpAlias, eFetchingCard };
     struct ContactCardResolved {
         bool ok = false;
         bool aliasUnknown = false;
@@ -695,7 +692,7 @@ public:
         const std::string& peerFingerprint, const DeliveryOutcome& outcome);
     void forgetUnansweredContact(const std::string& peerFingerprint);
 
-    void setResolverCoordinate(ResolverCoordinate coordinate);
+    void setRegistryLinkMaker(RegistryLinkMaker maker);
 
     void sendMessage(const std::string& peerFingerprint, const std::string& text,
         const std::string& e2eId = {},
@@ -751,22 +748,36 @@ public:
 
     struct AliasHolding {
         std::string alias;
-        std::int64_t notAfter = 0;
-        bool autoRenew = true;
-        bool bindingWanted = false;
-        bool bound = false;
-        bool inApp = false;
         std::string word;
+        std::int64_t notAfter = 0;
+        bool bound = false;
+        bool live = false;
+        std::int64_t renewAfter = 0;
     };
 
     std::vector<AliasHolding> aliasNames() const { return aliasNames_; }
 
+    struct AliasDeposit {
+        std::string id;
+        std::string address;
+        std::uint64_t creditedMicroUsd = 0;
+        std::uint64_t redeemedMicroUsd = 0;
+        bool cellMade = false;
+    };
+
+    AliasDeposit aliasOpenDeposit();
+    AliasDeposit aliasDepositState(const std::string& id);
+    std::vector<AliasDeposit> aliasDeposits();
+    std::uint64_t aliasRedeem(const std::string& id);
+    std::uint64_t aliasBalanceUsd();
+    bool aliasWalletReady();
+    void aliasBuy(const std::string& nameWithWord, std::uint64_t years);
+    void aliasRenew(const std::string& alias, std::uint64_t years);
     void setAliasBinding(const std::string& alias, bool on);
-    // An empty word takes it off; a set one becomes part of every lookup of the name.
-    void setAliasWord(const std::string& alias, const std::string& word);
-
-
-
+    std::string aliasReceivingCode(const std::string& nameWithWord);
+    std::string aliasOffer(const std::string& alias, const std::string& receivingCode);
+    void aliasAccept(const std::string& nameWithWord, const std::string& offerCode);
+    static std::uint64_t aliasPriceUsd(const std::string& nameWithWord);
 
     AliasErrandContext aliasErrandContext() const;
     static AliasErrandResult runAliasErrand(const AliasErrandContext& context);
@@ -779,7 +790,6 @@ public:
     // UTC second the aliases are next due for servicing; none while there is nothing to service.
     std::optional<std::int64_t> aliasServiceDueAt() const;
 
-    bool aliasDepositCovers() const { return aliasDepositCovers_; }
 
     struct RoutingFanout {
         std::vector<std::string> contacts;
@@ -1274,21 +1284,23 @@ private:
     void takeSeederState(IncomingMessage& message, const nlohmann::json& body);
 
     std::unique_ptr<Client> client_;
-    ResolverCoordinate resolverCoordinate_ = defaultResolverCoordinate();
+    RegistryLinkMaker registryLinkMaker_;
+    bool walletRestored_ = false;
+    std::vector<std::string> aliasGone_;
 
     std::vector<AliasHolding> aliasNames_;
     std::int64_t aliasCheckAfter_ = 0;
-    std::int64_t aliasStatusAt_ = 0;
-    bool aliasDepositCovers_ = true;
-    std::string aliasPushedDest_;
     RoutingFanout fanout_;
     RoutingFanoutFn routingFanoutSink_;
 
     nlohmann::json aliasNamesToJson() const;
-    void adoptAliasStatus(const AliasStatus& status);
-    void noteAliasesBound();
-    FetchTransport heldTransport() const;
-    void relayAliasStatus(const Bytes& statusDer, const Bytes& delegationDer);
+    registry::RegistryLink registryLink() const;
+    std::unique_ptr<registry::RegistryWallet> openWallet();
+    void takeWalletNames(const registry::RegistryWallet& wallet);
+    AliasQuery heldQuery(const std::string& alias) const;
+    void tellDevicesOurAliases();
+    void takeDevicesAliases(const nlohmann::json& body);
+    std::string aliasDescriptorText() const;
     void scheduleNextAliasCheck(std::int64_t from);
     void queueRoutingFanout();
     void runRoutingFanout();

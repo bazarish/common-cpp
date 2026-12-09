@@ -210,8 +210,11 @@ try {
             CHECK(importedMem->i2pAddress() == sa->i2pAddress());
             CHECK(importedMem->addressKeys().sealingPem == addressKeys.sealingPem);
             CHECK(importedMem->addressKeys().signingPem == addressKeys.signingPem);
-            CHECK(importedMem->aliasErrandContext().cardKey.size() == kLinkKeyBytes);
-            CHECK(importedMem->aliasErrandContext().cardKey == sa->aliasErrandContext().cardKey);
+            const auto cardKeyOf = [](const fs::path& file, const std::string& passphrase) {
+                return nlohmann::json::parse(AccountDb(file, passphrase).text("meta")).at("cardKey").get<std::string>();
+            };
+            CHECK(linkKeyFromText(cardKeyOf(scratch / "imported-mem.db", "atrest-pw")).size() == kLinkKeyBytes);
+            CHECK(cardKeyOf(scratch / "imported-mem.db", "atrest-pw") == cardKeyOf(a.file, "secret"));
             CHECK(importedMem->avatarMime() == "image/png");
             CHECK(importedMem->avatar() == face);
             CHECK_THROWS(

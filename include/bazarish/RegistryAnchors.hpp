@@ -3,6 +3,9 @@
 
 #include "bazarish/RegistryKeys.hpp"
 
+#include <string>
+#include <vector>
+
 namespace bazarish::registry {
 
 // The registry root's public halves, SPKI DER as hex: Ed25519, then ML-DSA-65.
@@ -52,7 +55,9 @@ inline constexpr char kRootPqHex[] =
 
 // The master's own address; reads go to it and to the relays, writes only to it.
 inline constexpr char kMasterAddress[] = "MASTER_B32_PENDING.b32.i2p";
+inline constexpr const char* kRelayAddresses[] = {"RELAY_B32_PENDING.b32.i2p"};
 
 OwnerKey builtInRoot();
+std::vector<std::string> builtInHosts();
 
 }  // namespace bazarish::registry

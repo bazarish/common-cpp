@@ -3,7 +3,7 @@
 
 #include "I2pRouter.hpp"
 #include "LinkFailure.hpp"
-#include "ResolverAsk.hpp"
+#include "PresenceSeed.hpp"
 #include "WatchedStream.hpp"
 
 #include <bazarish/Address.hpp>
@@ -12,16 +12,17 @@
 #include <bazarish/JsonRead.hpp>
 #include <bazarish/Limits.hpp>
 #include <bazarish/Log.hpp>
-#include <bazarish/Resolve.hpp>
-#include <bazarish/ResolverChannel.hpp>
+#include <bazarish/RegistryAnchors.hpp>
 
 #include <nlohmann/json.hpp>
 
+#include <algorithm>
 #include <chrono>
 #include <functional>
 #include <map>
 #include <memory>
 #include <optional>
+#include <thread>
 #include <stdexcept>
 #include <type_traits>
 
@@ -30,6 +31,10 @@ namespace bazarish::client {
 constexpr int kReplySeconds = 90;
 constexpr char kContactLookupLabel[] = "Contact lookup";
 constexpr char kSignInLabel[] = "Sign-in";
+constexpr char kRegistryLabel[] = "Alias registry";
+constexpr char kRegistrySealedPath[] = "/api/sealed";
+constexpr std::size_t kMaxRegistryAnswerBytes = 1024 * 1024;
+constexpr unsigned kMaxRegistryPuzzleThreads = 4;
 
 namespace {
 
@@ -68,8 +73,6 @@ std::shared_ptr<bazarish::i2p::Endpoint> takeThrowawayDest(bazarish::i2p::Router
     return endpoint;
 }
 
-enum class Face { eFederationFrame, eResolverHttp };
-
 template <class Stream>
 void sendI2pHttpRequest(Stream& stream, const std::string& method,
     const std::string& host, const std::string& path,
@@ -94,54 +97,8 @@ std::unique_ptr<bazarish::i2p::Stream> dialI2pHttp(bazarish::i2p::Endpoint& endp
     return stream;
 }
 
-FetchOutcome askResolverHttp(WatchedStream& stream, const std::string& host,
-    const std::string& op, const Bytes& body)
+FetchOutcome exchange(WatchedStream& stream, const std::string& op, const Bytes& sealed)
 {
-    std::string method;
-    std::string path;
-    std::string payload(body.begin(), body.end());
-    if (op == kChannelOp) {
-        method = "GET";
-        path = kResolverChannelPath;
-        payload.clear();
-    } else if (op == kSealedOp) {
-        method = "POST";
-        path = kResolverSealedPath;
-    } else {
-        throw std::logic_error("the alias registry is asked only through its channel, not " + op);
-    }
-    const std::map<std::string, std::string> headers
-        = payload.empty() ? std::map<std::string, std::string>{}
-                          : std::map<std::string, std::string>{
-                                {"Content-Type", "application/octet-stream"}};
-    sendI2pHttpRequest(stream, method, host, path, headers, payload);
-    const I2pHttpResponse answer = readI2pHttpResponse(stream, kMaxResolverAnswerBytes);
-
-    FetchOutcome outcome;
-    outcome.ok = answer.status == kI2pHttpOk;
-    if (outcome.ok) {
-        outcome.sealed.assign(answer.body.begin(), answer.body.end());
-        return outcome;
-    }
-    outcome.refusal.assign(answer.body.begin(), answer.body.end());
-    try {
-        outcome.errorCode
-            = parseJson(answer.body).value("errorCode", std::string());
-    } catch (const std::exception&) {
-        outcome.errorCode = "HTTP_" + std::to_string(answer.status);
-    }
-    if (outcome.errorCode.empty()) {
-        outcome.errorCode = "HTTP_" + std::to_string(answer.status);
-    }
-    return outcome;
-}
-
-FetchOutcome exchange(WatchedStream& stream, const std::string& dest, const std::string& op,
-    const Bytes& sealed, const Face face)
-{
-    if (face == Face::eResolverHttp) {
-        return askResolverHttp(stream, dest, op, sealed);
-    }
     const FederationFetchResult reply = federationSendFetch(stream, op, sealed);
     FetchOutcome outcome;
     outcome.ok = reply.ok;
@@ -150,8 +107,8 @@ FetchOutcome exchange(WatchedStream& stream, const std::string& dest, const std:
     return outcome;
 }
 
-FetchOutcome fetchOver(bazarish::i2p::Endpoint& endpoint, const std::string& dest,
-    const std::string& op, const Bytes& sealed, const Face face)
+FetchOutcome fetchOver(
+    bazarish::i2p::Endpoint& endpoint, const std::string& dest, const std::string& op, const Bytes& sealed)
 {
     const std::unique_ptr<bazarish::i2p::Stream> stream = dialI2pHttp(endpoint, dest,
         std::chrono::seconds(kDialSeconds), std::chrono::seconds(kReplySeconds));
@@ -162,7 +119,7 @@ FetchOutcome fetchOver(bazarish::i2p::Endpoint& endpoint, const std::string& des
     sayStage(FetchStage::eWaiting);
     WatchedStream watched(*stream);
     try {
-        return exchange(watched, dest, op, sealed, face);
+        return exchange(watched, op, sealed);
     } catch (const std::logic_error&) {
         throw;
     } catch (const std::exception& error) {
@@ -211,16 +168,7 @@ FetchOutcome federationFetchOverI2p(bazarish::i2p::Router& router, const std::st
 {
     const std::shared_ptr<bazarish::i2p::Endpoint> endpoint
         = takeThrowawayDest(router, privacy, accountLabel, dest);
-    return fetchOver(*endpoint, dest, op, sealed, Face::eFederationFrame);
-}
-
-FetchOutcome resolverFetchOverI2p(bazarish::i2p::Router& router, const std::string& host,
-    const std::string& op, const Bytes& body, const bazarish::i2p::Privacy privacy,
-    const std::string& accountLabel)
-{
-    const std::shared_ptr<bazarish::i2p::Endpoint> endpoint
-        = takeThrowawayDest(router, privacy, accountLabel, host);
-    return fetchOver(*endpoint, host, op, body, Face::eResolverHttp);
+    return fetchOver(*endpoint, dest, op, sealed);
 }
 
 std::optional<int> postLoginOverI2p(bazarish::i2p::Router& router,
@@ -274,14 +222,51 @@ std::optional<Bytes> getLoginChallengeOverI2p(bazarish::i2p::Router& router,
     return Bytes(response->body.begin(), response->body.end());
 }
 
-FetchTransport resolverHeldDest(bazarish::i2p::Router& router, const bazarish::i2p::Privacy privacy,
-    const std::string& accountLabel)
+namespace {
+
+std::optional<Bytes> askRegistryHost(bazarish::i2p::Endpoint& endpoint, const std::string& host,
+    const std::string& method, const std::string& path, const Bytes& body)
 {
-    const std::shared_ptr<bazarish::i2p::Endpoint> held
-        = takeThrowawayDest(router, privacy, accountLabel, std::string());
-    return [held](const std::string& host, const std::string& op, const Bytes& body) {
-        return fetchOver(*held, host, op, body, Face::eResolverHttp);
+    const auto stream
+        = dialI2pHttp(endpoint, host, std::chrono::seconds(kDialSeconds), std::chrono::seconds(kReplySeconds));
+    if (!stream) {
+        return std::nullopt;
+    }
+    const std::map<std::string, std::string> headers = body.empty()
+        ? std::map<std::string, std::string>{}
+        : std::map<std::string, std::string>{{"Content-Type", "application/octet-stream"}};
+    const std::optional<I2pHttpResponse> response = siteAnswer(*stream, host, [&](WatchedStream& watched) {
+        sendI2pHttpRequest(watched, method, host, path, headers, std::string(body.begin(), body.end()));
+        sayStage(FetchStage::eWaiting);
+        return readI2pHttpResponse(watched, kMaxRegistryAnswerBytes);
+    });
+    if (!response.has_value() || response->status != kI2pHttpOk) {
+        return std::nullopt;
+    }
+    return Bytes(response->body.begin(), response->body.end());
+}
+
+}  // namespace
+
+registry::RegistryLink registryLinkOverI2p(
+    bazarish::i2p::Router& router, const bazarish::i2p::Privacy privacy, const std::string& accountLabel)
+{
+    const std::shared_ptr<bazarish::i2p::Endpoint> reader
+        = takeThrowawayDest(router, privacy, accountLabel, std::string(), kRegistryLabel);
+    registry::RegistryLink link;
+    link.get = [reader](const std::string& host, const std::string& target) {
+        return askRegistryHost(*reader, host, "GET", target, {});
     };
+    link.postSealed = [&router, privacy, accountLabel](const Bytes& sealed) {
+        const std::shared_ptr<bazarish::i2p::Endpoint> writer
+            = takeThrowawayDest(router, privacy, accountLabel, registry::kMasterAddress, kRegistryLabel);
+        return askRegistryHost(*writer, registry::kMasterAddress, "POST", kRegistrySealedPath, sealed);
+    };
+    link.readHosts = registry::builtInHosts();
+    link.root = registry::builtInRoot();
+    link.clock = [] { return static_cast<std::uint64_t>(systemUtcSeconds()); };
+    link.puzzleThreads = std::clamp(std::thread::hardware_concurrency(), 1U, kMaxRegistryPuzzleThreads);
+    return link;
 }
 
 }  // namespace bazarish::client

@@ -17,6 +17,7 @@ constexpr char kBindingInfo[] = "bazarish registry binding v1";
 constexpr char kOwnerInfo[] = "bazarish registry owner v1";
 constexpr char kCellKeyInfo[] = "bazarish registry cell key v1";
 constexpr char kCellSealInfo[] = "bazarish registry cell seal v1";
+constexpr char kNameSeedInfo[] = "bazarish registry name seed v1";
 constexpr char kEd25519Info[] = "ed25519";
 constexpr char kMlDsaInfo[] = "ml-dsa-65";
 constexpr std::size_t kCounterBytes = 4;
@@ -125,6 +126,12 @@ OwnerKey ownerKeyFromJson(const nlohmann::json& value)
 nlohmann::json ownerKeyJson(const OwnerKey& key)
 {
     return {{"c", nlohmann::json::binary(key.classical)}, {"q", nlohmann::json::binary(key.pq)}};
+}
+
+SecretBytes nameSeedOf(const Identity& accountRoot)
+{
+    const SecretBytes classical(accountRoot.classical().rawPrivate());
+    return SecretBytes(hkdfSha256(classical.bytes(), {}, kNameSeedInfo, kNameSeedBytes));
 }
 
 Identity ownerIdentity(const SecretBytes& nameSeed, const SlotRef& slot, const std::uint32_t n)

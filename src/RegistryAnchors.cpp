@@ -9,4 +9,11 @@ OwnerKey builtInRoot()
         {"q", nlohmann::json::binary(fromHex(kRootPqHex))}});
 }
 
+std::vector<std::string> builtInHosts()
+{
+    std::vector<std::string> hosts{kMasterAddress};
+    hosts.insert(hosts.end(), std::begin(kRelayAddresses), std::end(kRelayAddresses));
+    return hosts;
+}
+
 }  // namespace bazarish::registry

@@ -51,6 +51,7 @@ Bytes keyIdOf(const OwnerKey& key);
 OwnerKey ownerKeyFromJson(const nlohmann::json& value);
 nlohmann::json ownerKeyJson(const OwnerKey& key);
 
+SecretBytes nameSeedOf(const Identity& accountRoot);
 Identity ownerIdentity(const SecretBytes& nameSeed, const SlotRef& slot, std::uint32_t n);
 
 struct CellKeys {

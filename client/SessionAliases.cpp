@@ -1,0 +1,367 @@
+// Bazarish project (c) 2026
+#include "AccountDb.hpp"
+#include "FederationFetch.hpp"
+#include "I2pRouter.hpp"
+#include "Session.hpp"
+
+#include <bazarish/Address.hpp>
+#include <bazarish/Bytes.hpp>
+#include <bazarish/Clock.hpp>
+#include <bazarish/Log.hpp>
+#include <bazarish/RegistryCbor.hpp>
+#include <bazarish/RegistryRules.hpp>
+#include <bazarish/RegistryTypes.hpp>
+
+#include <algorithm>
+
+namespace bazarish::client {
+
+namespace {
+
+constexpr char kWalletRow[] = "registry-wallet";
+constexpr std::int64_t kAliasCheckIntervalSeconds = 24 * 3600;
+constexpr std::int64_t kAliasCheckJitterSeconds = 6 * 3600;
+constexpr std::int64_t kRenewAheadSeconds = 30 * 24 * 3600;
+constexpr std::int64_t kRenewJitterSeconds = 24 * 3600;
+constexpr std::uint64_t kRenewYears = 1;
+constexpr std::int64_t kOfferClockMarginSeconds = 3600;
+constexpr std::size_t kAliasesMessageIdBytes = 8;
+
+Session::AliasDeposit depositOf(const registry::DepositView& view)
+{
+    return Session::AliasDeposit{
+        toHex(view.depositId), view.address, view.creditedMicroUsd, view.redeemedMicroUsd, view.cellMade};
+}
+
+std::int64_t renewMomentFor(const std::int64_t notAfter)
+{
+    return notAfter - kRenewAheadSeconds + static_cast<std::int64_t>(randomBelow(kRenewJitterSeconds));
+}
+
+}  // namespace
+
+registry::RegistryLink Session::registryLink() const
+{
+    if (registryLinkMaker_) {
+        return registryLinkMaker_();
+    }
+    return registryLinkOverI2p(readySharedI2pRouter(), tunnelPrivacy(), accountLabel());
+}
+
+std::unique_ptr<registry::RegistryWallet> Session::openWallet()
+{
+    requirePrimary("hold aliases");
+    const bool known = db_->has(kWalletRow);
+    auto wallet = std::make_unique<registry::RegistryWallet>(registry::nameSeedOf(*root_), registryLink(),
+        registry::WalletStore{
+            [this] { return db_->get(kWalletRow); }, [this](const Bytes& saved) { db_->put(kWalletRow, saved); }});
+    if (!known && !walletRestored_) {
+        if (wallet->restoreFromCell()) {
+            takeWalletNames(*wallet);
+        }
+        walletRestored_ = true;
+    }
+    return wallet;
+}
+
+void Session::takeWalletNames(const registry::RegistryWallet& wallet)
+{
+    for (const registry::HeldName& held : wallet.names()) {
+        if (std::find(aliasGone_.begin(), aliasGone_.end(), held.name) != aliasGone_.end()) {
+            continue;
+        }
+        const auto kept = std::find_if(aliasNames_.begin(), aliasNames_.end(),
+            [&held](const AliasHolding& holding) { return holding.alias == held.name; });
+        const std::int64_t notAfter = static_cast<std::int64_t>(held.expiresAt);
+        if (kept == aliasNames_.end()) {
+            aliasNames_.push_back(AliasHolding{held.name, held.word, notAfter, held.bound, held.bound,
+                renewMomentFor(notAfter)});
+            continue;
+        }
+        if (kept->notAfter != notAfter) {
+            kept->renewAfter = renewMomentFor(notAfter);
+        }
+        kept->word = held.word;
+        kept->notAfter = notAfter;
+        kept->live = kept->live && kept->bound == held.bound;
+        kept->bound = held.bound;
+    }
+    persistMeta();
+}
+
+AliasQuery Session::heldQuery(const std::string& alias) const
+{
+    const auto held = std::find_if(aliasNames_.begin(), aliasNames_.end(),
+        [&alias](const AliasHolding& holding) { return holding.alias == alias; });
+    if (held == aliasNames_.end()) {
+        throw std::runtime_error("this account does not hold that name");
+    }
+    return AliasQuery{held->alias, held->word};
+}
+
+std::string Session::aliasDescriptorText() const
+{
+    return inviteUri();
+}
+
+void Session::tellDevicesOurAliases()
+{
+    try {
+        submitSignedToSelf(envelope("device.aliases", toHex(randomBytes(kAliasesMessageIdBytes)),
+                               {{"aliases", aliasNamesToJson()}}),
+            "device.aliases");
+    } catch (const std::exception& error) {
+        log::info("could not tell this account's other devices about its names: {}", error.what());
+    }
+}
+
+void Session::takeDevicesAliases(const nlohmann::json& body)
+{
+    std::vector<AliasHolding> names;
+    for (const nlohmann::json& held : body.at("aliases")) {
+        const std::int64_t notAfter = held.at("notAfter").get<std::int64_t>();
+        names.push_back(AliasHolding{held.at("alias").get<std::string>(), held.value("word", std::string()),
+            notAfter, held.at("bound").get<bool>(), held.value("live", false), renewMomentFor(notAfter)});
+    }
+    aliasNames_ = std::move(names);
+    persistMeta();
+}
+
+Session::AliasDeposit Session::aliasOpenDeposit()
+{
+    return depositOf(openWallet()->openDeposit());
+}
+
+Session::AliasDeposit Session::aliasDepositState(const std::string& id)
+{
+    return depositOf(openWallet()->depositState(fromHex(id)));
+}
+
+std::vector<Session::AliasDeposit> Session::aliasDeposits()
+{
+    std::vector<AliasDeposit> out;
+    for (const registry::DepositView& view : openWallet()->deposits()) {
+        out.push_back(depositOf(view));
+    }
+    return out;
+}
+
+std::uint64_t Session::aliasRedeem(const std::string& id)
+{
+    return openWallet()->redeem(fromHex(id));
+}
+
+std::uint64_t Session::aliasBalanceUsd()
+{
+    return openWallet()->balanceUsd();
+}
+
+bool Session::aliasWalletReady()
+{
+    return openWallet()->hasCell();
+}
+
+std::uint64_t Session::aliasPriceUsd(const std::string& nameWithWord)
+{
+    const AliasQuery query = parseAliasQuery(nameWithWord);
+    return registry::priceOf(registry::kFirstPrices, static_cast<std::uint8_t>(normalizeAlias(query.name).size()));
+}
+
+void Session::aliasBuy(const std::string& nameWithWord, const std::uint64_t years)
+{
+    const AliasQuery query = parseAliasQuery(nameWithWord);
+    const std::unique_ptr<registry::RegistryWallet> wallet = openWallet();
+    wallet->buy(query, years);
+    std::erase(aliasGone_, query.name);
+    takeWalletNames(*wallet);
+    tellDevicesOurAliases();
+}
+
+void Session::aliasRenew(const std::string& alias, const std::uint64_t years)
+{
+    const std::unique_ptr<registry::RegistryWallet> wallet = openWallet();
+    wallet->renew(heldQuery(alias), years);
+    takeWalletNames(*wallet);
+    tellDevicesOurAliases();
+}
+
+void Session::setAliasBinding(const std::string& alias, const bool on)
+{
+    const AliasQuery query = heldQuery(alias);
+    const std::unique_ptr<registry::RegistryWallet> wallet = openWallet();
+    wallet->bind(query, on ? std::optional<std::string>(aliasDescriptorText()) : std::nullopt);
+    takeWalletNames(*wallet);
+    for (AliasHolding& holding : aliasNames_) {
+        if (holding.alias == alias) {
+            holding.live = on;
+        }
+    }
+    persistMeta();
+    queueRoutingFanout();
+    tellDevicesOurAliases();
+}
+
+std::string Session::aliasReceivingCode(const std::string& nameWithWord)
+{
+    const registry::OwnerKey key = openWallet()->receivingKey(parseAliasQuery(nameWithWord));
+    return toBase64Url(registry::canonicalCbor(registry::ownerKeyJson(key)));
+}
+
+std::string Session::aliasOffer(const std::string& alias, const std::string& receivingCode)
+{
+    const registry::OwnerKey to = registry::ownerKeyFromJson(registry::parseCanonicalCbor(fromBase64Url(receivingCode)));
+    const std::uint64_t expiresAt = static_cast<std::uint64_t>(
+        nowSeconds() + static_cast<std::int64_t>(registry::kOfferMaxSeconds) - kOfferClockMarginSeconds);
+    return toBase64Url(openWallet()->offer(heldQuery(alias), to, expiresAt));
+}
+
+void Session::aliasAccept(const std::string& nameWithWord, const std::string& offerCode)
+{
+    const AliasQuery query = parseAliasQuery(nameWithWord);
+    const std::unique_ptr<registry::RegistryWallet> wallet = openWallet();
+    wallet->accept(query, fromBase64Url(offerCode));
+    std::erase(aliasGone_, query.name);
+    takeWalletNames(*wallet);
+    tellDevicesOurAliases();
+}
+
+void Session::scheduleNextAliasCheck(const std::int64_t from)
+{
+    aliasCheckAfter_
+        = from + kAliasCheckIntervalSeconds + static_cast<std::int64_t>(randomBelow(kAliasCheckJitterSeconds));
+}
+
+bool Session::aliasUpdatePending() const
+{
+    const std::int64_t now = nowSeconds();
+    return std::any_of(aliasNames_.begin(), aliasNames_.end(), [this, now](const AliasHolding& holding) {
+        return (holding.bound && !holding.live && !myDest_.empty()) || holding.renewAfter <= now;
+    });
+}
+
+bool Session::aliasServicingDue() const
+{
+    const std::optional<std::int64_t> dueAt = aliasServiceDueAt();
+    return dueAt.has_value() && nowSeconds() >= *dueAt;
+}
+
+std::optional<std::int64_t> Session::aliasServiceDueAt() const
+{
+    if (!isPrimary() || aliasNames_.empty()) {
+        return std::nullopt;
+    }
+    return aliasUpdatePending() ? nowSeconds() : aliasCheckAfter_;
+}
+
+bool Session::pushAliasDescriptor()
+{
+    if (!aliasUpdatePending()) {
+        return false;
+    }
+    const std::unique_ptr<registry::RegistryWallet> wallet = openWallet();
+    const std::int64_t now = nowSeconds();
+    bool changed = false;
+    for (AliasHolding& holding : aliasNames_) {
+        const AliasQuery query{holding.alias, holding.word};
+        if (holding.renewAfter <= now) {
+            try {
+                wallet->renew(query, kRenewYears);
+                changed = true;
+            } catch (const registry::RegistryRefused& refused) {
+                log::info("name {} not renewed: {}", holding.alias, refused.what());
+                holding.renewAfter = now + kAliasCheckIntervalSeconds;
+            }
+        }
+        if (holding.bound && !holding.live && !myDest_.empty()) {
+            wallet->bind(query, aliasDescriptorText());
+            holding.live = true;
+            changed = true;
+        }
+    }
+    takeWalletNames(*wallet);
+    if (changed) {
+        tellDevicesOurAliases();
+    }
+    if (!aliasUpdatePending()) {
+        noteRegistryTold();
+    }
+    return changed;
+}
+
+Session::AliasErrandContext Session::aliasErrandContext() const
+{
+    requirePrimary("look after an alias");
+    AliasErrandContext context;
+    context.rootPem = root_->privatePem();
+    context.registry = registryLinkMaker_;
+    context.privacy = tunnelPrivacy();
+    context.accountLabel = accountLabel();
+    for (const AliasHolding& holding : aliasNames_) {
+        context.names.push_back(AliasQuery{holding.alias, holding.word});
+    }
+    if (!myDest_.empty()) {
+        context.descriptor = aliasDescriptorText();
+    }
+    return context;
+}
+
+Session::AliasErrandResult Session::runAliasErrand(const AliasErrandContext& context)
+{
+    AliasErrandResult out;
+    try {
+        const registry::RegistryLink link = context.registry
+            ? context.registry()
+            : registryLinkOverI2p(readySharedI2pRouter(), context.privacy, context.accountLabel);
+        const SecretBytes nameSeed = registry::nameSeedOf(Identity::fromPrivatePem(context.rootPem));
+        for (const AliasQuery& query : context.names) {
+            const registry::NameSlot slot = registry::deriveSlot(query);
+            const registry::NameAnswer answer
+                = registry::resolveSlot(slot, link.readHosts, link.get, link.root, link.clock());
+            AliasSeen seen;
+            seen.alias = query.name;
+            if (answer.leaf.has_value() && answer.leaf->term.has_value()) {
+                seen.ours = answer.leaf->term->owner
+                    == registry::publicKeyOf(registry::ownerIdentity(nameSeed, slot.slot, 0));
+                seen.notAfter = static_cast<std::int64_t>(answer.leaf->term->expiresAt);
+            }
+            seen.live = answer.state == registry::NameState::eDescriptor && answer.descriptor == context.descriptor;
+            out.seen.push_back(std::move(seen));
+        }
+        out.ok = true;
+    } catch (const std::exception& error) {
+        out.error = error.what();
+        out.cause = causeOf(error);
+    }
+    return out;
+}
+
+void Session::applyAliasErrand(const AliasErrandResult& result)
+{
+    if (!result.ok) {
+        return;
+    }
+    for (const AliasSeen& seen : result.seen) {
+        const auto held = std::find_if(aliasNames_.begin(), aliasNames_.end(),
+            [&seen](const AliasHolding& holding) { return holding.alias == seen.alias; });
+        if (held == aliasNames_.end()) {
+            continue;
+        }
+        if (!seen.ours) {
+            aliasGone_.push_back(seen.alias);
+            aliasNames_.erase(held);
+            continue;
+        }
+        if (held->notAfter != seen.notAfter) {
+            held->renewAfter = renewMomentFor(seen.notAfter);
+        }
+        held->notAfter = seen.notAfter;
+        held->live = seen.live;
+    }
+    scheduleNextAliasCheck(nowSeconds());
+    persistMeta();
+    if (!aliasUpdatePending()) {
+        noteRegistryTold();
+    }
+}
+
+}  // namespace bazarish::client
