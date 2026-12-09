@@ -502,7 +502,9 @@ void RegistryWallet::buy(const AliasQuery& name, const std::uint64_t years)
     }
     const NameSlot slot = deriveSlot(name);
     const Identity owner = ownerIdentity(nameSeed_, slot.slot, 0);
-    (void)masterHead();
+    if (resolveSlot(slot, link_.readHosts, link_.get, link_.root, link_.clock()).state != NameState::eFree) {
+        throw RegistryRefused("TAKEN", "this name is taken", nullptr);
+    }
     const std::vector<Bytes> tokens = pay(priceOf(kFirstPrices, slot.slot.length) * years);
     (void)runJournaled("slot.buy", withSlot({{"ownerKey", ownerKeyJson(publicKeyOf(owner))}, {"years", years}}, slot.slot),
         tokens, {});
