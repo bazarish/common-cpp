@@ -40,6 +40,21 @@ std::int64_t renewMomentFor(const std::int64_t notAfter)
     return notAfter - kRenewAheadSeconds + static_cast<std::int64_t>(randomBelow(kRenewJitterSeconds));
 }
 
+Session::AliasSeen seenOnRegistry(const registry::RegistryLink& link, const SecretBytes& nameSeed, const AliasQuery& query,
+    const std::string& descriptor)
+{
+    const registry::NameSlot slot = registry::deriveSlot(query);
+    const registry::NameAnswer answer = registry::resolveSlot(slot, link.readHosts, link.get, link.root, link.clock());
+    Session::AliasSeen seen;
+    seen.alias = query.name;
+    if (answer.leaf.has_value() && answer.leaf->term.has_value()) {
+        seen.ours = answer.leaf->term->owner == registry::publicKeyOf(registry::ownerIdentity(nameSeed, slot.slot, 0));
+        seen.notAfter = static_cast<std::int64_t>(answer.leaf->term->expiresAt);
+    }
+    seen.live = answer.state == registry::NameState::eDescriptor && answer.descriptor == descriptor;
+    return seen;
+}
+
 }  // namespace
 
 registry::RegistryLink Session::registryLink() const
@@ -324,7 +339,47 @@ std::string Session::aliasOffer(const std::string& alias, const std::string& rec
     const registry::OwnerKey to = registry::ownerKeyFromJson(registry::parseCanonicalCbor(fromBase64Url(receivingCode)));
     const std::uint64_t expiresAt = static_cast<std::uint64_t>(
         nowSeconds() + static_cast<std::int64_t>(registry::kOfferMaxSeconds) - kOfferClockMarginSeconds);
-    return toBase64Url(openWallet()->offer(heldQuery(alias), to, expiresAt));
+    const std::string code = toBase64Url(openWallet()->offer(heldQuery(alias), to, expiresAt));
+    aliasOffered_[alias] = static_cast<std::int64_t>(expiresAt);
+    persistMeta();
+    return code;
+}
+
+bool Session::settleOfferedAliases()
+{
+    if (aliasOffered_.empty()) {
+        return false;
+    }
+    const registry::RegistryLink link = registryLink();
+    const SecretBytes nameSeed = registry::nameSeedOf(*root_);
+    const std::string descriptor = myDest_.empty() ? std::string() : aliasDescriptorText();
+    bool gone = false;
+    for (auto offered = aliasOffered_.begin(); offered != aliasOffered_.end();) {
+        const auto held = std::find_if(aliasNames_.begin(), aliasNames_.end(),
+            [&offered](const AliasHolding& holding) { return holding.alias == offered->first; });
+        if (held == aliasNames_.end()) {
+            offered = aliasOffered_.erase(offered);
+            continue;
+        }
+        const AliasSeen seen = seenOnRegistry(link, nameSeed, AliasQuery{held->alias, held->word}, descriptor);
+        if (!seen.ours) {
+            aliasGone_.push_back(held->alias);
+            aliasNames_.erase(held);
+            offered = aliasOffered_.erase(offered);
+            gone = true;
+            continue;
+        }
+        if (offered->second < nowSeconds()) {
+            offered = aliasOffered_.erase(offered);
+            continue;
+        }
+        ++offered;
+    }
+    persistMeta();
+    if (gone) {
+        tellDevicesOurAliases();
+    }
+    return gone;
 }
 
 void Session::aliasAccept(const std::string& nameWithWord, const std::string& offerCode)
@@ -468,18 +523,7 @@ Session::AliasErrandResult Session::runAliasErrand(const AliasErrandContext& con
             : registryLinkOverI2p(readySharedI2pRouter(), context.privacy, context.accountLabel);
         const SecretBytes nameSeed = registry::nameSeedOf(Identity::fromPrivatePem(context.rootPem));
         for (const AliasQuery& query : context.names) {
-            const registry::NameSlot slot = registry::deriveSlot(query);
-            const registry::NameAnswer answer
-                = registry::resolveSlot(slot, link.readHosts, link.get, link.root, link.clock());
-            AliasSeen seen;
-            seen.alias = query.name;
-            if (answer.leaf.has_value() && answer.leaf->term.has_value()) {
-                seen.ours = answer.leaf->term->owner
-                    == registry::publicKeyOf(registry::ownerIdentity(nameSeed, slot.slot, 0));
-                seen.notAfter = static_cast<std::int64_t>(answer.leaf->term->expiresAt);
-            }
-            seen.live = answer.state == registry::NameState::eDescriptor && answer.descriptor == context.descriptor;
-            out.seen.push_back(std::move(seen));
+            out.seen.push_back(seenOnRegistry(link, nameSeed, query, context.descriptor));
         }
         out.ok = true;
     } catch (const std::exception& error) {

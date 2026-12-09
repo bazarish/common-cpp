@@ -798,6 +798,7 @@ public:
     bool rereadAliasCellIfDue();
     bool aliasRereadNow();
     bool aliasFinishOpen();
+    bool settleOfferedAliases();
 
     bool aliasServicingDue() const;
     // UTC second the aliases are next due for servicing; none while there is nothing to service.
@@ -1300,6 +1301,7 @@ private:
     RegistryLinkMaker registryLinkMaker_;
     bool walletRestored_ = false;
     std::vector<std::string> aliasGone_;
+    std::map<std::string, std::int64_t> aliasOffered_;
 
     std::vector<AliasHolding> aliasNames_;
     std::int64_t aliasCheckAfter_ = 0;

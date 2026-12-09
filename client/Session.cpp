@@ -1152,6 +1152,7 @@ std::unique_ptr<Session> Session::open(
             held.value("live", false), held.value("renewAfter", std::int64_t{0})});
     }
     session->aliasGone_ = meta.value("aliasGone", std::vector<std::string>());
+    session->aliasOffered_ = meta.value("aliasOffered", std::map<std::string, std::int64_t>());
     session->aliasCheckAfter_ = meta.value("aliasCheckAfter", std::int64_t{0});
     if (meta.contains("cellReread")) {
         const nlohmann::json& reread = meta.at("cellReread");
@@ -1647,6 +1648,7 @@ void Session::persistMeta() const
         {"aliasNames", aliasNamesToJson()},
         {"aliasCheckAfter", aliasCheckAfter_},
         {"aliasGone", aliasGone_},
+        {"aliasOffered", aliasOffered_},
         {"kind", std::string(accountKindName(kind_))},
     };
     if (cellReread_.has_value()) {
