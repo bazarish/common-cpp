@@ -68,7 +68,7 @@ public:
     void buy(const AliasQuery& name, std::uint64_t years);
     void renew(const AliasQuery& name, std::uint64_t years);
     void bind(const AliasQuery& name, const std::optional<std::string>& descriptor);
-    OwnerKey receivingKey(const AliasQuery& name) const;
+    OwnerKey receivingKey(const AliasQuery& name);
     Bytes offer(const AliasQuery& name, const OwnerKey& to, std::uint64_t expiresAt);
     void revokeOffer(const AliasQuery& name);
     void accept(const AliasQuery& name, const Bytes& offer);
@@ -76,8 +76,10 @@ public:
 
     std::size_t resumeOpen();
     std::size_t refreshAgingTokens();
-    void writeCell();
+    bool writeCellIfDue();
     bool restoreFromCell();
+
+    static std::optional<std::uint64_t> cellDueAt(const Bytes& saved);
 
 private:
     nlohmann::json ask(const std::string& op, const nlohmann::json& body);
@@ -93,7 +95,13 @@ private:
     nlohmann::json tokenJsonOf(const Bytes& prepared) const;
     void noteName(const AliasQuery& name, std::uint32_t n, std::uint64_t expiresAt, std::optional<bool> bound);
     Leaf currentLeaf(const NameSlot& slot);
+    std::optional<std::uint32_t> knownIndex(const AliasQuery& name) const;
+    std::optional<std::uint32_t> indexOf(const AliasQuery& name, const SlotRef& slot, const OwnerKey& key) const;
+    std::uint32_t holderIndex(const AliasQuery& name, const NameSlot& slot, const Leaf& leaf) const;
+    std::uint32_t nextIndex(const AliasQuery& name, const NameSlot& slot, const NameAnswer& answer) const;
     void save();
+    void cellChanged();
+    void writeCell();
 
     SecretBytes nameSeed_;
     RegistryLink link_;

@@ -786,6 +786,7 @@ public:
     bool aliasUpdatePending() const;
     bool pushAliasDescriptor();
     std::size_t refreshAliasTokens();
+    bool writeAliasCellIfDue();
 
     bool aliasServicingDue() const;
     // UTC second the aliases are next due for servicing; none while there is nothing to service.

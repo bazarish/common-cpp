@@ -14,6 +14,10 @@ namespace bazarish::registry {
 
 namespace {
 
+constexpr std::uint32_t kOwnerScanGap = 8;
+constexpr std::uint64_t kCellWriteDelayMaxSeconds = 6 * 60 * 60;
+constexpr std::uint64_t kCellKeepaliveSeconds = 90 * kDaySeconds;
+
 using nlohmann::json;
 
 constexpr char kHeld[] = "held";
@@ -384,7 +388,7 @@ std::uint64_t RegistryWallet::redeem(const Bytes& depositId)
             {"sig", signatureJson(signBody(keys.signer, kCellDomain, cellSigned(keys.cellId, 1, box)))}};
     }
     (void)runJournaled("deposit.redeem", body, {}, splitIntoDenominations(wholeUsd - fee, issuingValues()));
-    writeCell();
+    cellChanged();
     return wholeUsd - fee;
 }
 
@@ -479,6 +483,49 @@ Leaf RegistryWallet::currentLeaf(const NameSlot& slot)
     return *answer.leaf;
 }
 
+std::optional<std::uint32_t> RegistryWallet::knownIndex(const AliasQuery& name) const
+{
+    for (const json& held : state_.at("names")) {
+        if (held.at("name") == name.name) {
+            return held.at("n").get<std::uint32_t>();
+        }
+    }
+    return std::nullopt;
+}
+
+std::optional<std::uint32_t> RegistryWallet::indexOf(
+    const AliasQuery& name, const SlotRef& slot, const OwnerKey& key) const
+{
+    std::uint32_t n = knownIndex(name).value_or(0);
+    for (std::uint32_t misses = 0; misses < kOwnerScanGap; ++misses, ++n) {
+        if (publicKeyOf(ownerIdentity(nameSeed_, slot, n)) == key) {
+            return n;
+        }
+    }
+    return std::nullopt;
+}
+
+std::uint32_t RegistryWallet::holderIndex(const AliasQuery& name, const NameSlot& slot, const Leaf& leaf) const
+{
+    const std::optional<std::uint32_t> n = indexOf(name, slot.slot, leaf.term->owner);
+    if (!n.has_value()) {
+        throw RegistryRefused("REFUSED", "this account does not hold the name", nullptr);
+    }
+    return *n;
+}
+
+std::uint32_t RegistryWallet::nextIndex(const AliasQuery& name, const NameSlot& slot, const NameAnswer& answer) const
+{
+    const std::optional<std::uint32_t> known = knownIndex(name);
+    std::uint32_t next = known.has_value() ? *known + 1 : 0;
+    if (answer.leaf.has_value() && answer.leaf->term.has_value()) {
+        if (const std::optional<std::uint32_t> held = indexOf(name, slot.slot, answer.leaf->term->owner)) {
+            next = std::max(next, *held + 1);
+        }
+    }
+    return next;
+}
+
 void RegistryWallet::noteName(
     const AliasQuery& name, const std::uint32_t n, const std::uint64_t expiresAt, const std::optional<bool> bound)
 {
@@ -506,15 +553,17 @@ void RegistryWallet::buy(const AliasQuery& name, const std::uint64_t years)
         throw RegistryRefused("NO_CELL", "the account's cell comes with its first deposit", nullptr);
     }
     const NameSlot slot = deriveSlot(name);
-    const Identity owner = ownerIdentity(nameSeed_, slot.slot, 0);
-    if (resolveSlot(slot, link_.readHosts, link_.get, link_.root, link_.clock()).state != NameState::eFree) {
+    const NameAnswer answer = resolveSlot(slot, link_.readHosts, link_.get, link_.root, link_.clock());
+    if (answer.state != NameState::eFree) {
         throw RegistryRefused("TAKEN", "this name is taken", nullptr);
     }
+    const std::uint32_t n = nextIndex(name, slot, answer);
+    const Identity owner = ownerIdentity(nameSeed_, slot.slot, n);
     const std::vector<Bytes> tokens = pay(priceOf(kFirstPrices, slot.slot.length) * years);
     (void)runJournaled("slot.buy", withSlot({{"ownerKey", ownerKeyJson(publicKeyOf(owner))}, {"years", years}}, slot.slot),
         tokens, {});
-    noteName(name, 0, currentLeaf(slot).term->expiresAt, false);
-    writeCell();
+    noteName(name, n, currentLeaf(slot).term->expiresAt, false);
+    cellChanged();
 }
 
 void RegistryWallet::renew(const AliasQuery& name, const std::uint64_t years)
@@ -522,10 +571,11 @@ void RegistryWallet::renew(const AliasQuery& name, const std::uint64_t years)
     const std::lock_guard lock(mutex_);
     const NameSlot slot = deriveSlot(name);
     const Leaf leaf = currentLeaf(slot);
+    const std::uint32_t n = holderIndex(name, slot, leaf);
     const std::vector<Bytes> tokens = pay(leaf.term->priceUsd * years);
     (void)runJournaled("slot.renew", withSlot({{"years", years}}, slot.slot), tokens, {});
-    noteName(name, 0, currentLeaf(slot).term->expiresAt, std::nullopt);
-    writeCell();
+    noteName(name, n, currentLeaf(slot).term->expiresAt, std::nullopt);
+    cellChanged();
 }
 
 void RegistryWallet::bind(const AliasQuery& name, const std::optional<std::string>& descriptor)
@@ -533,21 +583,22 @@ void RegistryWallet::bind(const AliasQuery& name, const std::optional<std::strin
     const std::lock_guard lock(mutex_);
     const NameSlot slot = deriveSlot(name);
     const Leaf leaf = currentLeaf(slot);
-    const Identity owner = ownerIdentity(nameSeed_, slot.slot, 0);
-    if (leaf.term->owner != publicKeyOf(owner)) {
-        throw RegistryRefused("REFUSED", "this account does not hold the name", nullptr);
-    }
+    const std::uint32_t n = holderIndex(name, slot, leaf);
+    const Identity owner = ownerIdentity(nameSeed_, slot.slot, n);
     const std::uint64_t seq = leaf.lastSeq + 1;
     const SealedBox box = sealRecord(slot.bindingKey, slot.slot, seq, keyIdOf(publicKeyOf(owner)), descriptor);
     const Record record{seq, box, signBody(owner, kRecordDomain, recordSigned(slot.slot, seq, box))};
     (void)runJournaled("slot.record", withSlot({{"record", recordToJson(record)}}, slot.slot), {}, {});
-    noteName(name, 0, leaf.term->expiresAt, descriptor.has_value());
-    writeCell();
+    noteName(name, n, leaf.term->expiresAt, descriptor.has_value());
+    cellChanged();
 }
 
-OwnerKey RegistryWallet::receivingKey(const AliasQuery& name) const
+OwnerKey RegistryWallet::receivingKey(const AliasQuery& name)
 {
-    return publicKeyOf(ownerIdentity(nameSeed_, deriveSlot(name).slot, 0));
+    const std::lock_guard lock(mutex_);
+    const NameSlot slot = deriveSlot(name);
+    const NameAnswer answer = resolveSlot(slot, link_.readHosts, link_.get, link_.root, link_.clock());
+    return publicKeyOf(ownerIdentity(nameSeed_, slot.slot, nextIndex(name, slot, answer)));
 }
 
 Bytes RegistryWallet::offer(const AliasQuery& name, const OwnerKey& to, const std::uint64_t expiresAt)
@@ -555,7 +606,7 @@ Bytes RegistryWallet::offer(const AliasQuery& name, const OwnerKey& to, const st
     const std::lock_guard lock(mutex_);
     const NameSlot slot = deriveSlot(name);
     const Leaf leaf = currentLeaf(slot);
-    const Identity owner = ownerIdentity(nameSeed_, slot.slot, 0);
+    const Identity owner = ownerIdentity(nameSeed_, slot.slot, holderIndex(name, slot, leaf));
     const Bytes body
         = encodeOfferBody(OfferBody{slot.slot, leaf.term->logIndex, keyIdOf(publicKeyOf(owner)), to, expiresAt});
     const Offer made{body, signBody(owner, kOfferDomain, body)};
@@ -568,7 +619,7 @@ void RegistryWallet::revokeOffer(const AliasQuery& name)
     const std::lock_guard lock(mutex_);
     const NameSlot slot = deriveSlot(name);
     const Leaf leaf = currentLeaf(slot);
-    const Identity owner = ownerIdentity(nameSeed_, slot.slot, 0);
+    const Identity owner = ownerIdentity(nameSeed_, slot.slot, holderIndex(name, slot, leaf));
     (void)runJournaled("slot.offer",
         withSlot({{"revoke", signatureJson(signBody(owner, kRevokeDomain, revokeSigned(slot.slot, leaf.term->logIndex)))}},
             slot.slot),
@@ -583,16 +634,18 @@ void RegistryWallet::accept(const AliasQuery& name, const Bytes& offerBytes)
     }
     const NameSlot slot = deriveSlot(name);
     const Offer offer = offerFromJson(parseCanonicalCbor(offerBytes));
-    const Identity next = ownerIdentity(nameSeed_, slot.slot, 0);
-    if (decodeOfferBody(offer.body).to != publicKeyOf(next) || decodeOfferBody(offer.body).slot != slot.slot) {
+    const OfferBody body = decodeOfferBody(offer.body);
+    const std::optional<std::uint32_t> n = indexOf(name, slot.slot, body.to);
+    if (!n.has_value() || body.slot != slot.slot) {
         throw RegistryRefused("REFUSED", "the offer is not for this account and name", nullptr);
     }
+    const Identity next = ownerIdentity(nameSeed_, slot.slot, *n);
     (void)runJournaled("slot.accept",
         withSlot({{"offer", offerToJson(offer)}, {"accept", signatureJson(signBody(next, kAcceptDomain, offer.body))}},
             slot.slot),
         {}, {});
-    noteName(name, 0, currentLeaf(slot).term->expiresAt, false);
-    writeCell();
+    noteName(name, *n, currentLeaf(slot).term->expiresAt, false);
+    cellChanged();
 }
 
 std::vector<HeldName> RegistryWallet::names() const
@@ -649,8 +702,38 @@ std::size_t RegistryWallet::refreshAgingTokens()
         }
     }
     (void)runJournaled("token.exchange", json::object(), aging, splitIntoDenominations(sum, issuingValues()));
-    writeCell();
+    cellChanged();
     return aging.size();
+}
+
+void RegistryWallet::cellChanged()
+{
+    if (state_.value("cellDueAt", std::uint64_t{0}) == 0) {
+        state_["cellDueAt"] = link_.clock() + randomBelow(kCellWriteDelayMaxSeconds + 1);
+        save();
+    }
+}
+
+std::optional<std::uint64_t> RegistryWallet::cellDueAt(const Bytes& saved)
+{
+    const json state = parseCanonicalCbor(saved);
+    if (state.at("cellSeq").get<std::uint64_t>() == 0) {
+        return std::nullopt;
+    }
+    const std::uint64_t keepalive = state.value("cellWrittenAt", std::uint64_t{0}) + kCellKeepaliveSeconds;
+    const std::uint64_t changed = state.value("cellDueAt", std::uint64_t{0});
+    return changed == 0 ? keepalive : std::min(changed, keepalive);
+}
+
+bool RegistryWallet::writeCellIfDue()
+{
+    const std::lock_guard lock(mutex_);
+    const std::optional<std::uint64_t> due = cellDueAt(canonicalCbor(state_));
+    if (!due.has_value() || link_.clock() < *due) {
+        return false;
+    }
+    writeCell();
+    return true;
 }
 
 void RegistryWallet::writeCell()
@@ -666,6 +749,8 @@ void RegistryWallet::writeCell()
         try {
             (void)ask("cell.put", body);
             state_["cellSeq"] = seq;
+            state_["cellDueAt"] = 0;
+            state_["cellWrittenAt"] = link_.clock();
             save();
             return;
         } catch (const RegistryRefused& refused) {

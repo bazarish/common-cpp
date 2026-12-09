@@ -247,10 +247,17 @@ bool Session::aliasServicingDue() const
 
 std::optional<std::int64_t> Session::aliasServiceDueAt() const
 {
-    if (!isPrimary() || (aliasNames_.empty() && !db_->has(kWalletRow))) {
+    const std::optional<Bytes> wallet = isPrimary() ? db_->get(kWalletRow) : std::nullopt;
+    if (!isPrimary() || (aliasNames_.empty() && !wallet.has_value())) {
         return std::nullopt;
     }
-    return aliasUpdatePending() ? nowSeconds() : aliasCheckAfter_;
+    std::int64_t dueAt = aliasUpdatePending() ? nowSeconds() : aliasCheckAfter_;
+    if (wallet.has_value()) {
+        if (const std::optional<std::uint64_t> cellDue = registry::RegistryWallet::cellDueAt(*wallet)) {
+            dueAt = std::min(dueAt, static_cast<std::int64_t>(*cellDue));
+        }
+    }
+    return dueAt;
 }
 
 bool Session::pushAliasDescriptor()
@@ -294,6 +301,14 @@ std::size_t Session::refreshAliasTokens()
         return 0;
     }
     return openWallet()->refreshAgingTokens();
+}
+
+bool Session::writeAliasCellIfDue()
+{
+    if (!isPrimary() || !db_->has(kWalletRow)) {
+        return false;
+    }
+    return openWallet()->writeCellIfDue();
 }
 
 Session::AliasErrandContext Session::aliasErrandContext() const
