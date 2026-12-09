@@ -368,34 +368,19 @@ Entry decodeEntry(const Bytes& bytes)
 
 Bytes encodeHead(const Head& head)
 {
-    nlohmann::json tokens = nlohmann::json::array();
-    for (const TokenCount& count : head.tokens) {
-        tokens.push_back({{"keyId", binary(count.keyId)}, {"issued", number(count.issued)},
-            {"spent", number(count.spent)}});
-    }
     return canonicalCbor(versioned({{"rules", number(head.rules)}, {"epoch", number(head.epoch)},
         {"seq", number(head.seq)}, {"time", number(head.time)}, {"logSize", number(head.logSize)},
         {"logRoot", binary(head.logRoot)}, {"stateRoot", binary(head.stateRoot)},
-        {"cellRoot", binary(head.cellRoot)}, {"tokens", tokens}}));
+        {"cellRoot", binary(head.cellRoot)}}));
 }
 
 Head decodeHead(const Bytes& bytes)
 {
     const nlohmann::json map = parseCanonicalCbor(bytes);
-    readVersioned(map, {"v", "rules", "epoch", "seq", "time", "logSize", "logRoot", "stateRoot", "cellRoot", "tokens"});
-    Head head{numberOf(map, "rules"), numberOf(map, "epoch"), numberOf(map, "seq"), numberOf(map, "time"),
+    readVersioned(map, {"v", "rules", "epoch", "seq", "time", "logSize", "logRoot", "stateRoot", "cellRoot"});
+    return Head{numberOf(map, "rules"), numberOf(map, "epoch"), numberOf(map, "seq"), numberOf(map, "time"),
         numberOf(map, "logSize"), binaryOf(map, "logRoot", kDigestBytes), binaryOf(map, "stateRoot", kDigestBytes),
-        binaryOf(map, "cellRoot", kDigestBytes), {}};
-    const nlohmann::json& tokens = map.at("tokens");
-    if (!tokens.is_array()) {
-        throw std::invalid_argument("registry: tokens is a list");
-    }
-    for (const nlohmann::json& item : tokens) {
-        requireMap(item, {"keyId", "issued", "spent"});
-        head.tokens.push_back(
-            TokenCount{binaryOf(item, "keyId", kDigestBytes), numberOf(item, "issued"), numberOf(item, "spent")});
-    }
-    return head;
+        binaryOf(map, "cellRoot", kDigestBytes)};
 }
 
 Bytes encodeHeadCert(const HeadCert& cert)

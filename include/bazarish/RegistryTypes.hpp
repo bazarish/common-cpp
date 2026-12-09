@@ -168,14 +168,6 @@ struct Entry {
 Bytes encodeEntry(const Entry& entry);
 Entry decodeEntry(const Bytes& bytes);
 
-struct TokenCount {
-    Bytes keyId;
-    std::uint64_t issued = 0;
-    std::uint64_t spent = 0;
-
-    bool operator==(const TokenCount&) const = default;
-};
-
 struct Head {
     std::uint64_t rules = kFirstRulesVersion;
     std::uint64_t epoch = 0;
@@ -185,7 +177,6 @@ struct Head {
     Bytes logRoot;
     Bytes stateRoot;
     Bytes cellRoot;
-    std::vector<TokenCount> tokens;
 
     bool operator==(const Head&) const = default;
 };
