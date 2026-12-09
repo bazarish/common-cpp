@@ -152,6 +152,16 @@ void Session::cellWrittenByHand(registry::RegistryWallet& wallet)
     }
 }
 
+bool Session::finishOpenAliasOps(registry::RegistryWallet& wallet)
+{
+    if (wallet.resumeOpen() == 0) {
+        return false;
+    }
+    takeWalletNames(wallet);
+    cellWrittenByHand(wallet);
+    return true;
+}
+
 void Session::takeCellRereadNote(const nlohmann::json& body)
 {
     const std::uint64_t writtenAt = body.at("writtenAt").get<std::uint64_t>();
@@ -191,6 +201,7 @@ bool Session::aliasRereadNow()
 {
     const std::uint64_t notBefore = cellReread_.has_value() ? cellReread_->notBefore : 0;
     const std::unique_ptr<registry::RegistryWallet> wallet = openWallet();
+    (void)finishOpenAliasOps(*wallet);
     if (cellReread_.has_value()) {
         cellReread_.reset();
         persistMeta();
@@ -201,6 +212,7 @@ bool Session::aliasRereadNow()
 Session::AliasDeposit Session::aliasOpenDeposit()
 {
     const auto wallet = openWallet();
+    (void)finishOpenAliasOps(*wallet);
     const AliasDeposit opened = depositOf(wallet->openDeposit(), *wallet);
     cellWrittenByHand(*wallet);
     return opened;
@@ -231,7 +243,16 @@ std::vector<Session::AliasDeposit> Session::aliasDeposits()
 std::uint64_t Session::aliasRedeem(const std::string& id)
 {
     const auto wallet = openWallet();
-    const std::uint64_t taken = wallet->redeem(fromHex(id));
+    const bool finished = finishOpenAliasOps(*wallet);
+    std::uint64_t taken = 0;
+    try {
+        taken = wallet->redeem(fromHex(id));
+    } catch (const registry::RegistryRefused& refused) {
+        if (!finished || refused.code() != "FUNDS") {
+            throw;
+        }
+        return 0;
+    }
     cellWrittenByHand(*wallet);
     return taken;
 }
@@ -256,6 +277,7 @@ void Session::aliasBuy(const std::string& nameWithWord, const std::uint64_t year
 {
     const AliasQuery query = parseAliasQuery(nameWithWord);
     const std::unique_ptr<registry::RegistryWallet> wallet = openWallet();
+    (void)finishOpenAliasOps(*wallet);
     wallet->buy(query, years);
     std::erase(aliasGone_, query.name);
     takeWalletNames(*wallet);
@@ -266,6 +288,7 @@ void Session::aliasBuy(const std::string& nameWithWord, const std::uint64_t year
 void Session::aliasRenew(const std::string& alias, const std::uint64_t years)
 {
     const std::unique_ptr<registry::RegistryWallet> wallet = openWallet();
+    (void)finishOpenAliasOps(*wallet);
     wallet->renew(heldQuery(alias), years);
     takeWalletNames(*wallet);
     cellWrittenByHand(*wallet);
@@ -276,6 +299,7 @@ void Session::setAliasBinding(const std::string& alias, const bool on)
 {
     const AliasQuery query = heldQuery(alias);
     const std::unique_ptr<registry::RegistryWallet> wallet = openWallet();
+    (void)finishOpenAliasOps(*wallet);
     wallet->bind(query, on ? std::optional<std::string>(aliasDescriptorText()) : std::nullopt);
     takeWalletNames(*wallet);
     for (AliasHolding& holding : aliasNames_) {
@@ -307,6 +331,7 @@ void Session::aliasAccept(const std::string& nameWithWord, const std::string& of
 {
     const AliasQuery query = parseAliasQuery(nameWithWord);
     const std::unique_ptr<registry::RegistryWallet> wallet = openWallet();
+    (void)finishOpenAliasOps(*wallet);
     wallet->accept(query, fromBase64Url(offerCode));
     std::erase(aliasGone_, query.name);
     takeWalletNames(*wallet);
@@ -393,6 +418,15 @@ std::size_t Session::refreshAliasTokens()
         return 0;
     }
     return openWallet()->refreshAgingTokens();
+}
+
+bool Session::aliasFinishOpen()
+{
+    if (!isPrimary() || !db_->has(kWalletRow)) {
+        return false;
+    }
+    const std::unique_ptr<registry::RegistryWallet> wallet = openWallet();
+    return finishOpenAliasOps(*wallet);
 }
 
 bool Session::writeAliasCellIfDue()

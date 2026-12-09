@@ -797,6 +797,7 @@ public:
     bool writeAliasCellIfDue();
     bool rereadAliasCellIfDue();
     bool aliasRereadNow();
+    bool aliasFinishOpen();
 
     bool aliasServicingDue() const;
     // UTC second the aliases are next due for servicing; none while there is nothing to service.
@@ -1317,6 +1318,7 @@ private:
     AliasQuery heldQuery(const std::string& alias) const;
     void tellDevicesOurAliases();
     void cellWrittenByHand(registry::RegistryWallet& wallet);
+    bool finishOpenAliasOps(registry::RegistryWallet& wallet);
     void tellDevicesRereadCell(std::uint64_t writtenAt);
     void takeCellRereadNote(const nlohmann::json& body);
     bool rereadCellRoundRobin(registry::RegistryWallet& wallet, std::uint64_t notBefore);
