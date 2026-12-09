@@ -795,6 +795,8 @@ public:
     bool pushAliasDescriptor();
     std::size_t refreshAliasTokens();
     bool writeAliasCellIfDue();
+    bool rereadAliasCellIfDue();
+    bool aliasRereadNow();
 
     bool aliasServicingDue() const;
     // UTC second the aliases are next due for servicing; none while there is nothing to service.
@@ -1300,6 +1302,11 @@ private:
 
     std::vector<AliasHolding> aliasNames_;
     std::int64_t aliasCheckAfter_ = 0;
+    struct CellReread {
+        std::uint64_t notBefore = 0;
+        std::int64_t dueAt = 0;
+    };
+    std::optional<CellReread> cellReread_;
     RoutingFanout fanout_;
     RoutingFanoutFn routingFanoutSink_;
 
@@ -1309,6 +1316,10 @@ private:
     void takeWalletNames(const registry::RegistryWallet& wallet);
     AliasQuery heldQuery(const std::string& alias) const;
     void tellDevicesOurAliases();
+    void cellWrittenByHand(registry::RegistryWallet& wallet);
+    void tellDevicesRereadCell(std::uint64_t writtenAt);
+    void takeCellRereadNote(const nlohmann::json& body);
+    bool rereadCellRoundRobin(registry::RegistryWallet& wallet, std::uint64_t notBefore);
     void takeDevicesAliases(const nlohmann::json& body);
     std::string aliasDescriptorText() const;
     void scheduleNextAliasCheck(std::int64_t from);

@@ -16,6 +16,7 @@ namespace {
 
 constexpr std::uint32_t kOwnerScanGap = 8;
 constexpr std::uint64_t kCellWriteDelayMaxSeconds = 6 * 60 * 60;
+constexpr std::size_t kCellRereadCycles = 2;
 constexpr std::uint64_t kCellKeepaliveSeconds = 90 * kDaySeconds;
 
 using nlohmann::json;
@@ -55,7 +56,14 @@ void mergeBy(json& mine, const json& theirs, const char* const key, const std::f
     }
 }
 
-void mergeState(json& mine, const json& theirs)
+json sealedState(const json& state, const std::uint64_t writtenAt)
+{
+    json sealed = state;
+    sealed["cellWrittenAt"] = writtenAt;
+    return sealed;
+}
+
+void mergeState(json& mine, const json& theirs, const bool theirsNewer = false)
 {
     mergeBy(mine["tokens"], theirs.at("tokens"), "prepared", [](json& kept, const json& other) {
         if (rankOf(other.at("state")) > rankOf(kept.at("state"))) {
@@ -72,8 +80,10 @@ void mergeState(json& mine, const json& theirs)
             kept = other;
         }
     });
-    mergeBy(mine["names"], theirs.at("names"), "name", [](json& kept, const json& other) {
-        if (other.at("expiresAt").get<std::uint64_t>() > kept.at("expiresAt").get<std::uint64_t>()) {
+    mergeBy(mine["names"], theirs.at("names"), "name", [theirsNewer](json& kept, const json& other) {
+        const std::uint64_t otherExpires = other.at("expiresAt").get<std::uint64_t>();
+        const std::uint64_t keptExpires = kept.at("expiresAt").get<std::uint64_t>();
+        if (otherExpires > keptExpires || (theirsNewer && otherExpires == keptExpires)) {
             kept = other;
         }
     });
@@ -409,7 +419,8 @@ std::uint64_t RegistryWallet::redeem(const Bytes& depositId)
     }
     if (fee != 0) {
         const CellKeys keys = cellKeys(nameSeed_);
-        const SealedBox box = sealCell(keys.sealSeed, keys.cellId, 1, canonicalCbor(state_));
+        const SealedBox box
+            = sealCell(keys.sealSeed, keys.cellId, 1, canonicalCbor(sealedState(state_, link_.clock())));
         body["cell"] = {{"cellKey", ownerKeyJson(publicKeyOf(keys.signer))}, {"salt", binary(box.salt)},
             {"ct", binary(box.ct)},
             {"sig", signatureJson(signBody(keys.signer, kCellDomain, cellSigned(keys.cellId, 1, box)))}};
@@ -800,7 +811,8 @@ void RegistryWallet::writeCell()
     const CellKeys keys = cellKeys(nameSeed_);
     while (true) {
         const std::uint64_t seq = state_.at("cellSeq").get<std::uint64_t>() + 1;
-        const SealedBox box = sealCell(keys.sealSeed, keys.cellId, seq, canonicalCbor(state_));
+        const std::uint64_t writtenAt = link_.clock();
+        const SealedBox box = sealCell(keys.sealSeed, keys.cellId, seq, canonicalCbor(sealedState(state_, writtenAt)));
         const json body = {{"opId", binary(randomBytes(kOpIdBytes))}, {"cellId", binary(keys.cellId)}, {"seq", seq},
             {"salt", binary(box.salt)}, {"ct", binary(box.ct)},
             {"sig", signatureJson(signBody(keys.signer, kCellDomain, cellSigned(keys.cellId, seq, box)))}};
@@ -808,7 +820,7 @@ void RegistryWallet::writeCell()
             (void)ask("cell.put", body);
             state_["cellSeq"] = seq;
             state_["cellDueAt"] = 0;
-            state_["cellWrittenAt"] = link_.clock();
+            state_["cellWrittenAt"] = writtenAt;
             save();
             return;
         } catch (const RegistryRefused& refused) {
@@ -825,6 +837,64 @@ void RegistryWallet::writeCell()
             save();
         }
     }
+}
+
+std::uint64_t RegistryWallet::writeCellNow()
+{
+    const std::lock_guard lock(mutex_);
+    writeCell();
+    return state_.at("cellWrittenAt").get<std::uint64_t>();
+}
+
+std::uint64_t RegistryWallet::cellWrittenAt() const
+{
+    const std::lock_guard lock(mutex_);
+    return state_.value("cellWrittenAt", std::uint64_t{0});
+}
+
+bool RegistryWallet::rereadCellFrom(const std::string& host, const std::uint64_t notBefore)
+{
+    const std::lock_guard lock(mutex_);
+    const CellKeys keys = cellKeys(nameSeed_);
+    const CellAnswer answer = readCell(keys.cellId, {host}, link_.get, link_.root, link_.clock());
+    if (!answer.cell.has_value()) {
+        return false;
+    }
+    const std::optional<SecretBytes> opened = openCell(keys.sealSeed, keys.cellId, answer.cell->seq, answer.cell->box);
+    if (!opened.has_value()) {
+        throw RegistryConflict("the account's cell does not open");
+    }
+    const json theirs = parseCanonicalCbor(opened->bytes());
+    const std::uint64_t writtenAt = theirs.value("cellWrittenAt", std::uint64_t{0});
+    if (writtenAt < notBefore) {
+        return false;
+    }
+    mergeState(state_, theirs, true);
+    state_["cellSeq"] = std::max(state_.at("cellSeq").get<std::uint64_t>(), answer.cell->seq);
+    state_["cellWrittenAt"] = std::max(state_.value("cellWrittenAt", std::uint64_t{0}), writtenAt);
+    save();
+    return true;
+}
+
+bool RegistryWallet::rereadCell(const std::uint64_t notBefore)
+{
+    const std::vector<std::string>& hosts = link_.relayHosts;
+    if (hosts.empty()) {
+        throw std::logic_error("the registry link names no relay");
+    }
+    const std::size_t start = randomBelow(hosts.size());
+    for (std::size_t attempt = 0; attempt < kCellRereadCycles * hosts.size(); ++attempt) {
+        const std::string& host = hosts[(start + attempt) % hosts.size()];
+        try {
+            if (rereadCellFrom(host, notBefore)) {
+                return true;
+            }
+            log::info("registry: the cell at {} predates the last write", host);
+        } catch (const std::exception& error) {
+            log::info("registry: the cell was not read from {}: {}", host, error.what());
+        }
+    }
+    return false;
 }
 
 bool RegistryWallet::restoreFromCell()

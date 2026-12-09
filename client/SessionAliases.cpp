@@ -26,6 +26,8 @@ constexpr std::int64_t kRenewJitterSeconds = 24 * 3600;
 constexpr std::uint64_t kRenewYears = 1;
 constexpr std::int64_t kOfferClockMarginSeconds = 3600;
 constexpr std::size_t kAliasesMessageIdBytes = 8;
+constexpr std::int64_t kCellRereadMinSeconds = 2 * 60;
+constexpr std::int64_t kCellRereadMaxSeconds = 5 * 60;
 
 Session::AliasDeposit depositOf(const registry::DepositView& view, const registry::RegistryWallet& wallet)
 {
@@ -127,10 +129,81 @@ void Session::takeDevicesAliases(const nlohmann::json& body)
     persistMeta();
 }
 
+void Session::tellDevicesRereadCell(const std::uint64_t writtenAt)
+{
+    try {
+        submitSignedToSelf(envelope("device.cell", toHex(randomBytes(kAliasesMessageIdBytes)),
+                               {{"writtenAt", writtenAt}}),
+            "device.cell");
+    } catch (const std::exception& error) {
+        log::info("could not ask this account's other devices to reread its cell: {}", error.what());
+    }
+}
+
+void Session::cellWrittenByHand(registry::RegistryWallet& wallet)
+{
+    if (!wallet.hasCell()) {
+        return;
+    }
+    try {
+        tellDevicesRereadCell(wallet.writeCellNow());
+    } catch (const std::exception& error) {
+        log::info("the cell waits for its next write: {}", error.what());
+    }
+}
+
+void Session::takeCellRereadNote(const nlohmann::json& body)
+{
+    const std::uint64_t writtenAt = body.at("writtenAt").get<std::uint64_t>();
+    if (cellReread_.has_value()) {
+        cellReread_->notBefore = std::max(cellReread_->notBefore, writtenAt);
+    } else {
+        cellReread_ = CellReread{writtenAt,
+            nowSeconds() + kCellRereadMinSeconds
+                + static_cast<std::int64_t>(randomBelow(kCellRereadMaxSeconds - kCellRereadMinSeconds + 1))};
+    }
+    persistMeta();
+}
+
+bool Session::rereadCellRoundRobin(registry::RegistryWallet& wallet, const std::uint64_t notBefore)
+{
+    if (!wallet.rereadCell(notBefore)) {
+        return false;
+    }
+    takeWalletNames(wallet);
+    return true;
+}
+
+bool Session::rereadAliasCellIfDue()
+{
+    if (!isPrimary() || !cellReread_.has_value() || nowSeconds() < cellReread_->dueAt) {
+        return false;
+    }
+    const std::uint64_t notBefore = cellReread_->notBefore;
+    const std::unique_ptr<registry::RegistryWallet> wallet = openWallet();
+    const bool fresh = rereadCellRoundRobin(*wallet, notBefore);
+    cellReread_.reset();
+    persistMeta();
+    return fresh;
+}
+
+bool Session::aliasRereadNow()
+{
+    const std::uint64_t notBefore = cellReread_.has_value() ? cellReread_->notBefore : 0;
+    const std::unique_ptr<registry::RegistryWallet> wallet = openWallet();
+    if (cellReread_.has_value()) {
+        cellReread_.reset();
+        persistMeta();
+    }
+    return rereadCellRoundRobin(*wallet, notBefore);
+}
+
 Session::AliasDeposit Session::aliasOpenDeposit()
 {
     const auto wallet = openWallet();
-    return depositOf(wallet->openDeposit(), *wallet);
+    const AliasDeposit opened = depositOf(wallet->openDeposit(), *wallet);
+    cellWrittenByHand(*wallet);
+    return opened;
 }
 
 Session::AliasQuote Session::aliasDepositQuote(const std::string& id)
@@ -157,7 +230,10 @@ std::vector<Session::AliasDeposit> Session::aliasDeposits()
 
 std::uint64_t Session::aliasRedeem(const std::string& id)
 {
-    return openWallet()->redeem(fromHex(id));
+    const auto wallet = openWallet();
+    const std::uint64_t taken = wallet->redeem(fromHex(id));
+    cellWrittenByHand(*wallet);
+    return taken;
 }
 
 std::uint64_t Session::aliasBalanceUsd()
@@ -183,6 +259,7 @@ void Session::aliasBuy(const std::string& nameWithWord, const std::uint64_t year
     wallet->buy(query, years);
     std::erase(aliasGone_, query.name);
     takeWalletNames(*wallet);
+    cellWrittenByHand(*wallet);
     tellDevicesOurAliases();
 }
 
@@ -191,6 +268,7 @@ void Session::aliasRenew(const std::string& alias, const std::uint64_t years)
     const std::unique_ptr<registry::RegistryWallet> wallet = openWallet();
     wallet->renew(heldQuery(alias), years);
     takeWalletNames(*wallet);
+    cellWrittenByHand(*wallet);
     tellDevicesOurAliases();
 }
 
@@ -207,6 +285,7 @@ void Session::setAliasBinding(const std::string& alias, const bool on)
     }
     persistMeta();
     queueRoutingFanout();
+    cellWrittenByHand(*wallet);
     tellDevicesOurAliases();
 }
 
@@ -231,6 +310,7 @@ void Session::aliasAccept(const std::string& nameWithWord, const std::string& of
     wallet->accept(query, fromBase64Url(offerCode));
     std::erase(aliasGone_, query.name);
     takeWalletNames(*wallet);
+    cellWrittenByHand(*wallet);
     tellDevicesOurAliases();
 }
 
@@ -257,10 +337,13 @@ bool Session::aliasServicingDue() const
 std::optional<std::int64_t> Session::aliasServiceDueAt() const
 {
     const std::optional<Bytes> wallet = isPrimary() ? db_->get(kWalletRow) : std::nullopt;
-    if (!isPrimary() || (aliasNames_.empty() && !wallet.has_value())) {
+    if (!isPrimary() || (aliasNames_.empty() && !wallet.has_value() && !cellReread_.has_value())) {
         return std::nullopt;
     }
     std::int64_t dueAt = aliasUpdatePending() ? nowSeconds() : aliasCheckAfter_;
+    if (cellReread_.has_value()) {
+        dueAt = std::min(dueAt, cellReread_->dueAt);
+    }
     if (wallet.has_value()) {
         if (const std::optional<std::uint64_t> cellDue = registry::RegistryWallet::cellDueAt(*wallet)) {
             dueAt = std::min(dueAt, static_cast<std::int64_t>(*cellDue));
@@ -317,7 +400,12 @@ bool Session::writeAliasCellIfDue()
     if (!isPrimary() || !db_->has(kWalletRow)) {
         return false;
     }
-    return openWallet()->writeCellIfDue();
+    const std::unique_ptr<registry::RegistryWallet> wallet = openWallet();
+    if (!wallet->writeCellIfDue()) {
+        return false;
+    }
+    tellDevicesRereadCell(wallet->cellWrittenAt());
+    return true;
 }
 
 Session::AliasErrandContext Session::aliasErrandContext() const

@@ -263,6 +263,7 @@ registry::RegistryLink registryLinkOverI2p(
         return askRegistryHost(*writer, registry::kMasterAddress, "POST", kRegistrySealedPath, sealed);
     };
     link.readHosts = registry::builtInHosts();
+    link.relayHosts.assign(std::begin(registry::kRelayAddresses), std::end(registry::kRelayAddresses));
     link.root = registry::builtInRoot();
     link.clock = [] { return static_cast<std::uint64_t>(systemUtcSeconds()); };
     link.puzzleThreads = std::clamp(std::thread::hardware_concurrency(), 1U, kMaxRegistryPuzzleThreads);

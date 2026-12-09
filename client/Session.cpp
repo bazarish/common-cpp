@@ -1153,6 +1153,11 @@ std::unique_ptr<Session> Session::open(
     }
     session->aliasGone_ = meta.value("aliasGone", std::vector<std::string>());
     session->aliasCheckAfter_ = meta.value("aliasCheckAfter", std::int64_t{0});
+    if (meta.contains("cellReread")) {
+        const nlohmann::json& reread = meta.at("cellReread");
+        session->cellReread_ = Session::CellReread{
+            reread.at("notBefore").get<std::uint64_t>(), reread.at("dueAt").get<std::int64_t>()};
+    }
     session->delegationDays_ = meta.value("delegationDays", kDefaultDelegationDays);
     session->deliveryIdSeed_ = meta.at("deliveryIdSeed").get<std::string>();
     session->deliverySecret_ = fromHex(meta.at("deliverySecret").get<std::string>());
@@ -1616,7 +1621,7 @@ void Session::persistMeta() const
     for (const std::string& reseed : endpoint.reseeds) {
         reseeds.push_back(reseed);
     }
-    const nlohmann::json meta = {
+    nlohmann::json meta = {
         {"install", install_},
         {"name", name_},
         {"fingerprint", fingerprint()},
@@ -1644,6 +1649,9 @@ void Session::persistMeta() const
         {"aliasGone", aliasGone_},
         {"kind", std::string(accountKindName(kind_))},
     };
+    if (cellReread_.has_value()) {
+        meta["cellReread"] = {{"notBefore", cellReread_->notBefore}, {"dueAt", cellReread_->dueAt}};
+    }
     db_->putText("meta", meta.dump(2));
 }
 
@@ -5723,6 +5731,11 @@ std::vector<IncomingMessage> Session::takeIn(
                                 log::info("could not answer a device asking for our address: {}",
                                     error.what());
                             }
+                        }
+                    } else if (type == "device.cell") {
+                        message.contentType = type;
+                        if (message.fromFingerprint == fingerprint() && isPrimary()) {
+                            takeCellRereadNote(body);
                         }
                     } else if (type == "device.aliases") {
                         message.contentType = type;

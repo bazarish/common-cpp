@@ -16,6 +16,7 @@ namespace bazarish::registry {
 struct RegistryLink {
     RegistryGet get;
     std::vector<std::string> readHosts;
+    std::vector<std::string> relayHosts;
     std::function<std::optional<Bytes>(const Bytes& sealed)> postSealed;
     OwnerKey root;
     std::function<std::uint64_t()> clock;
@@ -91,6 +92,10 @@ public:
     std::size_t refreshAgingTokens();
     bool writeCellIfDue();
     bool restoreFromCell();
+    std::uint64_t writeCellNow();
+    std::uint64_t cellWrittenAt() const;
+    bool rereadCellFrom(const std::string& host, std::uint64_t notBefore);
+    bool rereadCell(std::uint64_t notBefore);
 
     static std::optional<std::uint64_t> cellDueAt(const Bytes& saved);
 
