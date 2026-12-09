@@ -68,7 +68,7 @@ PresenceSchedule presenceScheduleFrom(
 
 nlohmann::json presenceScheduleJson(const PresenceSchedule& schedule);
 PresenceSchedule presenceScheduleFromJson(const nlohmann::json& days);
-PresenceSchedule offeredPresenceSchedule(const nlohmann::json& days, PresenceDay today);
+PresenceSchedule offeredPresenceSchedule(const nlohmann::json& days);
 
 PresenceSchedule trimmedSchedule(PresenceSchedule schedule, PresenceDay today);
 PresenceSchedule mergedSchedule(

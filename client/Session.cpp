@@ -7039,7 +7039,7 @@ void Session::takePresenceSchedule(const std::string& peerFingerprint, const nlo
         return;
     }
     const PresenceDay today = presenceToday();
-    const PresenceSchedule offered = offeredPresenceSchedule(body.at("days"), today);
+    const PresenceSchedule offered = offeredPresenceSchedule(body.at("days"));
     bazarish::log::info("presence: a schedule from {} covering {} day(s){}",
         bazarish::log::redact(peerFingerprint), offered.size(),
         offered.empty() ? std::string() : ", through " + presenceDayText(offered.back().day));

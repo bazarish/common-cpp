@@ -187,14 +187,11 @@ PresenceSchedule presenceScheduleFromJson(const nlohmann::json& days)
     return schedule;
 }
 
-PresenceSchedule offeredPresenceSchedule(const nlohmann::json& days, const PresenceDay today)
+PresenceSchedule offeredPresenceSchedule(const nlohmann::json& days)
 {
     PresenceSchedule schedule = presenceScheduleFromJson(days);
     if (schedule.empty()) {
         throw std::invalid_argument("an offered presence schedule names at least one day");
-    }
-    if (schedule.front().day < today - 1) {
-        throw std::invalid_argument("an offered presence schedule starts before yesterday");
     }
     return schedule;
 }

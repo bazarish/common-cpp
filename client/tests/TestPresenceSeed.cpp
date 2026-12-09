@@ -96,10 +96,8 @@ try {
     const nlohmann::json wire = presenceScheduleJson(schedule);
     CHECK(wire.front().at("d") == "20261111");
     CHECK(presenceScheduleFromJson(wire) == schedule);
-    CHECK(offeredPresenceSchedule(wire, kToday) == schedule);
-    CHECK(offeredPresenceSchedule(wire, kToday + 1) == schedule);
-    CHECK_THROWS(offeredPresenceSchedule(wire, kToday + 2));
-    CHECK_THROWS(offeredPresenceSchedule(nlohmann::json::array(), kToday));
+    CHECK(offeredPresenceSchedule(wire) == schedule);
+    CHECK_THROWS(offeredPresenceSchedule(nlohmann::json::array()));
     CHECK(presenceScheduleFromJson(nlohmann::json::array()).empty());
     {
         nlohmann::json gap = wire;
@@ -131,6 +129,11 @@ try {
         CHECK(mergedSchedule(schedule, later, kToday) == later);
         CHECK(mergedSchedule(later, schedule, kToday) == later);
         CHECK(mergedSchedule({}, schedule, kToday) == schedule);
+        constexpr PresenceDay kDaysInMailbox = 7;
+        const PresenceSchedule late
+            = mergedSchedule({}, offeredPresenceSchedule(wire), kToday + kDaysInMailbox);
+        CHECK(late.size() == static_cast<std::size_t>(kPresenceHorizonDays - kDaysInMailbox));
+        CHECK(late.front().day == kToday + kDaysInMailbox);
         const PresenceSchedule trimmed = mergedSchedule(schedule, schedule, kToday + 2);
         CHECK(trimmed.size() == static_cast<std::size_t>(kPresenceHorizonDays - 2));
         CHECK(trimmed.front().day == kToday + 2);
