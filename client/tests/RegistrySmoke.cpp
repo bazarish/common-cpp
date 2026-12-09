@@ -69,6 +69,18 @@ int main(const int argc, const char** argv)
         ++failures;
     }
 
+    for (const std::string& host : link.readHosts) {
+        try {
+            const registry::NameAnswer answer
+                = registry::resolveName(parseAliasQuery(name), {host}, link.get, link.root, link.clock());
+            std::printf("[registry] NODE ok: %s at head %llu\n", host.c_str(),
+                static_cast<unsigned long long>(answer.head.head.seq));
+        } catch (const std::exception& error) {
+            std::printf("[registry] NODE FAILED: %s: %s\n", host.c_str(), error.what());
+            ++failures;
+        }
+    }
+
     try {
         std::optional<Bytes> kept;
         registry::WalletStore store{[&kept]() { return kept; }, [&kept](const Bytes& bytes) { kept = bytes; }};
