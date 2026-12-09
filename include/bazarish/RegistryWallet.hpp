@@ -75,6 +75,7 @@ public:
     std::vector<HeldName> names() const;
 
     std::size_t resumeOpen();
+    std::size_t refreshAgingTokens();
     void writeCell();
     bool restoreFromCell();
 
@@ -84,6 +85,7 @@ private:
         const std::vector<std::uint64_t>& outputs);
     nlohmann::json sendEntry(nlohmann::json& entry);
     std::vector<Bytes> pickExact(std::uint64_t valueUsd);
+    std::vector<DenomKeyBody> trustedKeys();
     std::vector<DenomKeyBody> issuingKeys();
     std::vector<std::uint64_t> issuingValues();
     std::vector<Bytes> pay(std::uint64_t valueUsd);

@@ -151,9 +151,8 @@ json RegistryWallet::ask(const std::string& op, const json& body)
     return *decoded.ok;
 }
 
-std::vector<DenomKeyBody> RegistryWallet::issuingKeys()
+std::vector<DenomKeyBody> RegistryWallet::trustedKeys()
 {
-    const std::uint64_t now = link_.clock();
     const std::optional<Bytes> keysBody = link_.get(link_.readHosts.front(), "/api/keys");
     if (!keysBody.has_value()) {
         throw RegistryUnavailable("the registry's master does not name its token keys");
@@ -164,11 +163,16 @@ std::vector<DenomKeyBody> RegistryWallet::issuingKeys()
         if (one.at("stopped").get<bool>() || !verifyBody(link_.root, kDenomKeyDomain, doc.body, doc.sig)) {
             continue;
         }
-        DenomKeyBody key = decodeDenomKeyBody(doc.body);
-        if (key.issueFrom <= now && now < key.issueUntil) {
-            keys.push_back(std::move(key));
-        }
+        keys.push_back(decodeDenomKeyBody(doc.body));
     }
+    return keys;
+}
+
+std::vector<DenomKeyBody> RegistryWallet::issuingKeys()
+{
+    const std::uint64_t now = link_.clock();
+    std::vector<DenomKeyBody> keys = trustedKeys();
+    std::erase_if(keys, [now](const DenomKeyBody& key) { return now < key.issueFrom || key.issueUntil <= now; });
     return keys;
 }
 
@@ -618,6 +622,35 @@ std::size_t RegistryWallet::resumeOpen()
         ++settled;
     }
     return settled;
+}
+
+std::size_t RegistryWallet::refreshAgingTokens()
+{
+    const std::lock_guard lock(mutex_);
+    const std::uint64_t now = link_.clock();
+    std::vector<Bytes> aging;
+    for (const DenomKeyBody& key : trustedKeys()) {
+        if (key.acceptUntil <= now || key.acceptUntil > now + kTokenRefreshLeadSeconds) {
+            continue;
+        }
+        for (const json& token : state_.at("tokens")) {
+            if (token.at("state") == kHeld && bytesOf(token.at("keyId")) == key.keyId) {
+                aging.push_back(bytesOf(token.at("prepared")));
+            }
+        }
+    }
+    if (aging.empty()) {
+        return 0;
+    }
+    std::uint64_t sum = 0;
+    for (const json& token : state_.at("tokens")) {
+        if (std::find(aging.begin(), aging.end(), bytesOf(token.at("prepared"))) != aging.end()) {
+            sum += token.at("value").get<std::uint64_t>();
+        }
+    }
+    (void)runJournaled("token.exchange", json::object(), aging, splitIntoDenominations(sum, issuingValues()));
+    writeCell();
+    return aging.size();
 }
 
 void RegistryWallet::writeCell()

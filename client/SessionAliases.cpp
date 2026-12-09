@@ -247,7 +247,7 @@ bool Session::aliasServicingDue() const
 
 std::optional<std::int64_t> Session::aliasServiceDueAt() const
 {
-    if (!isPrimary() || aliasNames_.empty()) {
+    if (!isPrimary() || (aliasNames_.empty() && !db_->has(kWalletRow))) {
         return std::nullopt;
     }
     return aliasUpdatePending() ? nowSeconds() : aliasCheckAfter_;
@@ -286,6 +286,14 @@ bool Session::pushAliasDescriptor()
         noteRegistryTold();
     }
     return changed;
+}
+
+std::size_t Session::refreshAliasTokens()
+{
+    if (!isPrimary() || !db_->has(kWalletRow)) {
+        return 0;
+    }
+    return openWallet()->refreshAgingTokens();
 }
 
 Session::AliasErrandContext Session::aliasErrandContext() const

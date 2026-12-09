@@ -18,6 +18,7 @@ inline constexpr std::uint64_t kOfferMaxSeconds = 7 * kDaySeconds;
 inline constexpr std::uint64_t kKeyIssueSeconds = kYearSeconds;
 inline constexpr std::uint64_t kKeyAcceptSeconds = 2 * kYearSeconds;
 inline constexpr std::uint64_t kKeyNoticeSeconds = 30 * kDaySeconds;
+inline constexpr std::uint64_t kTokenRefreshLeadSeconds = 180 * kDaySeconds;
 inline constexpr std::uint64_t kCellIdleSeconds = kKeyIssueSeconds + kKeyAcceptSeconds;
 inline constexpr std::uint64_t kCellFeeUsd = 10;
 inline constexpr std::array<std::uint64_t, 10> kDenominationsUsd = {1, 2, 5, 10, 20, 50, 100, 200, 500, 1000};
