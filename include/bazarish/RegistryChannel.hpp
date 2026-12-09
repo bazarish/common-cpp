@@ -22,6 +22,7 @@ inline constexpr std::size_t kClaimSecretBytes = 32;
 inline constexpr std::size_t kSerialBytes = 32;
 inline constexpr std::uint32_t kDepositPuzzleBits = 10;
 inline constexpr std::uint64_t kMicroUsdPerUsd = 1'000'000;
+inline constexpr std::uint64_t kPiconeroPerXmr = 1'000'000'000'000;
 
 Bytes padMessage(const Bytes& message);
 Bytes unpadMessage(const Bytes& padded);

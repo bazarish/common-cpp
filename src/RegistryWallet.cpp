@@ -365,11 +365,38 @@ bool RegistryWallet::hasCell() const
     return state_.at("cellSeq").get<std::uint64_t>() > 0;
 }
 
+std::uint64_t piconeroToPay(const std::uint64_t wantedUsd, const std::uint64_t feeUsd,
+    const std::uint64_t leftoverMicroUsd, const std::uint64_t microUsdPerXmr)
+{
+    if (microUsdPerXmr == 0) {
+        throw std::invalid_argument("no rate to pay at");
+    }
+    const std::uint64_t neededMicroUsd = (wantedUsd + feeUsd) * kMicroUsdPerUsd;
+    if (neededMicroUsd <= leftoverMicroUsd) {
+        return 0;
+    }
+    const unsigned __int128 scaled
+        = static_cast<unsigned __int128>(neededMicroUsd - leftoverMicroUsd) * kPiconeroPerXmr;
+    return static_cast<std::uint64_t>((scaled + microUsdPerXmr - 1) / microUsdPerXmr);
+}
+
+std::string xmrText(const std::uint64_t piconero)
+{
+    constexpr int kPiconeroDigits = 12;
+    std::string fraction = std::to_string(piconero % kPiconeroPerXmr);
+    fraction.insert(0, static_cast<std::size_t>(kPiconeroDigits) - fraction.size(), '0');
+    while (!fraction.empty() && fraction.back() == '0') {
+        fraction.pop_back();
+    }
+    const std::string whole = std::to_string(piconero / kPiconeroPerXmr);
+    return fraction.empty() ? whole : whole + "." + fraction;
+}
+
 std::uint64_t RegistryWallet::redeem(const Bytes& depositId)
 {
     const std::lock_guard lock(mutex_);
     const DepositView view = depositState(depositId);
-    const std::uint64_t fee = hasCell() ? 0 : kCellFeeUsd;
+    const std::uint64_t fee = cellFeeDueUsd();
     const std::uint64_t taken = takeableUsd(view);
     if (taken == 0) {
         throw RegistryRefused("FUNDS", "the deposit holds no whole dollar to take", nullptr);
@@ -392,9 +419,33 @@ std::uint64_t RegistryWallet::redeem(const Bytes& depositId)
     return taken;
 }
 
+std::uint64_t RegistryWallet::cellFeeDueUsd() const
+{
+    return hasCell() ? 0 : kCellFeeUsd;
+}
+
+DepositQuote RegistryWallet::quote(const Bytes& depositId)
+{
+    const std::lock_guard lock(mutex_);
+    for (const json& deposit : state_.at("deposits")) {
+        if (!deposit.contains("depositId") || bytesOf(deposit.at("depositId")) != depositId) {
+            continue;
+        }
+        const json answer = ask("deposit.quote",
+            {{"depositId", deposit.at("depositId")}, {"claimSecret", deposit.at("claimSecret")}});
+        const DepositQuote quoted{answer.at("rate").get<std::uint64_t>(), answer.at("from").get<std::uint64_t>(),
+            answer.at("until").get<std::uint64_t>()};
+        if (quoted.microUsdPerXmr == 0 || quoted.until <= quoted.from) {
+            throw RegistryRefused("REFUSED", "the master quoted no usable rate", nullptr);
+        }
+        return quoted;
+    }
+    throw RegistryRefused("REFUSED", "no such deposit in this wallet", nullptr);
+}
+
 std::uint64_t RegistryWallet::takeableUsd(const DepositView& view) const
 {
-    const std::uint64_t fee = hasCell() ? 0 : kCellFeeUsd;
+    const std::uint64_t fee = cellFeeDueUsd();
     const std::uint64_t wholeUsd = (view.creditedMicroUsd - view.redeemedMicroUsd) / kMicroUsdPerUsd;
     return wholeUsd > fee ? wholeUsd - fee : 0;
 }

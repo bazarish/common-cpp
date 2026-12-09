@@ -764,9 +764,16 @@ public:
         std::uint64_t redeemedMicroUsd = 0;
         bool cellMade = false;
         std::uint64_t takeableUsd = 0;
+        std::uint64_t cellFeeDueUsd = 0;
+    };
+
+    struct AliasQuote {
+        std::uint64_t microUsdPerXmr = 0;
+        std::uint64_t seconds = 0;
     };
 
     AliasDeposit aliasOpenDeposit();
+    AliasQuote aliasDepositQuote(const std::string& id);
     AliasDeposit aliasDepositState(const std::string& id);
     std::vector<AliasDeposit> aliasDeposits();
     std::uint64_t aliasRedeem(const std::string& id);

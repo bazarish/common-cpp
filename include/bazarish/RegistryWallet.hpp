@@ -46,6 +46,16 @@ struct DepositView {
     bool cellMade = false;
 };
 
+struct DepositQuote {
+    std::uint64_t microUsdPerXmr = 0;
+    std::uint64_t from = 0;
+    std::uint64_t until = 0;
+};
+
+std::uint64_t piconeroToPay(std::uint64_t wantedUsd, std::uint64_t feeUsd, std::uint64_t leftoverMicroUsd,
+    std::uint64_t microUsdPerXmr);
+std::string xmrText(std::uint64_t piconero);
+
 struct HeldName {
     std::string name;
     std::string word;
@@ -63,6 +73,8 @@ public:
     std::vector<DepositView> deposits();
     std::uint64_t redeem(const Bytes& depositId);
     std::uint64_t takeableUsd(const DepositView& view) const;
+    std::uint64_t cellFeeDueUsd() const;
+    DepositQuote quote(const Bytes& depositId);
     std::uint64_t balanceUsd() const;
     bool hasCell() const;
 

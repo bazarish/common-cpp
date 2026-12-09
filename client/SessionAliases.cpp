@@ -30,7 +30,7 @@ constexpr std::size_t kAliasesMessageIdBytes = 8;
 Session::AliasDeposit depositOf(const registry::DepositView& view, const registry::RegistryWallet& wallet)
 {
     return Session::AliasDeposit{toHex(view.depositId), view.address, view.creditedMicroUsd, view.redeemedMicroUsd,
-        view.cellMade, wallet.takeableUsd(view)};
+        view.cellMade, wallet.takeableUsd(view), wallet.cellFeeDueUsd()};
 }
 
 std::int64_t renewMomentFor(const std::int64_t notAfter)
@@ -131,6 +131,12 @@ Session::AliasDeposit Session::aliasOpenDeposit()
 {
     const auto wallet = openWallet();
     return depositOf(wallet->openDeposit(), *wallet);
+}
+
+Session::AliasQuote Session::aliasDepositQuote(const std::string& id)
+{
+    const registry::DepositQuote quoted = openWallet()->quote(fromHex(id));
+    return AliasQuote{quoted.microUsdPerXmr, quoted.until - quoted.from};
 }
 
 Session::AliasDeposit Session::aliasDepositState(const std::string& id)
