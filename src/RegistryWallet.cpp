@@ -858,7 +858,7 @@ bool RegistryWallet::rereadCellFrom(const std::string& host, const std::uint64_t
     const CellKeys keys = cellKeys(nameSeed_);
     const CellAnswer answer = readCell(keys.cellId, {host}, link_.get, link_.root, link_.clock());
     if (!answer.cell.has_value()) {
-        return false;
+        return notBefore == 0;
     }
     const std::optional<SecretBytes> opened = openCell(keys.sealSeed, keys.cellId, answer.cell->seq, answer.cell->box);
     if (!opened.has_value()) {
