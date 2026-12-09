@@ -2,6 +2,7 @@
 #include "bazarish/SparseMerkle.hpp"
 #include "bazarish/Crypto.hpp"
 
+#include <algorithm>
 #include <array>
 #include <iterator>
 #include <stdexcept>
@@ -20,9 +21,10 @@ constexpr unsigned kTopBit = 0x80;
 
 Bytes nodeHash(const Bytes& left, const Bytes& right)
 {
-    Bytes input{kNodePrefix};
-    input.insert(input.end(), left.begin(), left.end());
-    input.insert(input.end(), right.begin(), right.end());
+    Bytes input(1 + left.size() + right.size());
+    input[0] = kNodePrefix;
+    std::copy(left.begin(), left.end(), input.begin() + 1);
+    std::copy(right.begin(), right.end(), input.begin() + 1 + static_cast<std::ptrdiff_t>(left.size()));
     return bazarish::sha256(input);
 }
 
@@ -103,9 +105,10 @@ namespace bazarish::registry {
 Bytes sparseLeafHash(const Bytes& key, const Bytes& leaf)
 {
     requireKey(key);
-    Bytes input{kLeafPrefix};
-    input.insert(input.end(), key.begin(), key.end());
-    input.insert(input.end(), leaf.begin(), leaf.end());
+    Bytes input(1 + key.size() + leaf.size());
+    input[0] = kLeafPrefix;
+    std::copy(key.begin(), key.end(), input.begin() + 1);
+    std::copy(leaf.begin(), leaf.end(), input.begin() + 1 + static_cast<std::ptrdiff_t>(key.size()));
     return sha256(input);
 }
 

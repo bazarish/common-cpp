@@ -5,6 +5,7 @@
 #include "TestUtil.hpp"
 
 #include <string>
+#include <string_view>
 #include <vector>
 
 using namespace bazarish;
@@ -34,11 +35,19 @@ std::vector<Bytes> vectorKeys()
     return keys;
 }
 
+constexpr std::size_t kLeafKeyBytes = 2;
+
 Bytes leafOf(const Bytes& key)
 {
-    const std::string label = "leaf-";
-    Bytes leaf(label.begin(), label.end());
-    leaf.insert(leaf.end(), key.begin(), key.begin() + 2);
+    const std::string_view label = "leaf-";
+    Bytes leaf;
+    leaf.reserve(label.size() + kLeafKeyBytes);
+    for (const char c : label) {
+        leaf.push_back(static_cast<std::uint8_t>(c));
+    }
+    for (std::size_t i = 0; i < kLeafKeyBytes; ++i) {
+        leaf.push_back(key[i]);
+    }
     return leaf;
 }
 

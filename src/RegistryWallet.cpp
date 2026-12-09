@@ -2,6 +2,7 @@
 #include "bazarish/RegistryWallet.hpp"
 #include "bazarish/BlindRsa.hpp"
 #include "bazarish/Hybrid.hpp"
+#include "bazarish/Log.hpp"
 #include "bazarish/RegistryBox.hpp"
 #include "bazarish/RegistryCbor.hpp"
 #include "bazarish/RegistryCodec.hpp"
@@ -611,7 +612,8 @@ std::size_t RegistryWallet::resumeOpen()
         }
         try {
             (void)sendEntry(entry);
-        } catch (const RegistryRefused&) {
+        } catch (const RegistryRefused& refused) {
+            log::info("registry: an unfinished {} was refused: {}", entry.at("op").get<std::string>(), refused.what());
         }
         ++settled;
     }

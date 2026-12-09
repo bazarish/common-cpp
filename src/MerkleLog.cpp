@@ -2,6 +2,7 @@
 #include "bazarish/MerkleLog.hpp"
 #include "bazarish/Crypto.hpp"
 
+#include <algorithm>
 #include <bit>
 #include <stdexcept>
 
@@ -15,9 +16,10 @@ constexpr unsigned char kNodePrefix = 0x01;
 
 Bytes nodeHash(const Bytes& left, const Bytes& right)
 {
-    Bytes input{kNodePrefix};
-    input.insert(input.end(), left.begin(), left.end());
-    input.insert(input.end(), right.begin(), right.end());
+    Bytes input(1 + left.size() + right.size());
+    input[0] = kNodePrefix;
+    std::copy(left.begin(), left.end(), input.begin() + 1);
+    std::copy(right.begin(), right.end(), input.begin() + 1 + static_cast<std::ptrdiff_t>(left.size()));
     return bazarish::sha256(input);
 }
 
@@ -37,8 +39,9 @@ namespace bazarish::registry {
 
 Bytes logLeafHash(const Bytes& entry)
 {
-    Bytes input{kLeafPrefix};
-    input.insert(input.end(), entry.begin(), entry.end());
+    Bytes input(1 + entry.size());
+    input[0] = kLeafPrefix;
+    std::copy(entry.begin(), entry.end(), input.begin() + 1);
     return sha256(input);
 }
 

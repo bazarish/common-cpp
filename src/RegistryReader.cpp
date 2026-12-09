@@ -1,5 +1,6 @@
 // Bazarish project (c) 2026
 #include "bazarish/RegistryReader.hpp"
+#include "bazarish/Log.hpp"
 #include "bazarish/MerkleLog.hpp"
 #include "bazarish/RegistryCbor.hpp"
 #include "bazarish/RegistryCodec.hpp"
@@ -30,7 +31,8 @@ std::vector<ProvenEntry> askAll(const std::vector<std::string>& hosts, const std
         asked.push_back(std::async(std::launch::async, [&get, host, &target]() -> std::optional<Bytes> {
             try {
                 return get(host, target);
-            } catch (const std::exception&) {
+            } catch (const std::exception& error) {
+                log::info("registry: {} did not answer: {}", host, error.what());
                 return std::nullopt;
             }
         }));
@@ -43,8 +45,8 @@ std::vector<ProvenEntry> askAll(const std::vector<std::string>& hosts, const std
         }
         try {
             checked.push_back(check(hosts[i], *body));
-        } catch (const std::exception&) {
-            continue;
+        } catch (const std::exception& error) {
+            log::warn("registry: the answer of {} does not check out: {}", hosts[i], error.what());
         }
     }
     if (checked.empty()) {

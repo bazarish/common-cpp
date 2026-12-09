@@ -1,6 +1,7 @@
 // Bazarish project (c) 2026
 #include "bazarish/RegistryKeys.hpp"
 
+#include <algorithm>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -77,8 +78,9 @@ Bytes slotBytes(const SlotRef& slot)
     if (slot.id.size() != kSlotIdBytes) {
         throw std::invalid_argument("a slot id is " + std::to_string(kSlotIdBytes) + " bytes");
     }
-    Bytes out{slot.length};
-    append(out, slot.id);
+    Bytes out(1 + slot.id.size());
+    out[0] = slot.length;
+    std::copy(slot.id.begin(), slot.id.end(), out.begin() + 1);
     return out;
 }
 
