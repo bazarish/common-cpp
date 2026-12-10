@@ -30,6 +30,7 @@ struct SlotRef {
 };
 
 Bytes slotBytes(const SlotRef& slot);
+Bytes slotKey(const SlotRef& slot);
 
 struct NameSlot {
     SlotRef slot;

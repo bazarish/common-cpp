@@ -145,7 +145,7 @@ NameAnswer nameFrom(const NameSlot& slot, const ProvenEntry& proven)
     }
     const Leaf leaf = decodeLeaf(*proven.item);
     if (leaf.slot != slot.slot) {
-        throw RegistryConflict("the slot's leaf names another length");
+        throw RegistryConflict("the leaf names another slot");
     }
     answer.leaf = leaf;
     const SlotState state = slotState(leaf, proven.head.head.time);
@@ -180,7 +180,7 @@ NameAnswer resolveSlot(const NameSlot& slot, const std::vector<std::string>& hos
 {
     const std::vector<ProvenEntry> answers
         = askAll(hosts, slotTarget(slot.slot), get, [&](const std::string& host, const Bytes& body) {
-              return checkProvenAnswer(host, body, "leaf", slot.slot.id, true, root, now);
+              return checkProvenAnswer(host, body, "leaf", slotKey(slot.slot), true, root, now);
           });
     for (const ProvenEntry& a : answers) {
         for (const ProvenEntry& b : answers) {
