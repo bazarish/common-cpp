@@ -72,11 +72,17 @@ std::unique_ptr<registry::RegistryWallet> Session::openWallet()
     auto wallet = std::make_unique<registry::RegistryWallet>(registry::nameSeedOf(*root_), registryLink(),
         registry::WalletStore{
             [this] { return db_->get(kWalletRow); }, [this](const Bytes& saved) { db_->put(kWalletRow, saved); }});
-    if (!known && !walletRestored_) {
-        if (wallet->restoreFromCell()) {
-            takeWalletNames(*wallet);
-        }
-        walletRestored_ = true;
+    const bool restored = !known && !walletRestored_ && wallet->restoreFromCell();
+    walletRestored_ = walletRestored_ || !known;
+    const bool forgot = !aliasGone_.empty();
+    for (const std::string& name : aliasGone_) {
+        wallet->forgetName(name);
+    }
+    aliasGone_.clear();
+    if (restored) {
+        takeWalletNames(*wallet);
+    } else if (forgot) {
+        persistMeta();
     }
     return wallet;
 }
@@ -84,9 +90,6 @@ std::unique_ptr<registry::RegistryWallet> Session::openWallet()
 void Session::takeWalletNames(const registry::RegistryWallet& wallet)
 {
     for (const registry::HeldName& held : wallet.names()) {
-        if (std::find(aliasGone_.begin(), aliasGone_.end(), held.name) != aliasGone_.end()) {
-            continue;
-        }
         const auto kept = std::find_if(aliasNames_.begin(), aliasNames_.end(),
             [&held](const AliasHolding& holding) { return holding.alias == held.name; });
         const std::int64_t notAfter = static_cast<std::int64_t>(held.expiresAt);

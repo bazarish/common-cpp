@@ -82,6 +82,7 @@ public:
     DepositView depositState(const Bytes& depositId);
     std::vector<DepositView> deposits();
     void removeDeposit(const Bytes& depositId);
+    void forgetName(const std::string& name);
     std::uint64_t redeem(const Bytes& depositId);
     std::uint64_t takeableUsd(const DepositView& view) const;
     std::uint64_t cellFeeDueUsd() const;
@@ -127,8 +128,8 @@ private:
     std::vector<Bytes> pay(std::uint64_t valueUsd);
     std::uint64_t exchangeIn(const std::vector<std::pair<Bytes, std::uint64_t>>& incoming);
     std::size_t returnExpiringGifts();
-    void dropFinishedGifts();
-    void forgetOldRemovals();
+    void removeWhere(const char* list, const std::function<bool(const nlohmann::json&)>& gone);
+    void settle();
     const CheckedHead& masterHead();
     nlohmann::json tokenJsonOf(const Bytes& prepared) const;
     void noteName(const AliasQuery& name, std::uint32_t n, std::uint64_t expiresAt, std::optional<bool> bound);

@@ -9,7 +9,9 @@
 #include "bazarish/ResolvePuzzle.hpp"
 
 #include <algorithm>
+#include <array>
 #include <limits>
+#include <string_view>
 
 namespace bazarish::registry {
 
@@ -30,6 +32,14 @@ constexpr std::uint64_t kGiftReturnLeadSeconds = 7 * kDaySeconds;
 constexpr std::size_t kGiftIdBytes = 16;
 constexpr std::uint64_t kRemovalNoticeSeconds = 7 * kDaySeconds;
 
+struct Removable {
+    const char* list;
+    const char* key;
+};
+
+constexpr std::array<Removable, 5> kRemovable{{{"tokens", "prepared"}, {"journal", "opId"}, {"deposits", "depositId"},
+    {"gifts", "giftId"}, {"names", "name"}}};
+
 Bytes bytesOf(const json& value)
 {
     return Bytes(value.get_binary().begin(), value.get_binary().end());
@@ -46,8 +56,7 @@ int rankOf(const std::string& state)
 json emptyState()
 {
     return {{"tokens", json::array()}, {"journal", json::array()}, {"deposits", json::array()},
-        {"names", json::array()}, {"gifts", json::array()},
-        {"removedDeposits", json::array()}, {"cellSeq", 0}};
+        {"names", json::array()}, {"gifts", json::array()}, {"removed", json::array()}, {"cellSeq", 0}};
 }
 
 void mergeBy(json& mine, const json& theirs, const char* const key, const std::function<void(json&, const json&)>& both)
@@ -86,19 +95,16 @@ void mergeState(json& mine, const json& theirs, const bool theirsNewer = false)
             kept = other;
         }
     });
-    if (theirs.contains("removedDeposits")) {
-        mergeBy(mine["removedDeposits"], theirs.at("removedDeposits"), "depositId", [](json&, const json&) {});
-    }
-    json held = json::array();
-    for (const json& deposit : mine.at("deposits")) {
-        const bool removed = deposit.contains("depositId")
-            && std::any_of(mine.at("removedDeposits").begin(), mine.at("removedDeposits").end(),
-                [&deposit](const json& gone) { return gone.at("depositId") == deposit.at("depositId"); });
-        if (!removed) {
-            held.push_back(deposit);
+    for (const json& gone : theirs.value("removed", json::array())) {
+        const auto known = std::find_if(mine["removed"].begin(), mine["removed"].end(), [&gone](const json& kept) {
+            return kept.at("list") == gone.at("list") && kept.at("key") == gone.at("key");
+        });
+        if (known == mine["removed"].end()) {
+            mine["removed"].push_back(gone);
+        } else if (gone.at("at").get<std::uint64_t>() > known->at("at").get<std::uint64_t>()) {
+            (*known)["at"] = gone.at("at");
         }
     }
-    mine["deposits"] = held;
     if (theirs.contains("gifts")) {
         mergeBy(mine["gifts"], theirs.at("gifts"), "giftId", [](json&, const json&) {});
     }
@@ -149,7 +155,7 @@ RegistryWallet::RegistryWallet(SecretBytes nameSeed, RegistryLink link, WalletSt
 {
     const std::optional<Bytes> saved = store_.load();
     state_ = saved.has_value() ? parseCanonicalCbor(*saved) : emptyState();
-    for (const char* const list : {"gifts", "removedDeposits"}) {
+    for (const char* const list : {"gifts", "removed"}) {
         if (!state_.contains(list)) {
             state_[list] = json::array();
         }
@@ -364,6 +370,7 @@ DepositView RegistryWallet::openDeposit()
         {"inputs", json::array()}, {"outputs", json::array()}, {"open", true}});
     save();
     (void)sendEntry(state_["journal"].back());
+    cellChanged();
     for (const json& deposit : state_.at("deposits")) {
         if (deposit.contains("opId") && bytesOf(deposit.at("opId")) == opId) {
             return depositState(bytesOf(deposit.at("depositId")));
@@ -407,28 +414,74 @@ void RegistryWallet::removeDeposit(const Bytes& depositId)
     if (view.creditedMicroUsd != view.redeemedMicroUsd) {
         throw RegistryRefused("REFUSED", "the deposit still holds money", nullptr);
     }
-    json held = json::array();
-    for (const json& deposit : state_.at("deposits")) {
-        if (!deposit.contains("depositId") || bytesOf(deposit.at("depositId")) != depositId) {
-            held.push_back(deposit);
-        }
-    }
-    state_["deposits"] = held;
-    state_["removedDeposits"].push_back({{"depositId", binary(depositId)}, {"removedAt", link_.clock()}});
-    save();
+    removeWhere("deposits", [&depositId](const json& deposit) {
+        return deposit.contains("depositId") && bytesOf(deposit.at("depositId")) == depositId;
+    });
     cellChanged();
 }
 
-void RegistryWallet::forgetOldRemovals()
+void RegistryWallet::forgetName(const std::string& name)
 {
-    const std::uint64_t now = link_.clock();
+    const std::lock_guard lock(mutex_);
+    removeWhere("names", [&name](const json& held) { return held.at("name") == name; });
+    cellChanged();
+}
+
+void RegistryWallet::removeWhere(const char* const list, const std::function<bool(const json&)>& gone)
+{
+    const auto removable = std::find_if(
+        kRemovable.begin(), kRemovable.end(), [list](const Removable& one) { return std::string_view(one.list) == list; });
     json kept = json::array();
-    for (const json& gone : state_.at("removedDeposits")) {
-        if (gone.at("removedAt").get<std::uint64_t>() + kRemovalNoticeSeconds > now) {
-            kept.push_back(gone);
+    for (const json& item : state_.at(list)) {
+        if (!gone(item)) {
+            kept.push_back(item);
+            continue;
+        }
+        json& notices = state_["removed"];
+        const auto known = std::find_if(notices.begin(), notices.end(), [&](const json& notice) {
+            return notice.at("list") == list && notice.at("key") == item.at(removable->key);
+        });
+        if (known == notices.end()) {
+            notices.push_back({{"list", list}, {"key", item.at(removable->key)}, {"at", link_.clock()}});
+        } else {
+            (*known)["at"] = link_.clock();
         }
     }
-    state_["removedDeposits"] = kept;
+    state_[list] = kept;
+}
+
+void RegistryWallet::settle()
+{
+    removeWhere("journal", [](const json& entry) { return !entry.at("open").get<bool>(); });
+    removeWhere("gifts", [this](const json& gift) {
+        return std::none_of(gift.at("tokens").begin(), gift.at("tokens").end(), [this](const json& prepared) {
+            return std::any_of(state_.at("tokens").begin(), state_.at("tokens").end(), [&prepared](const json& token) {
+                return token.at("prepared") == prepared && token.at("state") == kGiven;
+            });
+        });
+    });
+    removeWhere("tokens", [](const json& token) { return token.at("state") == kSpent; });
+    const std::uint64_t now = link_.clock();
+    json notices = json::array();
+    for (const json& gone : state_.at("removed")) {
+        const std::uint64_t at = gone.at("at").get<std::uint64_t>();
+        const Removable& removable = *std::find_if(kRemovable.begin(), kRemovable.end(),
+            [&gone](const Removable& one) { return gone.at("list") == one.list; });
+        json kept = json::array();
+        for (const json& item : state_.at(removable.list)) {
+            const bool named = item.contains(removable.key) && item.at(removable.key) == gone.at("key")
+                && item.value("at", std::uint64_t{0}) <= at;
+            if (!named) {
+                kept.push_back(item);
+            }
+        }
+        state_[removable.list] = kept;
+        if (at + kRemovalNoticeSeconds > now) {
+            notices.push_back(gone);
+        }
+    }
+    state_["removed"] = notices;
+    save();
 }
 
 bool RegistryWallet::hasCell() const
@@ -665,6 +718,7 @@ void RegistryWallet::noteName(
             held["word"] = name.word;
             held["n"] = n;
             held["expiresAt"] = expiresAt;
+            held["at"] = link_.clock();
             if (bound.has_value()) {
                 held["bound"] = *bound;
             }
@@ -673,7 +727,8 @@ void RegistryWallet::noteName(
         }
     }
     state_["names"].push_back(
-        {{"name", name.name}, {"word", name.word}, {"n", n}, {"expiresAt", expiresAt}, {"bound", bound.value_or(false)}});
+        {{"name", name.name}, {"word", name.word}, {"n", n}, {"expiresAt", expiresAt}, {"bound", bound.value_or(false)},
+            {"at", link_.clock()}});
     save();
 }
 
@@ -742,6 +797,7 @@ Bytes RegistryWallet::offer(const AliasQuery& name, const OwnerKey& to, const st
         = encodeOfferBody(OfferBody{slot.slot, leaf.term->logIndex, keyIdOf(publicKeyOf(owner)), to, expiresAt});
     const Offer made{body, signBody(owner, kOfferDomain, body)};
     (void)runJournaled("slot.offer", withSlot({{"offer", offerToJson(made)}}, slot.slot), {}, {});
+    cellChanged();
     return canonicalCbor(offerToJson(made));
 }
 
@@ -755,6 +811,7 @@ void RegistryWallet::revokeOffer(const AliasQuery& name)
         withSlot({{"revoke", signatureJson(signBody(owner, kRevokeDomain, revokeSigned(slot.slot, leaf.term->logIndex)))}},
             slot.slot),
         {}, {});
+    cellChanged();
 }
 
 void RegistryWallet::accept(const AliasQuery& name, const Bytes& offerBytes)
@@ -804,6 +861,9 @@ std::size_t RegistryWallet::resumeOpen()
             log::info("registry: an unfinished {} was refused: {}", entry.at("op").get<std::string>(), refused.what());
         }
         ++settled;
+    }
+    if (settled != 0) {
+        cellChanged();
     }
     return settled;
 }
@@ -941,7 +1001,7 @@ std::uint64_t RegistryWallet::take(const Bytes& handed)
     }
     save();
     const std::uint64_t taken = exchangeIn(incoming);
-    dropFinishedGifts();
+    settle();
     if (taken == 0) {
         throw RegistryRefused("SPENT", "these tokens were already taken", nullptr);
     }
@@ -1014,7 +1074,7 @@ std::uint64_t RegistryWallet::takeBack(const Bytes& giftId)
     }
     save();
     const std::uint64_t returned = exchangeIn(outgoing);
-    dropFinishedGifts();
+    settle();
     cellChanged();
     return returned;
 }
@@ -1034,25 +1094,9 @@ std::size_t RegistryWallet::returnExpiringGifts()
     return due.size();
 }
 
-void RegistryWallet::dropFinishedGifts()
-{
-    json open = json::array();
-    for (const json& gift : state_.at("gifts")) {
-        const bool given = std::any_of(gift.at("tokens").begin(), gift.at("tokens").end(), [this](const json& prepared) {
-            return std::any_of(state_.at("tokens").begin(), state_.at("tokens").end(), [&prepared](const json& token) {
-                return token.at("prepared") == prepared && token.at("state") == kGiven;
-            });
-        });
-        if (given) {
-            open.push_back(gift);
-        }
-    }
-    state_["gifts"] = open;
-    save();
-}
-
 void RegistryWallet::cellChanged()
 {
+    settle();
     if (state_.value("cellDueAt", std::uint64_t{0}) == 0) {
         state_["cellDueAt"] = link_.clock() + randomBelow(kCellWriteDelayMaxSeconds + 1);
         save();
@@ -1086,7 +1130,7 @@ void RegistryWallet::writeCell()
     const std::lock_guard lock(mutex_);
     const CellKeys keys = cellKeys(nameSeed_);
     while (true) {
-        forgetOldRemovals();
+        settle();
         const std::uint64_t seq = state_.at("cellSeq").get<std::uint64_t>() + 1;
         const std::uint64_t writtenAt = link_.clock();
         const SealedBox box = sealCell(keys.sealSeed, keys.cellId, seq, canonicalCbor(sealedState(state_, writtenAt)));
@@ -1149,7 +1193,7 @@ bool RegistryWallet::rereadCellFrom(const std::string& host, const std::uint64_t
     mergeState(state_, theirs, true);
     state_["cellSeq"] = std::max(state_.at("cellSeq").get<std::uint64_t>(), answer.cell->seq);
     state_["cellWrittenAt"] = std::max(state_.value("cellWrittenAt", std::uint64_t{0}), writtenAt);
-    save();
+    settle();
     return true;
 }
 
@@ -1188,7 +1232,7 @@ bool RegistryWallet::restoreFromCell()
     }
     mergeState(state_, parseCanonicalCbor(opened->bytes()));
     state_["cellSeq"] = std::max(state_.at("cellSeq").get<std::uint64_t>(), answer.cell->seq);
-    save();
+    settle();
     return true;
 }
 
