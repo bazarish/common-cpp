@@ -136,9 +136,11 @@ public:
     void stop() override
     {
         std::vector<std::shared_ptr<sam::Stream>> open;
+        std::shared_ptr<sam::Session> session;
         {
             const std::lock_guard<std::mutex> lock(mutex_);
             stopped_.store(true);
+            session = session_;
             for (const std::weak_ptr<sam::Stream>& held : open_) {
                 if (std::shared_ptr<sam::Stream> stream = held.lock()) {
                     open.push_back(std::move(stream));
@@ -148,6 +150,9 @@ public:
         }
         for (const std::shared_ptr<sam::Stream>& stream : open) {
             stream->interrupt();
+        }
+        if (session != nullptr) {
+            session->stopAccepting();
         }
         ready_.notify_all();
         stateSignal->changed();

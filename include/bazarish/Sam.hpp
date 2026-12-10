@@ -128,6 +128,8 @@ public:
     void listen();
     std::unique_ptr<Stream> accept(
         std::string& peerDestination, std::chrono::milliseconds timeout);
+    // Wakes a waiting accept, which returns null from then on.
+    void stopAccepting();
 
     void sendDatagram(const std::string& destination, ByteView data);
     std::vector<std::uint8_t> receiveDatagram(std::chrono::milliseconds timeout);

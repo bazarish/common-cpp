@@ -728,6 +728,7 @@ struct Session::Impl {
     std::uint16_t listenPort = 0;
     std::uint16_t datagramPort = 0;
     std::atomic<bool> listening{false};
+    std::atomic<bool> acceptStopped{false};
     std::atomic<bool> alive{false};
 
     std::atomic<bool> stopping{false};
@@ -876,6 +877,15 @@ void Session::listen()
     impl_->listening = true;
 }
 
+void Session::stopAccepting()
+{
+    const std::lock_guard<std::mutex> lock(impl_->listenMutex);
+    impl_->acceptStopped = true;
+    if (impl_->listening) {
+        interruptSocket(impl_->listener.get());
+    }
+}
+
 std::unique_ptr<Stream> Session::accept(
     std::string& peerDestination, const std::chrono::milliseconds timeout)
 {
@@ -885,7 +895,10 @@ std::unique_ptr<Stream> Session::accept(
     if (!impl_->alive) {
         throw Error(Result::eInvalidId, "SAM: the session is down");
     }
-    if (!waitReadable(impl_->listener.get(), static_cast<int>(timeout.count()))) {
+    if (impl_->acceptStopped) {
+        return nullptr;
+    }
+    if (!waitReadable(impl_->listener.get(), static_cast<int>(timeout.count())) || impl_->acceptStopped) {
         return nullptr;
     }
     Held incoming(::accept(native(impl_->listener.get()), nullptr, nullptr));
