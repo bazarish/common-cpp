@@ -53,8 +53,8 @@ inline constexpr char kRootPqHex[] =
     "65e0c0dae01a9c2d8da0cf7ce7738eddb4f574a87f8701beeb7476c0ad86f798145fd240961058a8ee3ab1398b85d1514822"
     "aec8bc0a6ab528c3cabb9e404af12e951d9012e2ad9c5702";
 
-// The master's own address; reads go to it and to the relays, writes only to it.
-inline constexpr char kMasterAddress[] = "fgit4q5z7qvssfb5db2vnfc75kouolnxpogok4pcob74jdtjkbda.b32.i2p";
+// The master's public address, an offline destination: reads go to it and to the relays, writes only to it.
+inline constexpr char kMasterAddress[] = "w7opcxs4snvogrslhrn7ekui2rbbapc5hc2vfsm4wmukzecbltxe5rus.b32.i2p";
 inline constexpr const char* kRelayAddresses[] = {"5pxm6cy6qn5etjkeu6h7dcnqfinilsm5vycww6xx6pe6mkwevava.b32.i2p",
     "73qwqi6o6vef4aryeaeaqatuczderqzeho33tbmqaawywaaaantq.b32.i2p"};
 
