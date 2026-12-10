@@ -328,9 +328,9 @@ void Session::setAliasBinding(const std::string& alias, const bool on)
     tellDevicesOurAliases();
 }
 
-std::string Session::aliasReceivingCode(const std::string& nameWithWord)
+std::string Session::aliasReceivingCode(const std::string& alias)
 {
-    const registry::OwnerKey key = openWallet()->receivingKey(parseAliasQuery(nameWithWord));
+    const registry::OwnerKey key = openWallet()->receivingKey(AliasQuery{parseAliasQuery(alias).name});
     return toBase64Url(registry::canonicalCbor(registry::ownerKeyJson(key)));
 }
 
@@ -382,9 +382,9 @@ bool Session::settleOfferedAliases()
     return gone;
 }
 
-void Session::aliasAccept(const std::string& nameWithWord, const std::string& offerCode)
+void Session::aliasAccept(const std::string& alias, const std::string& offerCode)
 {
-    const AliasQuery query = parseAliasQuery(nameWithWord);
+    const AliasQuery query{parseAliasQuery(alias).name};
     const std::unique_ptr<registry::RegistryWallet> wallet = openWallet();
     (void)finishOpenAliasOps(*wallet);
     wallet->accept(query, fromBase64Url(offerCode));

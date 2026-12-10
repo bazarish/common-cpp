@@ -782,9 +782,9 @@ public:
     void aliasBuy(const std::string& nameWithWord, std::uint64_t years);
     void aliasRenew(const std::string& alias, std::uint64_t years);
     void setAliasBinding(const std::string& alias, bool on);
-    std::string aliasReceivingCode(const std::string& nameWithWord);
+    std::string aliasReceivingCode(const std::string& alias);
     std::string aliasOffer(const std::string& alias, const std::string& receivingCode);
-    void aliasAccept(const std::string& nameWithWord, const std::string& offerCode);
+    void aliasAccept(const std::string& alias, const std::string& offerCode);
     static std::uint64_t aliasPriceUsd(const std::string& nameWithWord);
 
     AliasErrandContext aliasErrandContext() const;
