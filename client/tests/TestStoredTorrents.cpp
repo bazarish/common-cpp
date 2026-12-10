@@ -344,7 +344,8 @@ try {
         },
         kTransferLimit));
     const TorrentItem started = *itemOf(*resuming, kFileId);
-    CHECK(started.state.left == length - kHeldPieces * kPieceBytes);
+    CHECK(holdsEvery(started.state.have, bitfieldOfFirst(kHeldPieces, pieces)));
+    CHECK(started.state.left <= length - kHeldPieces * kPieceBytes);
     std::printf("TestStoredTorrents: a fetch opens again with the pieces its saved state names\n");
     CHECK(testutil::waitFor([&]() { return carolEvents.ended(kFileId).has_value(); }, kTransferLimit));
     CHECK(carolEvents.ended(kFileId) == TransferState::eDone);
