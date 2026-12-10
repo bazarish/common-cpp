@@ -14,6 +14,7 @@ using bazarish::Key;
 using bazarish::SecretBytes;
 
 constexpr char kSlotLabel[] = "bazarish registry slot v1";
+constexpr char kStateKeyLabel[] = "bazarish registry state key v1";
 constexpr char kBindingInfo[] = "bazarish registry binding v1";
 constexpr char kOwnerInfo[] = "bazarish registry owner v1";
 constexpr char kCellKeyInfo[] = "bazarish registry cell key v1";
@@ -82,6 +83,13 @@ Bytes slotBytes(const SlotRef& slot)
     out[0] = slot.length;
     std::copy(slot.id.begin(), slot.id.end(), out.begin() + 1);
     return out;
+}
+
+Bytes slotKey(const SlotRef& slot)
+{
+    Bytes input = textBytes(kStateKeyLabel);
+    append(input, slotBytes(slot));
+    return sha256(input);
 }
 
 NameSlot deriveSlot(const AliasQuery& query)
