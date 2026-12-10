@@ -6,6 +6,7 @@
 #include <bazarish/Bytes.hpp>
 #include <bazarish/I2p.hpp>
 #include <bazarish/Portal.hpp>
+#include <bazarish/RegistryWallet.hpp>
 
 #include <atomic>
 #include <functional>
@@ -27,10 +28,6 @@ FetchOutcome federationFetchOverI2p(bazarish::i2p::Router& router, const std::st
     const std::string& op, const Bytes& sealed, bazarish::i2p::Privacy privacy,
     const std::string& accountLabel);
 
-FetchOutcome resolverFetchOverI2p(bazarish::i2p::Router& router, const std::string& host,
-    const std::string& op, const Bytes& body, bazarish::i2p::Privacy privacy,
-    const std::string& accountLabel);
-
 // The HTTP status the site answered with; empty when the site could not be reached.
 std::optional<int> postLoginOverI2p(bazarish::i2p::Router& router,
     const service::LoginCallback& callback, const std::string& sealedAnswer,
@@ -41,7 +38,7 @@ std::optional<Bytes> getLoginChallengeOverI2p(bazarish::i2p::Router& router,
     const service::LoginCallback& address, bazarish::i2p::Privacy privacy,
     const std::string& accountLabel, const std::atomic<bool>& cancelled);
 
-FetchTransport resolverHeldDest(
+registry::RegistryLink registryLinkOverI2p(
     bazarish::i2p::Router& router, bazarish::i2p::Privacy privacy, const std::string& accountLabel);
 
 }  // namespace bazarish::client

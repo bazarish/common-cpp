@@ -5,6 +5,7 @@
 #include "I2pRouter.hpp"
 
 #include <bazarish/I2p.hpp>
+#include <bazarish/RegistryWallet.hpp>
 
 namespace bazarish::client {
 
@@ -31,6 +32,15 @@ std::optional<FailureCause> carriedCause(const std::exception& error)
     }
     if (const auto* const fetch = dynamic_cast<const FetchFailed*>(&error); fetch != nullptr) {
         return linkCause(linkFailureOf(fetch->failure()));
+    }
+    if (dynamic_cast<const registry::RegistryUnavailable*>(&error) != nullptr) {
+        return linkCause(LinkFailure::eServerUnreachable);
+    }
+    if (dynamic_cast<const registry::RegistryConflict*>(&error) != nullptr) {
+        return linkCause(LinkFailure::eServerMalformed);
+    }
+    if (dynamic_cast<const registry::RegistryRefused*>(&error) != nullptr) {
+        return linkCause(LinkFailure::eServerRefused);
     }
     if (const auto* const local = dynamic_cast<const LocalError*>(&error); local != nullptr) {
         return localCause(local->failure);

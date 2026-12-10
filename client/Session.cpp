@@ -14,7 +14,6 @@
 #include "Authorship.hpp"
 #include "DevicePairing.hpp"
 #include "FederationFetch.hpp"
-#include "ResolverAsk.hpp"
 #include "I2pKeys.hpp"
 #include "I2pRouter.hpp"
 #include "MailWaitGate.hpp"
@@ -145,11 +144,6 @@ constexpr std::size_t kContactBookChunkBytes = 128 * 1024;
 constexpr std::size_t kRequestIdBytes = 8;
 
 
-constexpr std::int64_t kAliasStatusIntervalSeconds = 24 * 3600;
-constexpr std::int64_t kAliasStatusJitterSeconds = 6 * 3600;
-static_assert(kAliasStatusIntervalSeconds + kAliasStatusJitterSeconds
-        < bazarish::kAliasStatusValiditySeconds,
-    "a relayed status must still be valid when the slowest device wakes");
 
 constexpr std::size_t kShortFingerprintChars = 8;
 constexpr const char* kPendingAddsKey = "pending-contact-adds";
@@ -1153,16 +1147,18 @@ std::unique_ptr<Session> Session::open(
         = meta.value("contactsAskedBy", std::vector<std::string>());
     session->cardB64_ = meta.value("card", std::string{});
     for (const nlohmann::json& held : meta.value("aliasNames", nlohmann::json::array())) {
-        session->aliasNames_.push_back(
-            Session::AliasHolding{held.at("alias").get<std::string>(),
-                held.at("notAfter").get<std::int64_t>(), held.at("autoRenew").get<bool>(),
-                held.at("bindingWanted").get<bool>(), held.at("bound").get<bool>(),
-                held.at("inApp").get<bool>(), held.value("word", std::string())});
+        session->aliasNames_.push_back(Session::AliasHolding{held.at("alias").get<std::string>(),
+            held.value("word", std::string()), held.at("notAfter").get<std::int64_t>(), held.at("bound").get<bool>(),
+            held.value("live", false), held.value("renewAfter", std::int64_t{0})});
     }
+    session->aliasGone_ = meta.value("aliasGone", std::vector<std::string>());
+    session->aliasOffered_ = meta.value("aliasOffered", std::map<std::string, std::int64_t>());
     session->aliasCheckAfter_ = meta.value("aliasCheckAfter", std::int64_t{0});
-    session->aliasStatusAt_ = meta.value("aliasStatusAt", std::int64_t{0});
-    session->aliasDepositCovers_ = meta.value("aliasDepositCovers", true);
-    session->aliasPushedDest_ = meta.value("aliasPushedDest", std::string{});
+    if (meta.contains("cellReread")) {
+        const nlohmann::json& reread = meta.at("cellReread");
+        session->cellReread_ = Session::CellReread{
+            reread.at("notBefore").get<std::uint64_t>(), reread.at("dueAt").get<std::int64_t>()};
+    }
     session->delegationDays_ = meta.value("delegationDays", kDefaultDelegationDays);
     session->deliveryIdSeed_ = meta.at("deliveryIdSeed").get<std::string>();
     session->deliverySecret_ = fromHex(meta.at("deliverySecret").get<std::string>());
@@ -1626,7 +1622,7 @@ void Session::persistMeta() const
     for (const std::string& reseed : endpoint.reseeds) {
         reseeds.push_back(reseed);
     }
-    const nlohmann::json meta = {
+    nlohmann::json meta = {
         {"install", install_},
         {"name", name_},
         {"fingerprint", fingerprint()},
@@ -1651,11 +1647,13 @@ void Session::persistMeta() const
         {"reviewDevices", reviewDevices_},
         {"aliasNames", aliasNamesToJson()},
         {"aliasCheckAfter", aliasCheckAfter_},
-        {"aliasStatusAt", aliasStatusAt_},
-        {"aliasDepositCovers", aliasDepositCovers_},
-        {"aliasPushedDest", aliasPushedDest_},
+        {"aliasGone", aliasGone_},
+        {"aliasOffered", aliasOffered_},
         {"kind", std::string(accountKindName(kind_))},
     };
+    if (cellReread_.has_value()) {
+        meta["cellReread"] = {{"notBefore", cellReread_->notBefore}, {"dueAt", cellReread_->dueAt}};
+    }
     db_->putText("meta", meta.dump(2));
 }
 
@@ -1664,8 +1662,7 @@ nlohmann::json Session::aliasNamesToJson() const
     nlohmann::json held = nlohmann::json::array();
     for (const AliasHolding& holding : aliasNames_) {
         nlohmann::json name = {{"alias", holding.alias}, {"notAfter", holding.notAfter},
-            {"autoRenew", holding.autoRenew}, {"bindingWanted", holding.bindingWanted},
-            {"bound", holding.bound}, {"inApp", holding.inApp}};
+            {"bound", holding.bound}, {"live", holding.live}, {"renewAfter", holding.renewAfter}};
         if (!holding.word.empty()) {
             name["word"] = holding.word;
         }
@@ -3632,7 +3629,7 @@ Session::ContactFetchContext Session::contactFetchContext() const
     ctx.deviceCert = client_->credential().certDer();
     ctx.endpoint = endpoint();
     ctx.i2pDataDir = i2pDirFor(accountPath_);
-    ctx.resolver = resolverCoordinate_;
+    ctx.registry = registryLinkMaker_;
     ctx.privacy = tunnelPrivacy();
     ctx.accountLabel = accountLabel();
     ctx.transport = fetchTransportOverride_;
@@ -3770,17 +3767,18 @@ Session::ContactCardResolved Session::resolveContactCard(const ContactFetchConte
                       context.privacy, context.accountLabel);
               });
 
-        const FetchTransport toRegistry = [&context](const std::string& host,
-                                              const std::string& op,
-                                              const Bytes& body) -> FetchOutcome {
-            return resolverFetchOverI2p(readySharedI2pRouter(), host, op, body, context.privacy,
-                context.accountLabel);
-        };
-
         if (alias.has_value()) {
             step(CardStep::eLookingUpAlias);
-            const Descriptor descriptor = fetchClient.resolveAlias(*alias, context.resolver,
-                nowSeconds(), toRegistry, [&step]() { step(CardStep::eSolvingPuzzle); });
+            const registry::RegistryLink link = context.registry
+                ? context.registry()
+                : registryLinkOverI2p(readySharedI2pRouter(), context.privacy, context.accountLabel);
+            const registry::NameAnswer found
+                = registry::resolveName(*alias, link.readHosts, link.get, link.root, link.clock());
+            if (found.state != registry::NameState::eDescriptor) {
+                throw AliasUnknown(found.state == registry::NameState::eFree ? "no one holds this alias"
+                                                                             : "this alias points nowhere");
+            }
+            const Descriptor descriptor = parseDescriptor(found.descriptor);
             step(CardStep::eFetchingCard);
             out.info = fetchClient.fetchCard(descriptor, transport);
             out.fingerprint = descriptor.fingerprint;
@@ -3898,9 +3896,9 @@ void Session::forgetPendingContactAdd(const std::string& opId)
     }
 }
 
-void Session::setResolverCoordinate(ResolverCoordinate coordinate)
+void Session::setRegistryLinkMaker(RegistryLinkMaker maker)
 {
-    resolverCoordinate_ = std::move(coordinate);
+    registryLinkMaker_ = std::move(maker);
 }
 
 // Recorded before the request leaves: an unconfirmed request may still be answered.
@@ -4687,9 +4685,8 @@ void Session::queueRoutingFanout()
             fanout_.contacts.push_back(fingerprint);
         }
     }
-    fanout_.registry = resolverCoordinate_.configured()
-        && std::any_of(aliasNames_.begin(), aliasNames_.end(),
-            [](const AliasHolding& holding) { return holding.bindingWanted; });
+    fanout_.registry = std::any_of(
+        aliasNames_.begin(), aliasNames_.end(), [](const AliasHolding& holding) { return holding.bound; });
     persistRoutingFanout();
 }
 
@@ -5737,23 +5734,20 @@ std::vector<IncomingMessage> Session::takeIn(
                                     error.what());
                             }
                         }
-                    } else if (type == "device.alias-status") {
+                    } else if (type == "device.cell") {
                         message.contentType = type;
-                        if (message.fromFingerprint == fingerprint()
-                            && resolverCoordinate_.configured()) {
+                        if (message.fromFingerprint == fingerprint() && isPrimary()) {
+                            takeCellRereadNote(body);
+                        }
+                    } else if (type == "device.aliases") {
+                        message.contentType = type;
+                        if (message.fromFingerprint == fingerprint()) {
                             try {
-                                const AliasStatus status
-                                    = verifyAliasStatus(fromBase64(body.at("status").get<std::string>()),
-                                        fromBase64(body.at("delegation").get<std::string>()),
-                                        resolverCoordinate_.rootFingerprint, nowSeconds());
-                                if (status.owner == fingerprint()
-                                    && status.issuedAt >= aliasStatusAt_) {
-                                    adoptAliasStatus(status);
-                                }
+                                takeDevicesAliases(body);
                             } catch (const StorageError&) {
                                 throw;
                             } catch (const std::exception& error) {
-                                log::info("a device's name answer was not accepted: {}", error.what());
+                                log::info("a device's names were not taken: {}", error.what());
                             }
                         }
                     } else if (type == "device.i2p-master") {
@@ -8043,318 +8037,6 @@ std::string Session::inviteUri() const
     descriptor.cardKey = cardKey_;
     descriptor.name = name_;
     return encodeDescriptor(descriptor);
-}
-
-void Session::scheduleNextAliasCheck(const std::int64_t from)
-{
-    aliasCheckAfter_ = from + kAliasStatusIntervalSeconds
-        + static_cast<std::int64_t>(randomBelow(kAliasStatusJitterSeconds));
-}
-
-void Session::adoptAliasStatus(const AliasStatus& status)
-{
-    aliasNames_.clear();
-    for (const AliasStatusEntry& entry : status.names) {
-        aliasNames_.push_back(AliasHolding{entry.alias, entry.notAfter, entry.autoRenew,
-            entry.bindingWanted, entry.bound, entry.inApp, entry.word});
-    }
-    aliasDepositCovers_ = status.depositCoversRenewals;
-    aliasStatusAt_ = status.issuedAt;
-    scheduleNextAliasCheck(status.issuedAt);
-    persistMeta();
-}
-
-void Session::relayAliasStatus(const Bytes& statusDer, const Bytes& delegationDer)
-{
-    const nlohmann::json inner = envelope("device.alias-status",
-        toHex(randomBytes(kRequestIdBytes)), {
-        {"status", toBase64(statusDer)},
-        {"delegation", toBase64(delegationDer)},
-    });
-    submitSignedToSelf(inner, "device.alias-status");
-}
-
-namespace {
-
-Session::AliasStatusAnswer askAliasStatus(const Session::AliasErrandContext& context,
-    const Identity& identity, const FetchTransport& over, const std::int64_t now)
-{
-    AliasMaintenanceRequest asking;
-    asking.op = kAliasStatusOp;
-    asking.issuedAt = now;
-    const Bytes request = signAliasMaintenanceRequest(asking, identity);
-    const FetchOutcome outcome = askResolver(context.resolver, over, kAliasStatusOp, request, now);
-    if (!outcome.ok) {
-        log::info("the alias registry refused a status ask: {}",
-            outcome.errorCode.empty() ? std::string("no answer") : outcome.errorCode);
-        std::string reason = "the alias registry refused a status ask: ";
-        reason += outcome.errorCode;
-        throw LinkError(LinkFailure::eServerRefused, reason);
-    }
-    Session::AliasStatusAnswer out;
-    ResolveResponse answer;
-    try {
-        answer = resolveResponseFromJson(parseJson(outcome.sealed));
-        out.status = verifyAliasStatus(
-            answer.recordDer, answer.delegationDer, context.resolver.rootFingerprint, now);
-    } catch (const std::exception& error) {
-        std::string reason = "the alias registry's status does not read: ";
-        reason += error.what();
-        throw LinkError(LinkFailure::eServerMalformed, reason);
-    }
-    if (out.status.owner != context.fingerprint) {
-        throw LinkError(
-            LinkFailure::eServerMalformed, "the name service answered about another account");
-    }
-    out.recordDer = answer.recordDer;
-    out.delegationDer = answer.delegationDer;
-    return out;
-}
-
-bool tellAliasesWhereWeAre(const Session::AliasErrandContext& context, const Identity& identity,
-    const FetchTransport& over, const std::vector<Session::AliasHolding>& names,
-    const std::int64_t now)
-{
-    Descriptor descriptor;
-    descriptor.fingerprint = context.fingerprint;
-    descriptor.dest = context.dest;
-    descriptor.cardKey = context.cardKey;
-
-    const bool moved = context.pushedDest != context.dest;
-    std::size_t needed = 0;
-    std::size_t accepted = 0;
-    for (const Session::AliasHolding& holding : names) {
-        if (!holding.bindingWanted || (holding.bound && !moved)) {
-            continue;
-        }
-        ++needed;
-        AliasMaintenanceRequest asking;
-        asking.op = kAliasUpdateOp;
-        asking.alias = holding.alias;
-        asking.descriptor = descriptor;
-        asking.aliasCertDer
-            = AliasCertificate::issue(identity, holding.alias, now);
-        asking.issuedAt = now;
-        const Bytes request = signAliasMaintenanceRequest(asking, identity);
-        try {
-            const FetchOutcome outcome = askResolver(context.resolver, over, kAliasUpdateOp, request, now);
-            if (!outcome.ok) {
-                log::info("name {} not repointed yet: {}", holding.alias,
-                    outcome.errorCode.empty() ? std::string("no answer") : outcome.errorCode);
-                continue;
-            }
-            ++accepted;
-        } catch (const std::exception& error) {
-            log::info("name {} not repointed yet: {}", holding.alias, error.what());
-        }
-    }
-    return needed != 0 && accepted == needed;
-}
-
-FetchTransport heldDestFor(const bazarish::i2p::Privacy privacy, const std::string& accountLabel)
-{
-    return resolverHeldDest(readySharedI2pRouter(), privacy, accountLabel);
-}
-
-}  // namespace
-
-FetchTransport Session::heldTransport() const
-{
-    if (fetchTransportOverride_) {
-        return fetchTransportOverride_;
-    }
-    return heldDestFor(tunnelPrivacy(), accountLabel());
-}
-
-void Session::setAliasBinding(const std::string& alias, const bool on)
-{
-    requirePrimary("change an alias");
-    if (!resolverCoordinate_.configured()) {
-        throw LocalError(LocalFailure::eNoRegistry, "this build has no alias registry configured");
-    }
-    const auto held = std::find_if(aliasNames_.begin(), aliasNames_.end(),
-        [&alias](const AliasHolding& holding) { return holding.alias == alias; });
-    if (held == aliasNames_.end()) {
-        throw std::runtime_error("this account does not hold that name");
-    }
-    AliasMaintenanceRequest asking;
-    asking.op = kAliasBindingOp;
-    asking.alias = alias;
-    asking.flag = on;
-    asking.issuedAt = nowSeconds();
-    const Bytes request = signAliasMaintenanceRequest(asking, *root_);
-    const FetchOutcome outcome
-        = askResolver(resolverCoordinate_, heldTransport(), kAliasBindingOp, request, nowSeconds());
-    if (!outcome.ok) {
-        std::string reason = "the alias registry refused the binding: ";
-        reason += outcome.errorCode;
-        throw LinkError(LinkFailure::eServerRefused, reason);
-    }
-    held->bindingWanted = on;
-    held->bound = false;
-    persistMeta();
-    if (on) {
-        pushAliasDescriptor();
-    }
-}
-
-void Session::setAliasWord(const std::string& alias, const std::string& word)
-{
-    requirePrimary("change an alias");
-    if (!resolverCoordinate_.configured()) {
-        throw LocalError(LocalFailure::eNoRegistry, "this build has no alias registry configured");
-    }
-    const auto held = std::find_if(aliasNames_.begin(), aliasNames_.end(),
-        [&alias](const AliasHolding& holding) { return holding.alias == alias; });
-    if (held == aliasNames_.end()) {
-        throw std::runtime_error("this account does not hold that name");
-    }
-    AliasMaintenanceRequest asking;
-    asking.op = kAliasWordOp;
-    asking.alias = alias;
-    asking.word = normalizeAliasWord(word);
-    asking.issuedAt = nowSeconds();
-    const Bytes request = signAliasMaintenanceRequest(asking, *root_);
-    const FetchOutcome outcome = askResolver(resolverCoordinate_, heldTransport(), kAliasWordOp, request, nowSeconds());
-    if (!outcome.ok) {
-        std::string reason = "the alias registry refused the word: ";
-        reason += outcome.errorCode;
-        throw LinkError(LinkFailure::eServerRefused, reason);
-    }
-    held->word = asking.word;
-    persistMeta();
-}
-
-bool Session::aliasUpdatePending() const
-{
-    if (myDest_.empty()) {
-        return false;
-    }
-    const bool moved = aliasPushedDest_ != myDest_;
-    for (const AliasHolding& holding : aliasNames_) {
-        if (holding.bindingWanted && (moved || !holding.bound)) {
-            return true;
-        }
-    }
-    return false;
-}
-
-bool Session::aliasServicingDue() const
-{
-    const std::optional<std::int64_t> dueAt = aliasServiceDueAt();
-    return dueAt.has_value() && nowSeconds() >= *dueAt;
-}
-
-std::optional<std::int64_t> Session::aliasServiceDueAt() const
-{
-    if (!isPrimary() || !resolverCoordinate_.configured() || aliasNames_.empty()) {
-        return std::nullopt;
-    }
-    return aliasUpdatePending() ? nowSeconds() : aliasCheckAfter_;
-}
-
-bool Session::pushAliasDescriptor()
-{
-    if (!aliasUpdatePending()) {
-        return false;
-    }
-    requirePrimary("point an alias at this account");
-    if (!tellAliasesWhereWeAre(aliasErrandContext(), *root_,
-            heldTransport(), aliasNames_, nowSeconds())) {
-        return false;
-    }
-    aliasPushedDest_ = myDest_;
-    noteAliasesBound();
-    persistMeta();
-    return true;
-}
-
-Session::AliasErrandContext Session::aliasErrandContext() const
-{
-    requirePrimary("look after an alias");
-    AliasErrandContext context;
-    context.rootPem = root_->privatePem();
-    context.resolver = resolverCoordinate_;
-    context.privacy = tunnelPrivacy();
-    context.accountLabel = accountLabel();
-    context.fingerprint = fingerprint();
-    context.dest = myDest_;
-    context.cardKey = cardKey_;
-    context.pushedDest = aliasPushedDest_;
-    context.transport = fetchTransportOverride_;
-    return context;
-}
-
-Session::AliasErrandResult Session::runAliasErrand(const AliasErrandContext& context)
-{
-    AliasErrandResult out;
-    if (!context.resolver.configured()) {
-        out.error = "this build has no alias registry configured";
-        out.cause = localCause(LocalFailure::eNoRegistry);
-        return out;
-    }
-    try {
-        const FetchTransport over = context.transport
-            ? context.transport
-            : heldDestFor(context.privacy, context.accountLabel);
-        const std::int64_t now = nowSeconds();
-        out.answer = askAliasStatus(context, Identity::fromPrivatePem(context.rootPem), over, now);
-        out.haveStatus = true;
-
-        std::vector<AliasHolding> names;
-        for (const AliasStatusEntry& entry : out.answer.status.names) {
-            names.push_back(AliasHolding{entry.alias, entry.notAfter, entry.autoRenew,
-                entry.bindingWanted, entry.bound, entry.inApp, entry.word});
-        }
-        const bool canPublish = !context.dest.empty();
-        const bool moved = context.pushedDest != context.dest;
-        const bool anyNeeded = std::any_of(names.begin(), names.end(),
-            [moved](const AliasHolding& holding) {
-                return holding.bindingWanted && (moved || !holding.bound);
-            });
-        if (anyNeeded && canPublish) {
-            out.pointed = tellAliasesWhereWeAre(
-                context, Identity::fromPrivatePem(context.rootPem), over, names, now);
-            if (out.pointed) {
-                out.pushedDest = context.dest;
-            }
-        }
-        out.ok = true;
-    } catch (const std::exception& error) {
-        out.error = error.what();
-        out.cause = causeOf(error);
-    }
-    return out;
-}
-
-void Session::applyAliasErrand(const AliasErrandResult& result)
-{
-    if (result.haveStatus) {
-        adoptAliasStatus(result.answer.status);
-        try {
-            relayAliasStatus(result.answer.recordDer, result.answer.delegationDer);
-        } catch (const std::exception& error) {
-            log::info("could not hand the name answer to this account's other devices: {}",
-                error.what());
-        }
-    }
-    if (result.pointed) {
-        aliasPushedDest_ = result.pushedDest;
-        noteAliasesBound();
-        persistMeta();
-    }
-    if (result.ok && !aliasUpdatePending()) {
-        noteRegistryTold();
-    }
-}
-
-void Session::noteAliasesBound()
-{
-    for (AliasHolding& holding : aliasNames_) {
-        if (holding.bindingWanted) {
-            holding.bound = true;
-        }
-    }
 }
 
 void Session::changePassphrase(const fs::path& accountFile, const std::string& oldPassphrase,

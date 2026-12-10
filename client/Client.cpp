@@ -2,7 +2,6 @@
 #include "Client.hpp"
 #include "LinkFailure.hpp"
 
-#include "ResolverAsk.hpp"
 
 #include <bazarish/Clock.hpp>
 #include <bazarish/Devices.hpp>
@@ -15,8 +14,6 @@
 #include <bazarish/Limits.hpp>
 #include <bazarish/Log.hpp>
 #include <bazarish/Resolve.hpp>
-#include <bazarish/ResolvePuzzle.hpp>
-#include <bazarish/ResolverChannel.hpp>
 
 #include <nlohmann/json.hpp>
 
@@ -133,12 +130,6 @@ SecretBytes delegationBody(const Bytes& transient, const std::int64_t expiresUni
     }
     writeText(kObjectEnd, at);
     return body;
-}
-
-constexpr unsigned kMaxPuzzleThreads = 4;
-unsigned puzzleThreads()
-{
-    return std::clamp(std::thread::hardware_concurrency(), 1u, kMaxPuzzleThreads);
 }
 
 std::vector<PendingEntry> pendingEntries(const nlohmann::json& listed)
@@ -403,65 +394,6 @@ ContactInfo Client::fetchCard(const Descriptor& descriptor, const FetchTransport
             LinkFailure::eServerMalformed, "fetched card is for a different fingerprint");
     }
     return info;
-}
-
-Descriptor Client::resolveAlias(const AliasQuery& alias, const ResolverCoordinate& resolver,
-    const std::int64_t now, const FetchTransport& transport, const std::function<void()>& solving)
-{
-    ResolveQuery query{alias.name, alias.word, {}, 0};
-    const auto ask = [&resolver, &transport, now](const ResolveQuery& asked) {
-        const std::string queryJson = toJson(asked).dump();
-        return askResolver(
-            resolver, transport, kResolveOp, Bytes(queryJson.begin(), queryJson.end()), now);
-    };
-    FetchOutcome outcome = ask(query);
-    if (!outcome.ok && outcome.errorCode == kProofRequiredCode) {
-        std::uint32_t bits = 0;
-        try {
-            const nlohmann::json challenge = parseJson(outcome.refusal);
-            bits = challenge.at("bits").get<std::uint32_t>();
-            query.stamp = challenge.at("stamp").get<std::string>();
-        } catch (const std::exception& error) {
-            std::string reason = "the alias registry's puzzle does not read: ";
-            reason += error.what();
-            throw LinkError(LinkFailure::eServerMalformed, reason);
-        }
-        log::info(
-            "the alias registry asks for {} bits of work before naming {}", bits, alias.name);
-        if (solving) {
-            solving();
-        }
-        query.nonce = solvePuzzle(fromHex(query.stamp), bits, puzzleThreads());
-        outcome = ask(query);
-    }
-    if (!outcome.ok) {
-        const std::string code
-            = outcome.errorCode.empty() ? std::string(toString(ErrorCode::eAliasUnknown))
-                                        : outcome.errorCode;
-        log::info("alias {} did not resolve: {}", alias.name, code);
-        const std::optional<ErrorCode> known = errorCodeFromString(code);
-        if (known == ErrorCode::eAliasUnknown) {
-            throw AliasUnknown(std::string(readable(*known)));
-        }
-        std::string reason = "the alias registry refused the lookup: ";
-        reason += code;
-        throw LinkError(LinkFailure::eServerRefused, reason);
-    }
-    std::optional<ResolveRecord> record;
-    try {
-        const ResolveResponse fetched = resolveResponseFromJson(parseJson(outcome.sealed));
-        record = verifyResolveRecord(fetched.recordDer, fetched.delegationDer,
-            fetched.aliasCertDer, resolver.rootFingerprint, now);
-    } catch (const std::exception& error) {
-        std::string reason = "the alias registry's record does not read: ";
-        reason += error.what();
-        throw LinkError(LinkFailure::eServerMalformed, reason);
-    }
-    if (record->alias != alias.name) {
-        throw LinkError(
-            LinkFailure::eServerMalformed, "resolver returned a record for a different alias");
-    }
-    return record->descriptor;
 }
 
 DestinationInfo Client::myDestination()

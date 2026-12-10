@@ -1,6 +1,5 @@
 // Bazarish project (c) 2026
 #include "GatewayAddress.hpp"
-#include "ResolverStub.hpp"
 #include "I2pKeys.hpp"
 #include "I2pRouter.hpp"
 #include "Client.hpp"
@@ -21,7 +20,6 @@
 #include "PageScan.hpp"
 #include "TunnelStub.hpp"
 
-#include <bazarish/AliasMaintenance.hpp>
 #include <bazarish/Auth.hpp>
 #include <bazarish/Certificates.hpp>
 #include <bazarish/Clock.hpp>
@@ -33,6 +31,7 @@
 #include <bazarish/Limits.hpp>
 #include <bazarish/Padding.hpp>
 #include <bazarish/Pass.hpp>
+#include <bazarish/RegistryAnchors.hpp>
 #include <bazarish/Resolve.hpp>
 #include <bazarish/ServerDescriptor.hpp>
 
@@ -143,9 +142,6 @@ void respondJson(http::Response& response, const nlohmann::json& body)
     response.body = body.dump();
 }
 
-constexpr const char* kTestResolverDest
-    = "flkbeyqjykssca6o7qlbwgq4fr2hry7kw2ursn2sh3lt3acox6gqaaaa.b32.i2p";
-
 struct Mock {
     std::mutex mu;
     std::map<std::string, std::string> sealingFor;
@@ -204,11 +200,6 @@ struct Mock {
     // Stored, then the stream ends before the reply: what a sender sees of a lost ack.
     std::string loseReplyTo;
     std::map<std::string, int> offers;
-    std::map<std::string, std::string> aliasOwner;
-    std::map<std::string, Descriptor> aliasDescriptor;
-    std::set<std::string> aliasBindingWanted;
-    int resolverStatusCalls = 0;
-    int resolverUpdateCalls = 0;
 };
 
 class MockServerStream final : public DeliveryStream {
@@ -734,12 +725,6 @@ try {
     endpoint.serverFingerprint = stubServerIdentity.fingerprint();
     endpoint.facades = {Facade{"127.0.0.1", port}};
 
-    const Identity resolverRoot = Identity::generate();
-    const Identity resolverDelegated = Identity::generate();
-    const Bytes resolverDelegationDer = DelegationCertificate::issue(resolverRoot,
-        resolverDelegated, static_cast<std::int64_t>(std::time(nullptr)) - 60,
-        static_cast<std::int64_t>(std::time(nullptr)) + 30 * 24 * 3600);
-
     const testutil::ScratchDir passScratch("pass");
     const fs::path& scratch = passScratch.path();
     const fs::path aDir = scratch / "a.db";
@@ -751,9 +736,6 @@ try {
     {
         const std::unique_ptr<Session> alice = Session::create(aDir, AccountKind::eUser, endpoint, std::string{});
         const std::unique_ptr<Session> bob = Session::create(bDir, AccountKind::eUser, endpoint, std::string{});
-        const ResolverCoordinate resolver{resolverRoot.fingerprint(), kTestResolverDest};
-        alice->setResolverCoordinate(resolver);
-        bob->setResolverCoordinate(resolver);
         const DeviceCredential aliceIdentity = deviceOf(aDir);
         // What a device of the account has posted to the account's own mailbox.
         const auto postedToSelf = [&](const fs::path& accountDir, const std::string& owner,
@@ -831,63 +813,8 @@ try {
         CHECK(alice->inviteUri().find(m.destFor[alice->fingerprint()]) != std::string::npos);
         CHECK(!bob->inviteUri().empty());
 
-        const auto plainDial = [&m, &resolverRoot, &resolverDelegated, &resolverDelegationDer](
-                                    const std::string& toDest, const std::string& op,
-                                    const Bytes& query) {
-            if (op == kAliasStatusOp || op == kAliasUpdateOp) {
-                CHECK(toDest == kTestResolverDest);
-                FetchOutcome outcome;
-                const VerifiedAliasRequest asked = verifyAliasMaintenanceRequest(
-                    query, static_cast<std::int64_t>(std::time(nullptr)));
-                CHECK(asked.request.op == op);
-                std::lock_guard<std::mutex> lock(m.mu);
-                const std::int64_t now = static_cast<std::int64_t>(std::time(nullptr));
-                if (op == kAliasUpdateOp) {
-                    ++m.resolverUpdateCalls;
-                    const auto owner = m.aliasOwner.find(asked.request.alias);
-                    if (owner == m.aliasOwner.end() || owner->second != asked.owner) {
-                        outcome.errorCode = "NOT_OWNER";
-                        return outcome;
-                    }
-                    if (m.aliasBindingWanted.count(asked.request.alias) == 0) {
-                        outcome.errorCode = "NOT_OWNER";
-                        return outcome;
-                    }
-                    CHECK(asked.request.descriptor.fingerprint == asked.owner);
-                    CHECK(!asked.request.aliasCertDer.empty());
-                    const AliasCertificate claim
-                        = AliasCertificate::verify(asked.request.aliasCertDer);
-                    CHECK(claim.user == asked.owner);
-                    CHECK(claim.alias == asked.request.alias);
-                    m.aliasDescriptor[asked.request.alias] = asked.request.descriptor;
-                    outcome.ok = true;
-                    return outcome;
-                }
-                ++m.resolverStatusCalls;
-                AliasStatus status;
-                status.owner = asked.owner;
-                for (const auto& [alias, owner] : m.aliasOwner) {
-                    if (owner != asked.owner) {
-                        continue;
-                    }
-                    AliasStatusEntry one;
-                    one.alias = alias;
-                    one.notAfter = now + 365 * 24 * 3600;
-                    one.bindingWanted = m.aliasBindingWanted.count(alias) != 0;
-                    one.bound = m.aliasDescriptor.count(alias) != 0;
-                    status.names.push_back(std::move(one));
-                }
-                status.issuedAt = now;
-                status.notAfter = now + kAliasStatusValiditySeconds;
-                const ResolveResponse answer{
-                    signAliasStatus(status, resolverDelegated), resolverDelegationDer, Bytes{}};
-                const std::string json = toJson(answer).dump();
-                outcome.ok = true;
-                outcome.sealed = Bytes(json.begin(), json.end());
-                return outcome;
-            }
+        const auto plainDial = [&m](const std::string& toDest, const std::string& op, const Bytes& query) {
             CHECK(op == "card");
-            (void)resolverRoot;
             std::lock_guard<std::mutex> lock(m.mu);
             FetchOutcome outcome;
             outcome.errorCode = "CARD_UNKNOWN";
@@ -909,18 +836,7 @@ try {
             }
             return outcome;
         };
-        ResolverStub resolverChannel(resolverDelegated, resolverDelegationDer);
-        const FetchTransport directDial
-            = [&](const std::string& toDest, const std::string& op, const Bytes& body) {
-                  if (ResolverStub::asks(op)) {
-                      return resolverChannel.answer(op, body,
-                          [&](const std::string& inner, const Bytes& asked) {
-                              return plainDial(toDest, inner, asked);
-                          },
-                          static_cast<std::int64_t>(std::time(nullptr)));
-                  }
-                  return plainDial(toDest, op, body);
-              };
+        const FetchTransport directDial = plainDial;
         std::mutex recordedMutex;
         std::string recorded;
         const FetchTransport recording
@@ -929,7 +845,6 @@ try {
                   const std::lock_guard<std::mutex> lock(recordedMutex);
                   recorded.append(body.begin(), body.end());
                   recorded.append(outcome.sealed.begin(), outcome.sealed.end());
-                  recorded.append(outcome.refusal.begin(), outcome.refusal.end());
                   return outcome;
               };
         alice->setFetchTransport(recording);
@@ -965,18 +880,6 @@ try {
             == parseDescriptor(alice->inviteUri()).cardKey);
 
         CHECK(alice->aliasNames().empty());
-        const auto runErrand = [](Session& session) {
-            session.applyAliasErrand(Session::runAliasErrand(session.aliasErrandContext()));
-        };
-
-        {
-            std::lock_guard<std::mutex> lock(m.mu);
-            m.aliasOwner["alice"] = alice->fingerprint();
-        }
-        runErrand(*alice);
-        CHECK(alice->aliasNames().size() == 1);
-        CHECK(alice->aliasNames().front().alias == "alice");
-
         {
             const FetchTransport silent
                 = [](const std::string&, const std::string&, const Bytes&) -> FetchOutcome {
@@ -1012,123 +915,34 @@ try {
             CHECK(cardFrom(silent, "not an invite").cause
                 == localCause(LocalFailure::eInvalidInvite));
 
-            Session::AliasErrandContext errand = alice->aliasErrandContext();
-            errand.transport = silent;
-            const Session::AliasErrandResult lost = Session::runAliasErrand(errand);
-            CHECK(!lost.ok);
-            CHECK(lost.cause == linkCause(LinkFailure::eServerUnreachable));
-            errand.transport = refusing;
-            CHECK(Session::runAliasErrand(errand).cause == linkCause(LinkFailure::eServerRefused));
-            errand.resolver = ResolverCoordinate{};
-            CHECK(Session::runAliasErrand(errand).cause == localCause(LocalFailure::eNoRegistry));
-
-            const FetchTransport kept = alice->contactFetchContext().transport;
-            alice->setFetchTransport(refusing);
-            FailureCause bindingRefused;
-            try {
-                alice->setAliasBinding("alice", true);
-            } catch (const std::exception& error) {
-                bindingRefused = causeOf(error);
-            }
-            CHECK(bindingRefused == linkCause(LinkFailure::eServerRefused));
-            FailureCause wordRefused;
-            try {
-                alice->setAliasWord("alice", "secret");
-            } catch (const std::exception& error) {
-                wordRefused = causeOf(error);
-            }
-            CHECK(wordRefused == linkCause(LinkFailure::eServerRefused));
-            alice->setFetchTransport(kept);
-            CHECK(!alice->aliasNames().front().bindingWanted);
-        }
-
-        CHECK(!alice->aliasNames().front().bindingWanted);
-        CHECK(!alice->aliasUpdatePending());
-        const int updatesBeforeAsking = m.resolverUpdateCalls;
-        runErrand(*alice);
-        {
-            std::lock_guard<std::mutex> lock(m.mu);
-            CHECK(m.resolverUpdateCalls == updatesBeforeAsking);
-            CHECK(m.aliasDescriptor.count("alice") == 0);
-        }
-
-        {
-            std::lock_guard<std::mutex> lock(m.mu);
-            m.aliasBindingWanted.insert("alice");
-        }
-        runErrand(*alice);
-        CHECK(alice->aliasNames().front().bindingWanted);
-        CHECK(!alice->aliasUpdatePending());
-        const int updatesBeforePressingAgain = m.resolverUpdateCalls;
-        runErrand(*alice);
-        {
-            std::lock_guard<std::mutex> lock(m.mu);
-            CHECK(m.resolverUpdateCalls == updatesBeforePressingAgain);
-            CHECK(m.aliasDescriptor.at("alice").fingerprint == alice->fingerprint());
-        }
-
-        {
-            const std::lock_guard<std::mutex> lock(m.mu);
-            m.aliasBindingWanted.erase("alice");
-            m.aliasDescriptor.erase("alice");
-        }
-        runErrand(*alice);
-        CHECK(!alice->aliasNames().front().bindingWanted);
-        CHECK(!alice->aliasUpdatePending());
-        {
-            const std::lock_guard<std::mutex> lock(m.mu);
-            m.aliasBindingWanted.insert("alice");
-        }
-        runErrand(*alice);
-        CHECK(alice->aliasNames().front().bindingWanted);
-        CHECK(!alice->aliasUpdatePending());
-        {
-            const std::lock_guard<std::mutex> lock(m.mu);
-            CHECK(m.aliasDescriptor.at("alice").fingerprint == alice->fingerprint());
-        }
-
-        {
-            std::lock_guard<std::mutex> lock(m.mu);
-            m.aliasOwner["bob"] = bob->fingerprint();
-        }
-        CHECK(bob->aliasNames().empty());
-        const int statusBefore = m.resolverStatusCalls;
-        runErrand(*bob);
-        CHECK(m.resolverStatusCalls == statusBefore + 1);
-        CHECK(bob->aliasNames().size() == 1);
-        {
-            std::lock_guard<std::mutex> lock(m.mu);
-            CHECK(m.aliasDescriptor.count("bob") == 0);
-            CHECK(m.aliasDescriptor.at("alice").fingerprint == alice->fingerprint());
+            Session::ContactFetchContext byAlias = alice->contactFetchContext();
+            byAlias.registry = [] {
+                registry::RegistryLink link;
+                link.get = [](const std::string&, const std::string&) -> std::optional<Bytes> { return std::nullopt; };
+                link.readHosts = {"relay.b32.i2p"};
+                link.root = registry::builtInRoot();
+                link.clock = [] { return static_cast<std::uint64_t>(std::time(nullptr)); };
+                return link;
+            };
+            Session::ContactCardRequest aliasRequest;
+            aliasRequest.byAlias = true;
+            aliasRequest.uriOrAlias = "!bob";
+            const Session::ContactCardResolved noRegistry
+                = Session::resolveContactCard(byAlias, aliasRequest, [](Session::CardStep) {});
+            CHECK(!noRegistry.ok);
+            CHECK(!noRegistry.aliasUnknown);
+            CHECK(noRegistry.failedAt == Session::CardStep::eLookingUpAlias);
+            CHECK(noRegistry.cause == linkCause(LinkFailure::eServerUnreachable));
         }
 
         {
             const std::lock_guard<std::mutex> lock(recordedMutex);
             CHECK(!recorded.empty());
-            for (const std::string& secret :
-                {alice->fingerprint(), bob->fingerprint(), std::string("alice")}) {
+            for (const std::string& secret : {alice->fingerprint(), bob->fingerprint()}) {
                 CHECK(recorded.find(secret) == std::string::npos);
             }
         }
 
-        {
-            std::lock_guard<std::mutex> lock(m.mu);
-            m.aliasBindingWanted.insert("bob");
-        }
-        const int bobStatusBefore = m.resolverStatusCalls;
-        const Session::AliasErrandResult errand
-            = Session::runAliasErrand(bob->aliasErrandContext());
-        CHECK(errand.ok);
-        CHECK(errand.haveStatus);
-        CHECK(errand.pointed);
-        CHECK(m.resolverStatusCalls == bobStatusBefore + 1);
-        bob->applyAliasErrand(errand);
-        CHECK(bob->aliasNames().size() == 1);
-        CHECK(!bob->aliasUpdatePending());
-        {
-            std::lock_guard<std::mutex> lock(m.mu);
-            CHECK(m.aliasDescriptor.at("bob").fingerprint == bob->fingerprint());
-        }
         CHECK(bob->canWriteTo(alice->fingerprint()));
         {
             std::lock_guard<std::mutex> lock(m.mu);
@@ -3128,7 +2942,7 @@ try {
             for (const std::string& peer : alice->routingFanout().contacts) {
                 CHECK(alice->canWriteTo(peer));
             }
-            CHECK(alice->routingFanout().registry);
+            CHECK(!alice->routingFanout().registry);
             alice->setRoutingFanoutSink({});
         }
 
@@ -4311,7 +4125,7 @@ try {
     {
         const std::unique_ptr<Session> reopened = Session::open(aDir, std::string{});
         CHECK(!reopened->routingFanout().contacts.empty());
-        CHECK(reopened->routingFanout().registry);
+        CHECK(!reopened->routingFanout().registry);
         for (const std::string& peer : reopened->routingFanout().contacts) {
             CHECK(reopened->canWriteTo(peer));
         }

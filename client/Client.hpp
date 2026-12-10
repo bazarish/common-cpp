@@ -2,7 +2,6 @@
 #pragma once
 
 #include "ApiClient.hpp"
-#include "ResolverConfig.hpp"
 
 #include <bazarish/Address.hpp>
 #include <bazarish/Bytes.hpp>
@@ -120,8 +119,6 @@ struct FetchOutcome {
     bool ok = false;
     Bytes sealed;
     std::string errorCode;
-    // A resolver's puzzle rides here.
-    Bytes refusal;
 };
 
 using FetchTransport
@@ -187,10 +184,6 @@ public:
     // Answered at once without `since`; with it, held until the overview is another.
     AccountOverview overview(const std::string& since = {});
     ContactInfo fetchCard(const Descriptor& descriptor, const FetchTransport& transport);
-    // `solving` is called before the work starts when the resolver asks for work first.
-    static Descriptor resolveAlias(const AliasQuery& alias, const ResolverCoordinate& resolver,
-        std::int64_t now, const FetchTransport& transport,
-        const std::function<void()>& solving = {});
     DestinationInfo myDestination();
 
     // `install` tells this copy of the device from any other copy of its keys.

@@ -39,6 +39,19 @@ add_library(bazarish_common STATIC
     src/SecretBytes.cpp
     src/AccountKind.cpp
     src/Crypto.cpp
+    src/BlindRsa.cpp
+    src/MerkleLog.cpp
+    src/RegistryBox.cpp
+    src/RegistryAnchors.cpp
+    src/RegistryChannel.cpp
+    src/RegistryCodec.cpp
+    src/RegistryRules.cpp
+    src/RegistryTypes.cpp
+    src/RegistryCbor.cpp
+    src/RegistryKeys.cpp
+    src/RegistryReader.cpp
+    src/RegistryWallet.cpp
+    src/SparseMerkle.cpp
     src/Hybrid.cpp
     src/Epochs.cpp
     src/Tunnel.cpp
@@ -54,7 +67,6 @@ add_library(bazarish_common STATIC
     src/Errors.cpp
     src/FederationFrame.cpp
     src/KeyedSeal.cpp
-    src/ResolverChannel.cpp
     src/Address.cpp
     src/Argon2.cpp
     src/I2pAddress.cpp
@@ -70,7 +82,6 @@ add_library(bazarish_common STATIC
     src/PairLink.cpp
     src/Resolve.cpp
     src/ResolvePuzzle.cpp
-    src/AliasMaintenance.cpp
     src/I2pHttp.cpp
     src/Reactions.cpp
     src/PlainText.cpp
@@ -150,6 +161,12 @@ bazarish_add_test(TestSecretBytes)
 bazarish_add_test(TestPrivateFile)
 bazarish_add_test(TestCarryReturn)
 bazarish_add_test(TestCrypto)
+bazarish_add_test(TestBlindRsa)
+bazarish_add_test(TestRegistryCbor)
+bazarish_add_test(TestRegistryKeys)
+bazarish_add_test(TestMerkleLog)
+bazarish_add_test(TestSparseMerkle)
+bazarish_add_test(TestRegistryBox)
 bazarish_add_test(TestTls)
 bazarish_add_test(TestHybrid)
 bazarish_add_test(TestTunnel)
@@ -182,7 +199,6 @@ bazarish_add_test(TestDescriptor)
 bazarish_add_test(TestServerDescriptor)
 bazarish_add_test(TestPairLink)
 bazarish_add_test(TestResolve)
-bazarish_add_test(TestAliasMaintenance)
 bazarish_add_test(TestLog)
 bazarish_add_test(TestHttpClient)
 bazarish_add_test(TestGatewayProtocol)
@@ -248,7 +264,6 @@ if(BAZARISH_WITH_CLIENT)
         client/FailureCause.cpp
         client/FederationFetch.cpp
         client/FileVault.cpp
-        client/ResolverAsk.cpp
         client/FileTransfer.cpp
         client/DevicePairing.cpp
         client/EpochRing.cpp
@@ -264,6 +279,7 @@ if(BAZARISH_WITH_CLIENT)
         client/Presence.cpp
         client/PresenceSeed.cpp
         client/Session.cpp
+        client/SessionAliases.cpp
         client/SocksProxy.cpp
         client/TranscriptDb.cpp
         client/TorrentBuild.cpp
@@ -317,7 +333,6 @@ endif()
     target_sources(TestCallMedia PRIVATE client/tests/AudioDoubles.cpp)
     bazarish_client_add_test(TestCallWindow)
     bazarish_client_add_test(TestClient)
-    bazarish_client_add_test(TestResolverAsk)
     bazarish_client_add_test(TestOverviewWatch)
     bazarish_client_add_test(TestPresence)
     bazarish_client_add_test(TestPresenceSeed)
@@ -329,11 +344,11 @@ endif()
     bazarish_client_add_test(TestTranscriptCore)
     bazarish_client_add_test(TestTranscriptIngest)
 
-    add_executable(alias_smoke client/tests/AliasSmoke.cpp)
-    target_link_libraries(alias_smoke PRIVATE bazarish_client)
+    add_executable(registry_smoke client/tests/RegistrySmoke.cpp)
+    target_link_libraries(registry_smoke PRIVATE bazarish_client)
+    target_compile_options(registry_smoke PRIVATE -Wall -Wextra -Werror)
     add_executable(torrent_smoke client/tests/TorrentSmoke.cpp)
     target_link_libraries(torrent_smoke PRIVATE bazarish_client)
-    target_compile_options(alias_smoke PRIVATE -Wall -Wextra -Werror)
     bazarish_client_add_test(TestClientFacade)
     bazarish_client_add_test(TestGatewayAddress)
     bazarish_client_add_test(TestI2pKeys)

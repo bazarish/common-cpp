@@ -3,7 +3,6 @@
 #include "KeptMail.hpp"
 #include "Session.hpp"
 
-#include "ResolverStub.hpp"
 #include "DeviceTestKit.hpp"
 #include "TunnelStub.hpp"
 
@@ -16,7 +15,6 @@
 #include <bazarish/KeyedSeal.hpp>
 #include <bazarish/Pass.hpp>
 #include <bazarish/Resolve.hpp>
-#include <bazarish/ResolvePuzzle.hpp>
 #include <bazarish/ServerDescriptor.hpp>
 
 #include <bazarish/HttpServer.hpp>
@@ -43,9 +41,6 @@ constexpr std::uint64_t kMailboxUsed = 1234;
 constexpr std::uint64_t kMailboxQuota = 50000;
 constexpr std::uint64_t kDevicesVersion = 7;
 constexpr std::int64_t kOverviewExpires = 1900000000;
-constexpr std::uint32_t kBusyBits = 2;
-constexpr std::size_t kBusyStampBytes = 16;
-constexpr unsigned char kBusyStampFill = 0x5a;
 
 std::string requireCaller(const http::Request& request)
 {
@@ -85,20 +80,11 @@ void respondJson(http::Response& response, const nlohmann::json& body)
 int main()
 try {
     bazarish::setSelfHostedFacadeOnLoopback(true);
-    const std::int64_t now = nowSeconds();
-
     const Identity serverIdentity = Identity::generate();
     const std::string serverFp = serverIdentity.fingerprint();
     const Key servingSealing = Key::generateSealing();
     const std::string aliceDest = "dlkbeyqjykssca6o7qlbwgq4fr2hry7kw2ursn2sh3lt3acox6gqaaaa.b32.i2p";
     const std::string bobDest = "elkbeyqjykssca6o7qlbwgq4fr2hry7kw2ursn2sh3lt3acox6gqaaaa.b32.i2p";
-
-    const Identity resolverRoot = Identity::generate();
-    const Identity resolverDelegated = Identity::generate();
-    const std::string resolverDest = "flkbeyqjykssca6o7qlbwgq4fr2hry7kw2ursn2sh3lt3acox6gqaaaa.b32.i2p";
-    const std::int64_t resolverWeek = 7 * 24 * 3600;
-    const Bytes resolverDelegationDer
-        = DelegationCertificate::issue(resolverRoot, resolverDelegated, now, now + resolverWeek);
 
     const devicetest::Account alice;
     const devicetest::Account bob;
@@ -152,52 +138,12 @@ try {
             return outcome;
         }
 
-        CHECK(op == "resolve");
-        CHECK(toDest == resolverDest);
-        const ResolveQuery query = resolveQueryFromJson(nlohmann::json::parse(sealed));
-        if (query.alias == "guarded" && query.word != "secret") {
-            outcome.errorCode = "ALIAS_UNKNOWN";
-            return outcome;
-        }
-        if (query.alias == "busy" && (query.stamp.empty()
-                || !puzzleSolved(fromHex(query.stamp), query.nonce, kBusyBits))) {
-            const Bytes stamp(kBusyStampBytes, kBusyStampFill);
-            const std::string challenge
-                = nlohmann::json{{"stamp", toHex(stamp)}, {"bits", kBusyBits}}.dump();
-            outcome.errorCode = kProofRequiredCode;
-            outcome.refusal = Bytes(challenge.begin(), challenge.end());
-            return outcome;
-        }
-        if (query.alias == "ghost") {
-            outcome.errorCode = "ALIAS_UNKNOWN";
-            return outcome;
-        }
-        if (query.alias == "down") {
-            outcome.errorCode = "HTTP_503";
-            return outcome;
-        }
-        const std::string recordAlias = query.alias == "swap" ? "other" : query.alias;
-        const Descriptor descriptor{bob.fingerprint(), bobDest, bobCardKey};
-        const ResolveRecord record{recordAlias, descriptor, now, now + resolverWeek};
-        const ResolveResponse resp{signResolveRecord(record, resolverDelegated),
-            resolverDelegationDer, AliasCertificate::issue(bob.root, recordAlias, now)};
-        const std::string respJson = toJson(resp).dump();
-        outcome.ok = true;
-        outcome.sealed = Bytes(respJson.begin(), respJson.end());
+        CHECK(false);
         return outcome;
     };
 
-    ResolverStub resolverChannel(resolverDelegated, resolverDelegationDer);
     const FetchTransport directDial
         = [&](const std::string& toDest, const std::string& op, const Bytes& body) {
-              if (ResolverStub::asks(op)) {
-                  CHECK(toDest == resolverDest);
-                  return resolverChannel.answer(op, body,
-                      [&](const std::string& inner, const Bytes& asked) {
-                          return plainDial(toDest, inner, asked);
-                      },
-                      now);
-              }
               return plainDial(toDest, op, body);
           };
 
@@ -343,60 +289,6 @@ try {
         CHECK(info.card.epochs.size() == kCardEpochs);
     }
 
-    const ResolverCoordinate resolver{resolverRoot.fingerprint(), resolverDest};
-    const auto rejects = [&](const auto& fn) {
-        try {
-            fn();
-        } catch (const std::exception&) {
-            return true;
-        }
-        return false;
-    };
-    const auto unknown = [&](const auto& fn) {
-        try {
-            fn();
-        } catch (const AliasUnknown&) {
-            return true;
-        } catch (const std::exception&) {
-            return false;
-        }
-        return false;
-    };
-    {
-        const Descriptor descriptor = client.resolveAlias({"bob"}, resolver, now, directDial);
-        CHECK(descriptor.fingerprint == bob.fingerprint());
-        CHECK(descriptor.dest == bobDest);
-        CHECK(descriptor.cardKey == bobCardKey);
-        resolverChannel.restart();
-        CHECK(client.resolveAlias({"bob"}, resolver, now, directDial).fingerprint
-            == bob.fingerprint());
-
-        CHECK(unknown(
-            [&]() { (void)client.resolveAlias({"guarded"}, resolver, now, directDial); }));
-        CHECK(unknown(
-            [&]() { (void)client.resolveAlias({"guarded", "wrong"}, resolver, now, directDial); }));
-        CHECK(client.resolveAlias(parseAliasQuery("!Guarded-Secret"), resolver, now, directDial)
-                  .fingerprint
-            == bob.fingerprint());
-
-        bool solved = false;
-        CHECK(client
-                  .resolveAlias({"busy"}, resolver, now, directDial, [&solved]() { solved = true; })
-                  .fingerprint
-            == bob.fingerprint());
-        CHECK(solved);
-
-        CHECK(unknown([&]() { (void)client.resolveAlias({"ghost"}, resolver, now, directDial); }));
-        CHECK(rejects([&]() { (void)client.resolveAlias({"down"}, resolver, now, directDial); }));
-        CHECK(!unknown([&]() { (void)client.resolveAlias({"down"}, resolver, now, directDial); }));
-
-        const ResolverCoordinate wrongRoot{Identity::generate().fingerprint(), resolverDest};
-        CHECK(rejects([&]() { (void)client.resolveAlias({"bob"}, wrongRoot, now, directDial); }));
-        CHECK(!unknown([&]() { (void)client.resolveAlias({"bob"}, wrongRoot, now, directDial); }));
-
-        CHECK(rejects([&]() { (void)client.resolveAlias({"swap"}, resolver, now, directDial); }));
-        CHECK(!unknown([&]() { (void)client.resolveAlias({"swap"}, resolver, now, directDial); }));
-    }
 
     {
         client.registerThisDevice("install01", alice.keys.sealing().publicDer());
