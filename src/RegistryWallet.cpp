@@ -152,7 +152,8 @@ json RegistryWallet::ask(const std::string& op, const json& body)
     const CheckedHead& head = masterHead();
     const Key reply = Key::generateSealing();
     const Bytes request = encodeChannelRequest(ChannelRequest{op, body, reply.publicDer()});
-    const Bytes sealed = hybrid::seal(padMessage(request), Key::fromPublicDer(head.cert.channel), {});
+    const Bytes sealed
+        = hybrid::seal(padMessage(request), Key::fromPublicDer(head.cert.channel), channelKid(head.cert.channel));
     const std::optional<Bytes> answer = link_.postSealed(sealed);
     if (!answer.has_value()) {
         throw RegistryUnavailable("the registry's master gave no answer");

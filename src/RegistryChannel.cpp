@@ -109,4 +109,10 @@ Bytes opHash(const std::string& op, const nlohmann::json& body)
     return sha256(canonicalCbor({{"op", op}, {"body", body}}));
 }
 
+Bytes channelKid(const Bytes& channelPublicDer)
+{
+    const Bytes digest = keyDigest(channelPublicDer);
+    return Bytes(digest.begin(), digest.begin() + kChannelKidBytes);
+}
+
 }  // namespace bazarish::registry

@@ -18,6 +18,7 @@ inline constexpr char kDepositDomain[] = "bazarish registry deposit v1";
 inline constexpr char kCreditDomain[] = "bazarish registry credit v1";
 
 inline constexpr std::size_t kDepositIdBytes = 16;
+inline constexpr std::size_t kChannelKidBytes = 16;
 inline constexpr std::size_t kClaimSecretBytes = 32;
 inline constexpr std::size_t kSerialBytes = 32;
 inline constexpr std::uint32_t kDepositPuzzleBits = 10;
@@ -48,5 +49,8 @@ ChannelAnswer decodeChannelAnswer(const Bytes& bytes);
 
 // The op's body hash: what an opId is bound to.
 Bytes opHash(const std::string& op, const nlohmann::json& body);
+
+// A sealed op names its channel key: a master that rotated it still opens older seals.
+Bytes channelKid(const Bytes& channelPublicDer);
 
 }  // namespace bazarish::registry
