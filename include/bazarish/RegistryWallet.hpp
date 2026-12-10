@@ -88,6 +88,9 @@ public:
     void accept(const AliasQuery& name, const Bytes& offer);
     std::vector<HeldName> names() const;
 
+    Bytes give(std::uint64_t valueUsd);
+    std::uint64_t take(const Bytes& handed);
+
     std::size_t resumeOpen();
     std::size_t refreshAgingTokens();
     bool writeCellIfDue();

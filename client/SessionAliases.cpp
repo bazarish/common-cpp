@@ -394,6 +394,24 @@ void Session::aliasAccept(const std::string& alias, const std::string& offerCode
     tellDevicesOurAliases();
 }
 
+std::string Session::aliasGiveTokens(const std::uint64_t usd)
+{
+    const std::unique_ptr<registry::RegistryWallet> wallet = openWallet();
+    (void)finishOpenAliasOps(*wallet);
+    const std::string code = toBase64Url(wallet->give(usd));
+    cellWrittenByHand(*wallet);
+    return code;
+}
+
+std::uint64_t Session::aliasTakeTokens(const std::string& code)
+{
+    const std::unique_ptr<registry::RegistryWallet> wallet = openWallet();
+    (void)finishOpenAliasOps(*wallet);
+    const std::uint64_t taken = wallet->take(fromBase64Url(code));
+    cellWrittenByHand(*wallet);
+    return taken;
+}
+
 void Session::scheduleNextAliasCheck(const std::int64_t from)
 {
     aliasCheckAfter_

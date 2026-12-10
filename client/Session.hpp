@@ -785,6 +785,8 @@ public:
     std::string aliasReceivingCode(const std::string& alias);
     std::string aliasOffer(const std::string& alias, const std::string& receivingCode);
     void aliasAccept(const std::string& alias, const std::string& offerCode);
+    std::string aliasGiveTokens(std::uint64_t usd);
+    std::uint64_t aliasTakeTokens(const std::string& code);
     static std::uint64_t aliasPriceUsd(const std::string& nameWithWord);
 
     AliasErrandContext aliasErrandContext() const;

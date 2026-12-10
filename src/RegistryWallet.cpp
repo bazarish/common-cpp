@@ -24,6 +24,7 @@ using nlohmann::json;
 constexpr char kHeld[] = "held";
 constexpr char kPending[] = "pending";
 constexpr char kSpent[] = "spent";
+constexpr char kGiven[] = "given";
 
 Bytes bytesOf(const json& value)
 {
@@ -32,7 +33,7 @@ Bytes bytesOf(const json& value)
 
 int rankOf(const std::string& state)
 {
-    if (state == kSpent) {
+    if (state == kSpent || state == kGiven) {
         return 2;
     }
     return state == kPending ? 1 : 0;
@@ -774,6 +775,100 @@ std::size_t RegistryWallet::refreshAgingTokens()
     (void)runJournaled("token.exchange", json::object(), aging, splitIntoDenominations(sum, issuingValues()));
     cellChanged();
     return aging.size();
+}
+
+Bytes RegistryWallet::give(const std::uint64_t valueUsd)
+{
+    const std::lock_guard lock(mutex_);
+    if (valueUsd == 0) {
+        throw RegistryRefused("REFUSED", "nothing to give", nullptr);
+    }
+    const std::vector<Bytes> picked = pay(valueUsd);
+    json handed = json::array();
+    for (const Bytes& prepared : picked) {
+        handed.push_back(tokenJsonOf(prepared));
+        for (json& token : state_["tokens"]) {
+            if (bytesOf(token.at("prepared")) == prepared) {
+                token["state"] = kGiven;
+            }
+        }
+    }
+    save();
+    cellChanged();
+    return canonicalCbor({{"tokens", handed}});
+}
+
+std::uint64_t RegistryWallet::take(const Bytes& handed)
+{
+    const std::lock_guard lock(mutex_);
+    const json parsed = parseCanonicalCbor(handed);
+    if (!parsed.is_object() || !parsed.contains("tokens") || !parsed.at("tokens").is_array()
+        || parsed.at("tokens").empty()) {
+        throw RegistryRefused("REFUSED", "this is not a token code", nullptr);
+    }
+    const std::uint64_t now = link_.clock();
+    const std::vector<DenomKeyBody> keys = trustedKeys();
+    std::vector<std::pair<Bytes, std::uint64_t>> incoming;
+    for (const json& one : parsed.at("tokens")) {
+        const Bytes keyId = bytesOf(one.at("keyId"));
+        const Bytes prepared = bytesOf(one.at("prepared"));
+        const auto key = std::find_if(
+            keys.begin(), keys.end(), [&keyId](const DenomKeyBody& known) { return known.keyId == keyId; });
+        if (key == keys.end() || now < key->issueFrom || key->acceptUntil < now) {
+            throw RegistryRefused("KEY", "a token's key does not accept now", nullptr);
+        }
+        if (!blindrsa::verify(blindrsa::PublicKey::fromDer(key->spki), prepared, bytesOf(one.at("sig")))) {
+            throw RegistryRefused("REFUSED", "a token's signature does not hold", nullptr);
+        }
+        const auto kept = std::find_if(state_["tokens"].begin(), state_["tokens"].end(),
+            [&prepared](const json& token) { return bytesOf(token.at("prepared")) == prepared; });
+        if (kept == state_["tokens"].end()) {
+            state_["tokens"].push_back({{"keyId", one.at("keyId")}, {"prepared", one.at("prepared")},
+                {"sig", one.at("sig")}, {"value", key->valueUsd}, {"state", kHeld}});
+        } else if (kept->at("state") == kGiven) {
+            (*kept)["state"] = kHeld;
+        } else {
+            throw RegistryRefused("REFUSED", "these tokens are already in this wallet", nullptr);
+        }
+        incoming.emplace_back(prepared, key->valueUsd);
+    }
+    save();
+    const std::vector<std::uint64_t> issuing = issuingValues();
+    std::uint64_t taken = 0;
+    for (;;) {
+        std::vector<Bytes> inputs;
+        std::vector<std::uint64_t> outputs;
+        std::uint64_t sum = 0;
+        for (const auto& [prepared, value] : incoming) {
+            const bool held = std::any_of(state_["tokens"].begin(), state_["tokens"].end(), [&](const json& token) {
+                return bytesOf(token.at("prepared")) == prepared && token.at("state") == kHeld;
+            });
+            if (held) {
+                inputs.push_back(prepared);
+                for (const std::uint64_t part : splitIntoDenominations(value, issuing)) {
+                    outputs.push_back(part);
+                }
+                sum += value;
+            }
+        }
+        if (inputs.empty()) {
+            break;
+        }
+        try {
+            (void)runJournaled("token.exchange", json::object(), inputs, outputs);
+            taken = sum;
+            break;
+        } catch (const RegistryRefused& refused) {
+            if (refused.code() != "SPENT" || !refused.detail().is_object() || !refused.detail().contains("index")) {
+                throw;
+            }
+        }
+    }
+    if (taken == 0) {
+        throw RegistryRefused("SPENT", "these tokens were already taken", nullptr);
+    }
+    cellChanged();
+    return taken;
 }
 
 void RegistryWallet::cellChanged()
