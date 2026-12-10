@@ -9,6 +9,7 @@
 #include "bazarish/ResolvePuzzle.hpp"
 
 #include <algorithm>
+#include <limits>
 
 namespace bazarish::registry {
 
@@ -25,6 +26,8 @@ constexpr char kHeld[] = "held";
 constexpr char kPending[] = "pending";
 constexpr char kSpent[] = "spent";
 constexpr char kGiven[] = "given";
+constexpr std::uint64_t kGiftReturnLeadSeconds = 7 * kDaySeconds;
+constexpr std::size_t kGiftIdBytes = 16;
 
 Bytes bytesOf(const json& value)
 {
@@ -42,7 +45,7 @@ int rankOf(const std::string& state)
 json emptyState()
 {
     return {{"tokens", json::array()}, {"journal", json::array()}, {"deposits", json::array()},
-        {"names", json::array()}, {"cellSeq", 0}};
+        {"names", json::array()}, {"gifts", json::array()}, {"cellSeq", 0}};
 }
 
 void mergeBy(json& mine, const json& theirs, const char* const key, const std::function<void(json&, const json&)>& both)
@@ -81,6 +84,9 @@ void mergeState(json& mine, const json& theirs, const bool theirsNewer = false)
             kept = other;
         }
     });
+    if (theirs.contains("gifts")) {
+        mergeBy(mine["gifts"], theirs.at("gifts"), "giftId", [](json&, const json&) {});
+    }
     mergeBy(mine["names"], theirs.at("names"), "name", [theirsNewer](json& kept, const json& other) {
         const std::uint64_t otherExpires = other.at("expiresAt").get<std::uint64_t>();
         const std::uint64_t keptExpires = kept.at("expiresAt").get<std::uint64_t>();
@@ -128,6 +134,9 @@ RegistryWallet::RegistryWallet(SecretBytes nameSeed, RegistryLink link, WalletSt
 {
     const std::optional<Bytes> saved = store_.load();
     state_ = saved.has_value() ? parseCanonicalCbor(*saved) : emptyState();
+    if (!state_.contains("gifts")) {
+        state_["gifts"] = json::array();
+    }
 }
 
 void RegistryWallet::save()
@@ -751,6 +760,7 @@ std::size_t RegistryWallet::resumeOpen()
 std::size_t RegistryWallet::refreshAgingTokens()
 {
     const std::lock_guard lock(mutex_);
+    const std::size_t returned = returnExpiringGifts();
     const std::uint64_t now = link_.clock();
     std::vector<Bytes> aging;
     for (const DenomKeyBody& key : trustedKeys()) {
@@ -764,7 +774,7 @@ std::size_t RegistryWallet::refreshAgingTokens()
         }
     }
     if (aging.empty()) {
-        return 0;
+        return returned;
     }
     std::uint64_t sum = 0;
     for (const json& token : state_.at("tokens")) {
@@ -774,7 +784,7 @@ std::size_t RegistryWallet::refreshAgingTokens()
     }
     (void)runJournaled("token.exchange", json::object(), aging, splitIntoDenominations(sum, issuingValues()));
     cellChanged();
-    return aging.size();
+    return returned + aging.size();
 }
 
 Bytes RegistryWallet::give(const std::uint64_t valueUsd)
@@ -784,18 +794,64 @@ Bytes RegistryWallet::give(const std::uint64_t valueUsd)
         throw RegistryRefused("REFUSED", "nothing to give", nullptr);
     }
     const std::vector<Bytes> picked = pay(valueUsd);
+    const std::vector<DenomKeyBody> keys = trustedKeys();
+    std::uint64_t until = std::numeric_limits<std::uint64_t>::max();
     json handed = json::array();
+    json giftTokens = json::array();
     for (const Bytes& prepared : picked) {
         handed.push_back(tokenJsonOf(prepared));
+        giftTokens.push_back(binary(prepared));
         for (json& token : state_["tokens"]) {
-            if (bytesOf(token.at("prepared")) == prepared) {
-                token["state"] = kGiven;
+            if (bytesOf(token.at("prepared")) != prepared) {
+                continue;
+            }
+            token["state"] = kGiven;
+            const Bytes keyId = bytesOf(token.at("keyId"));
+            for (const DenomKeyBody& key : keys) {
+                if (key.keyId == keyId) {
+                    until = std::min(until, key.acceptUntil);
+                }
             }
         }
     }
+    state_["gifts"].push_back({{"giftId", binary(randomBytes(kGiftIdBytes))}, {"at", link_.clock()},
+        {"until", until}, {"tokens", giftTokens}});
     save();
     cellChanged();
     return canonicalCbor({{"tokens", handed}});
+}
+
+std::uint64_t RegistryWallet::exchangeIn(const std::vector<std::pair<Bytes, std::uint64_t>>& incoming)
+{
+    const std::vector<std::uint64_t> issuing = issuingValues();
+    for (;;) {
+        std::vector<Bytes> inputs;
+        std::vector<std::uint64_t> outputs;
+        std::uint64_t sum = 0;
+        for (const auto& [prepared, value] : incoming) {
+            const bool held = std::any_of(state_["tokens"].begin(), state_["tokens"].end(), [&](const json& token) {
+                return bytesOf(token.at("prepared")) == prepared && token.at("state") == kHeld;
+            });
+            if (held) {
+                inputs.push_back(prepared);
+                for (const std::uint64_t part : splitIntoDenominations(value, issuing)) {
+                    outputs.push_back(part);
+                }
+                sum += value;
+            }
+        }
+        if (inputs.empty()) {
+            return 0;
+        }
+        try {
+            (void)runJournaled("token.exchange", json::object(), inputs, outputs);
+            return sum;
+        } catch (const RegistryRefused& refused) {
+            if (refused.code() != "SPENT" || !refused.detail().is_object() || !refused.detail().contains("index")) {
+                throw;
+            }
+        }
+    }
 }
 
 std::uint64_t RegistryWallet::take(const Bytes& handed)
@@ -833,42 +889,115 @@ std::uint64_t RegistryWallet::take(const Bytes& handed)
         incoming.emplace_back(prepared, key->valueUsd);
     }
     save();
-    const std::vector<std::uint64_t> issuing = issuingValues();
-    std::uint64_t taken = 0;
-    for (;;) {
-        std::vector<Bytes> inputs;
-        std::vector<std::uint64_t> outputs;
-        std::uint64_t sum = 0;
-        for (const auto& [prepared, value] : incoming) {
-            const bool held = std::any_of(state_["tokens"].begin(), state_["tokens"].end(), [&](const json& token) {
-                return bytesOf(token.at("prepared")) == prepared && token.at("state") == kHeld;
-            });
-            if (held) {
-                inputs.push_back(prepared);
-                for (const std::uint64_t part : splitIntoDenominations(value, issuing)) {
-                    outputs.push_back(part);
-                }
-                sum += value;
-            }
-        }
-        if (inputs.empty()) {
-            break;
-        }
-        try {
-            (void)runJournaled("token.exchange", json::object(), inputs, outputs);
-            taken = sum;
-            break;
-        } catch (const RegistryRefused& refused) {
-            if (refused.code() != "SPENT" || !refused.detail().is_object() || !refused.detail().contains("index")) {
-                throw;
-            }
-        }
-    }
+    const std::uint64_t taken = exchangeIn(incoming);
+    dropFinishedGifts();
     if (taken == 0) {
         throw RegistryRefused("SPENT", "these tokens were already taken", nullptr);
     }
     cellChanged();
     return taken;
+}
+
+std::vector<GiftView> RegistryWallet::gifts() const
+{
+    const std::lock_guard lock(mutex_);
+    std::vector<GiftView> views;
+    for (const json& gift : state_.at("gifts")) {
+        GiftView view{bytesOf(gift.at("giftId")), 0, gift.at("at").get<std::uint64_t>(),
+            gift.at("until").get<std::uint64_t>()};
+        for (const json& prepared : gift.at("tokens")) {
+            for (const json& token : state_.at("tokens")) {
+                if (token.at("prepared") == prepared && token.at("state") == kGiven) {
+                    view.valueUsd += token.at("value").get<std::uint64_t>();
+                }
+            }
+        }
+        if (view.valueUsd != 0) {
+            views.push_back(view);
+        }
+    }
+    return views;
+}
+
+Bytes RegistryWallet::giftCode(const Bytes& giftId) const
+{
+    const std::lock_guard lock(mutex_);
+    json handed = json::array();
+    for (const json& gift : state_.at("gifts")) {
+        if (bytesOf(gift.at("giftId")) != giftId) {
+            continue;
+        }
+        for (const json& prepared : gift.at("tokens")) {
+            for (const json& token : state_.at("tokens")) {
+                if (token.at("prepared") == prepared && token.at("state") == kGiven) {
+                    handed.push_back(tokenJsonOf(bytesOf(prepared)));
+                }
+            }
+        }
+    }
+    if (handed.empty()) {
+        throw RegistryRefused("REFUSED", "no such code in this wallet", nullptr);
+    }
+    return canonicalCbor({{"tokens", handed}});
+}
+
+std::uint64_t RegistryWallet::takeBack(const Bytes& giftId)
+{
+    const std::lock_guard lock(mutex_);
+    std::vector<std::pair<Bytes, std::uint64_t>> outgoing;
+    for (const json& gift : state_.at("gifts")) {
+        if (bytesOf(gift.at("giftId")) != giftId) {
+            continue;
+        }
+        for (const json& prepared : gift.at("tokens")) {
+            for (json& token : state_["tokens"]) {
+                if (token.at("prepared") == prepared && token.at("state") == kGiven) {
+                    token["state"] = kHeld;
+                    outgoing.emplace_back(bytesOf(prepared), token.at("value").get<std::uint64_t>());
+                }
+            }
+        }
+    }
+    if (outgoing.empty()) {
+        throw RegistryRefused("REFUSED", "no such code in this wallet", nullptr);
+    }
+    save();
+    const std::uint64_t returned = exchangeIn(outgoing);
+    dropFinishedGifts();
+    cellChanged();
+    return returned;
+}
+
+std::size_t RegistryWallet::returnExpiringGifts()
+{
+    const std::uint64_t now = link_.clock();
+    std::vector<Bytes> due;
+    for (const GiftView& gift : gifts()) {
+        if (gift.until <= now + kGiftReturnLeadSeconds) {
+            due.push_back(gift.giftId);
+        }
+    }
+    for (const Bytes& giftId : due) {
+        (void)takeBack(giftId);
+    }
+    return due.size();
+}
+
+void RegistryWallet::dropFinishedGifts()
+{
+    json open = json::array();
+    for (const json& gift : state_.at("gifts")) {
+        const bool given = std::any_of(gift.at("tokens").begin(), gift.at("tokens").end(), [this](const json& prepared) {
+            return std::any_of(state_.at("tokens").begin(), state_.at("tokens").end(), [&prepared](const json& token) {
+                return token.at("prepared") == prepared && token.at("state") == kGiven;
+            });
+        });
+        if (given) {
+            open.push_back(gift);
+        }
+    }
+    state_["gifts"] = open;
+    save();
 }
 
 void RegistryWallet::cellChanged()

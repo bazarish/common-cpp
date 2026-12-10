@@ -65,6 +65,13 @@ struct HeldName {
     bool bound = false;
 };
 
+struct GiftView {
+    Bytes giftId;
+    std::uint64_t valueUsd = 0;
+    std::uint64_t at = 0;
+    std::uint64_t until = 0;
+};
+
 class RegistryWallet {
 public:
     RegistryWallet(SecretBytes nameSeed, RegistryLink link, WalletStore store);
@@ -90,6 +97,9 @@ public:
 
     Bytes give(std::uint64_t valueUsd);
     std::uint64_t take(const Bytes& handed);
+    std::vector<GiftView> gifts() const;
+    Bytes giftCode(const Bytes& giftId) const;
+    std::uint64_t takeBack(const Bytes& giftId);
 
     std::size_t resumeOpen();
     std::size_t refreshAgingTokens();
@@ -112,6 +122,9 @@ private:
     std::vector<DenomKeyBody> issuingKeys();
     std::vector<std::uint64_t> issuingValues();
     std::vector<Bytes> pay(std::uint64_t valueUsd);
+    std::uint64_t exchangeIn(const std::vector<std::pair<Bytes, std::uint64_t>>& incoming);
+    std::size_t returnExpiringGifts();
+    void dropFinishedGifts();
     const CheckedHead& masterHead();
     nlohmann::json tokenJsonOf(const Bytes& prepared) const;
     void noteName(const AliasQuery& name, std::uint32_t n, std::uint64_t expiresAt, std::optional<bool> bound);

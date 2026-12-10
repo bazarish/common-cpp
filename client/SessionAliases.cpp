@@ -412,6 +412,30 @@ std::uint64_t Session::aliasTakeTokens(const std::string& code)
     return taken;
 }
 
+std::vector<Session::AliasGift> Session::aliasGifts()
+{
+    std::vector<AliasGift> out;
+    for (const registry::GiftView& gift : openWallet()->gifts()) {
+        out.push_back(AliasGift{toHex(gift.giftId), gift.valueUsd, static_cast<std::int64_t>(gift.at),
+            static_cast<std::int64_t>(gift.until)});
+    }
+    return out;
+}
+
+std::string Session::aliasGiftCode(const std::string& id)
+{
+    return toBase64Url(openWallet()->giftCode(fromHex(id)));
+}
+
+std::uint64_t Session::aliasTakeBack(const std::string& id)
+{
+    const std::unique_ptr<registry::RegistryWallet> wallet = openWallet();
+    (void)finishOpenAliasOps(*wallet);
+    const std::uint64_t returned = wallet->takeBack(fromHex(id));
+    cellWrittenByHand(*wallet);
+    return returned;
+}
+
 void Session::scheduleNextAliasCheck(const std::int64_t from)
 {
     aliasCheckAfter_
