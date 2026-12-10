@@ -28,6 +28,7 @@ constexpr char kSpent[] = "spent";
 constexpr char kGiven[] = "given";
 constexpr std::uint64_t kGiftReturnLeadSeconds = 7 * kDaySeconds;
 constexpr std::size_t kGiftIdBytes = 16;
+constexpr std::uint64_t kRemovalNoticeSeconds = 7 * kDaySeconds;
 
 Bytes bytesOf(const json& value)
 {
@@ -45,7 +46,8 @@ int rankOf(const std::string& state)
 json emptyState()
 {
     return {{"tokens", json::array()}, {"journal", json::array()}, {"deposits", json::array()},
-        {"names", json::array()}, {"gifts", json::array()}, {"cellSeq", 0}};
+        {"names", json::array()}, {"gifts", json::array()},
+        {"removedDeposits", json::array()}, {"cellSeq", 0}};
 }
 
 void mergeBy(json& mine, const json& theirs, const char* const key, const std::function<void(json&, const json&)>& both)
@@ -84,6 +86,19 @@ void mergeState(json& mine, const json& theirs, const bool theirsNewer = false)
             kept = other;
         }
     });
+    if (theirs.contains("removedDeposits")) {
+        mergeBy(mine["removedDeposits"], theirs.at("removedDeposits"), "depositId", [](json&, const json&) {});
+    }
+    json held = json::array();
+    for (const json& deposit : mine.at("deposits")) {
+        const bool removed = deposit.contains("depositId")
+            && std::any_of(mine.at("removedDeposits").begin(), mine.at("removedDeposits").end(),
+                [&deposit](const json& gone) { return gone.at("depositId") == deposit.at("depositId"); });
+        if (!removed) {
+            held.push_back(deposit);
+        }
+    }
+    mine["deposits"] = held;
     if (theirs.contains("gifts")) {
         mergeBy(mine["gifts"], theirs.at("gifts"), "giftId", [](json&, const json&) {});
     }
@@ -134,8 +149,10 @@ RegistryWallet::RegistryWallet(SecretBytes nameSeed, RegistryLink link, WalletSt
 {
     const std::optional<Bytes> saved = store_.load();
     state_ = saved.has_value() ? parseCanonicalCbor(*saved) : emptyState();
-    if (!state_.contains("gifts")) {
-        state_["gifts"] = json::array();
+    for (const char* const list : {"gifts", "removedDeposits"}) {
+        if (!state_.contains(list)) {
+            state_[list] = json::array();
+        }
     }
 }
 
@@ -316,7 +333,7 @@ json RegistryWallet::sendEntry(json& entry)
         const Bytes signedBody = bytesOf(answer.at("body"));
         const json opened = parseCanonicalCbor(signedBody);
         for (json& deposit : state_["deposits"]) {
-            if (deposit.at("opId") == entry.at("opId")) {
+            if (deposit.contains("opId") && deposit.at("opId") == entry.at("opId")) {
                 deposit["depositId"] = opened.at("depositId");
                 deposit["address"] = opened.at("address");
             }
@@ -334,6 +351,9 @@ json RegistryWallet::sendEntry(json& entry)
 DepositView RegistryWallet::openDeposit()
 {
     const std::lock_guard lock(mutex_);
+    if (state_.at("deposits").size() >= kMaxDeposits) {
+        throw RegistryRefused("LIMIT", "a wallet holds at most " + std::to_string(kMaxDeposits) + " deposits", nullptr);
+    }
     const Bytes claimSecret = randomBytes(kClaimSecretBytes);
     const Bytes claim = sha256(claimSecret);
     const std::uint64_t nonce = solvePuzzle(claim, kDepositPuzzleBits, link_.puzzleThreads);
@@ -345,7 +365,7 @@ DepositView RegistryWallet::openDeposit()
     save();
     (void)sendEntry(state_["journal"].back());
     for (const json& deposit : state_.at("deposits")) {
-        if (bytesOf(deposit.at("opId")) == opId) {
+        if (deposit.contains("opId") && bytesOf(deposit.at("opId")) == opId) {
             return depositState(bytesOf(deposit.at("depositId")));
         }
     }
@@ -378,6 +398,37 @@ std::vector<DepositView> RegistryWallet::deposits()
         }
     }
     return views;
+}
+
+void RegistryWallet::removeDeposit(const Bytes& depositId)
+{
+    const std::lock_guard lock(mutex_);
+    const DepositView view = depositState(depositId);
+    if (view.creditedMicroUsd != view.redeemedMicroUsd) {
+        throw RegistryRefused("REFUSED", "the deposit still holds money", nullptr);
+    }
+    json held = json::array();
+    for (const json& deposit : state_.at("deposits")) {
+        if (!deposit.contains("depositId") || bytesOf(deposit.at("depositId")) != depositId) {
+            held.push_back(deposit);
+        }
+    }
+    state_["deposits"] = held;
+    state_["removedDeposits"].push_back({{"depositId", binary(depositId)}, {"removedAt", link_.clock()}});
+    save();
+    cellChanged();
+}
+
+void RegistryWallet::forgetOldRemovals()
+{
+    const std::uint64_t now = link_.clock();
+    json kept = json::array();
+    for (const json& gone : state_.at("removedDeposits")) {
+        if (gone.at("removedAt").get<std::uint64_t>() + kRemovalNoticeSeconds > now) {
+            kept.push_back(gone);
+        }
+    }
+    state_["removedDeposits"] = kept;
 }
 
 bool RegistryWallet::hasCell() const
@@ -1035,6 +1086,7 @@ void RegistryWallet::writeCell()
     const std::lock_guard lock(mutex_);
     const CellKeys keys = cellKeys(nameSeed_);
     while (true) {
+        forgetOldRemovals();
         const std::uint64_t seq = state_.at("cellSeq").get<std::uint64_t>() + 1;
         const std::uint64_t writtenAt = link_.clock();
         const SealedBox box = sealCell(keys.sealSeed, keys.cellId, seq, canonicalCbor(sealedState(state_, writtenAt)));

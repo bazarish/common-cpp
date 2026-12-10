@@ -13,6 +13,8 @@
 
 namespace bazarish::registry {
 
+inline constexpr std::size_t kMaxDeposits = 10;
+
 struct RegistryLink {
     RegistryGet get;
     std::vector<std::string> readHosts;
@@ -79,6 +81,7 @@ public:
     DepositView openDeposit();
     DepositView depositState(const Bytes& depositId);
     std::vector<DepositView> deposits();
+    void removeDeposit(const Bytes& depositId);
     std::uint64_t redeem(const Bytes& depositId);
     std::uint64_t takeableUsd(const DepositView& view) const;
     std::uint64_t cellFeeDueUsd() const;
@@ -125,6 +128,7 @@ private:
     std::uint64_t exchangeIn(const std::vector<std::pair<Bytes, std::uint64_t>>& incoming);
     std::size_t returnExpiringGifts();
     void dropFinishedGifts();
+    void forgetOldRemovals();
     const CheckedHead& masterHead();
     nlohmann::json tokenJsonOf(const Bytes& prepared) const;
     void noteName(const AliasQuery& name, std::uint32_t n, std::uint64_t expiresAt, std::optional<bool> bound);

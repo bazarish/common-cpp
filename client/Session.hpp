@@ -783,6 +783,7 @@ public:
     AliasQuote aliasDepositQuote(const std::string& id);
     AliasDeposit aliasDepositState(const std::string& id);
     std::vector<AliasDeposit> aliasDeposits();
+    void aliasRemoveDeposit(const std::string& id);
     std::uint64_t aliasRedeem(const std::string& id);
     std::uint64_t aliasBalanceUsd();
     bool aliasWalletReady();

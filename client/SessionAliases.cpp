@@ -255,6 +255,13 @@ std::vector<Session::AliasDeposit> Session::aliasDeposits()
     return out;
 }
 
+void Session::aliasRemoveDeposit(const std::string& id)
+{
+    const std::unique_ptr<registry::RegistryWallet> wallet = openWallet();
+    wallet->removeDeposit(fromHex(id));
+    cellWrittenByHand(*wallet);
+}
+
 std::uint64_t Session::aliasRedeem(const std::string& id)
 {
     const auto wallet = openWallet();
