@@ -4,7 +4,12 @@
 #include <bazarish/Crypto.hpp>
 #include <bazarish/Portal.hpp>
 
+#include "FederationFetch.hpp"
+
 #include <atomic>
+#include <map>
+#include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
 
@@ -25,9 +30,14 @@ public:
     std::optional<std::string> fetch(
         const std::string& link, const std::atomic<bool>& cancelled) const;
 
+    std::optional<SiteReply> askBotHost(const std::string& host, const std::string& method,
+        const std::string& target, const std::string& contentType, const std::string& body) const;
+
 private:
     Identity identity_;
     std::string accountLabel_;
+    mutable std::mutex linksMutex_;
+    mutable std::map<std::string, std::shared_ptr<bazarish::i2p::Endpoint>> botHostLinks_;
 };
 
 }  // namespace bazarish::client

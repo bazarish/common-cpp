@@ -31,6 +31,7 @@ namespace bazarish::client {
 constexpr int kReplySeconds = 90;
 constexpr char kContactLookupLabel[] = "Contact lookup";
 constexpr char kSignInLabel[] = "Sign-in";
+constexpr char kBotHostLabel[] = "Bot host";
 constexpr char kRegistryLabel[] = "Alias registry";
 constexpr char kRegistrySealedPath[] = "/api/sealed";
 constexpr std::size_t kMaxRegistryAnswerBytes = 1024 * 1024;
@@ -160,6 +161,45 @@ auto siteAnswer(bazarish::i2p::Stream& stream, const std::string& host, Exchange
 void tellFetchStages(std::function<void(FetchStage)> tell)
 {
     stageSink = std::move(tell);
+}
+
+std::shared_ptr<bazarish::i2p::Endpoint> openSiteLink(bazarish::i2p::Router& router,
+    const bazarish::i2p::Privacy privacy, const std::string& accountLabel, const std::string& host)
+{
+    bazarish::i2p::EndpointConfig config;
+    config.privacy = privacy;
+    config.published = false;
+    config.label = kBotHostLabel;
+    config.accountLabel = accountLabel;
+    config.target = host;
+    sayStage(FetchStage::eBuildingDest);
+    std::shared_ptr<bazarish::i2p::Endpoint> endpoint = router.createEndpoint(config);
+    if (!endpoint->waitReady(std::chrono::seconds(kOwnTunnelsSeconds))) {
+        throw LinkError(LinkFailure::eTunnelsBuilding, "this device has no I2P tunnels yet");
+    }
+    return endpoint;
+}
+
+std::optional<SiteReply> askSiteOverI2p(bazarish::i2p::Endpoint& endpoint, const std::string& host,
+    const std::string& method, const std::string& target, const std::map<std::string, std::string>& headers,
+    const std::string& body, const std::size_t maxAnswerBytes)
+{
+    const auto stream
+        = dialI2pHttp(endpoint, host, std::chrono::seconds(kDialSeconds), std::chrono::seconds(kReplySeconds));
+    if (!stream) {
+        return std::nullopt;
+    }
+    const std::optional<I2pHttpResponse> response = siteAnswer(*stream, host, [&](WatchedStream& watched) {
+        sendI2pHttpRequest(watched, method, host, target, headers, body);
+        sayStage(FetchStage::eWaiting);
+        return readI2pHttpResponse(watched, maxAnswerBytes);
+    });
+    if (!response) {
+        return std::nullopt;
+    }
+    const auto type = response->headers.find("content-type");
+    return SiteReply{response->status, type == response->headers.end() ? std::string() : type->second,
+        response->body};
 }
 
 FetchOutcome federationFetchOverI2p(bazarish::i2p::Router& router, const std::string& dest,

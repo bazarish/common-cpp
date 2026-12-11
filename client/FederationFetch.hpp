@@ -10,6 +10,8 @@
 
 #include <atomic>
 #include <functional>
+#include <map>
+#include <memory>
 #include <optional>
 #include <string>
 
@@ -37,6 +39,19 @@ std::optional<int> postLoginOverI2p(bazarish::i2p::Router& router,
 std::optional<Bytes> getLoginChallengeOverI2p(bazarish::i2p::Router& router,
     const service::LoginCallback& address, bazarish::i2p::Privacy privacy,
     const std::string& accountLabel, const std::atomic<bool>& cancelled);
+
+struct SiteReply {
+    int status = 0;
+    std::string contentType;
+    std::string body;
+};
+
+std::shared_ptr<bazarish::i2p::Endpoint> openSiteLink(bazarish::i2p::Router& router,
+    bazarish::i2p::Privacy privacy, const std::string& accountLabel, const std::string& host);
+
+std::optional<SiteReply> askSiteOverI2p(bazarish::i2p::Endpoint& endpoint, const std::string& host,
+    const std::string& method, const std::string& target, const std::map<std::string, std::string>& headers,
+    const std::string& body, std::size_t maxAnswerBytes);
 
 registry::RegistryLink registryLinkOverI2p(
     bazarish::i2p::Router& router, bazarish::i2p::Privacy privacy, const std::string& accountLabel);

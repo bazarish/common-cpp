@@ -5,6 +5,7 @@
 #include "I2pRouter.hpp"
 #include "LinkFailure.hpp"
 
+#include <bazarish/Auth.hpp>
 #include <bazarish/Links.hpp>
 #include <bazarish/Log.hpp>
 
@@ -14,6 +15,12 @@
 #include <utility>
 
 namespace bazarish::client {
+
+namespace {
+
+constexpr std::size_t kMaxBotHostAnswerBytes = 256 * 1024 * 1024;
+
+}  // namespace
 
 LoginSigner::LoginSigner(Identity identity, std::string accountLabel)
     : identity_(std::move(identity))
@@ -90,6 +97,27 @@ std::optional<std::string> LoginSigner::fetch(
             LinkFailure::eServerMalformed, "the fetched challenge carries a key of its own");
     }
     return service::withLoginKey(challenge, *key);
+}
+
+std::optional<SiteReply> LoginSigner::askBotHost(const std::string& host, const std::string& method,
+    const std::string& target, const std::string& contentType, const std::string& body) const
+{
+    bazarish::i2p::Router& router = readySharedI2pRouter();
+    std::shared_ptr<bazarish::i2p::Endpoint> link;
+    {
+        const std::lock_guard<std::mutex> lock(linksMutex_);
+        std::shared_ptr<bazarish::i2p::Endpoint>& held = botHostLinks_[host];
+        if (!held || held->lost()) {
+            held = openSiteLink(router, tunnelPrivacy(), accountLabel_, host);
+        }
+        link = held;
+    }
+    auth::Headers headers = auth::signRequest(identity_, static_cast<std::int64_t>(std::time(nullptr)), method,
+        target, Bytes(body.begin(), body.end()));
+    if (!contentType.empty()) {
+        headers["Content-Type"] = contentType;
+    }
+    return askSiteOverI2p(*link, host, method, target, headers, body, kMaxBotHostAnswerBytes);
 }
 
 }  // namespace bazarish::client
