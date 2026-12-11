@@ -4047,11 +4047,6 @@ void Session::sendFile(const std::string& peerFingerprint, const std::string& lo
             return;
         }
     }
-    if (isSavedChat(peerFingerprint)) {
-        throw std::runtime_error("a file cannot be kept in Saved messages: its bytes travel"
-            " between the two devices in a conversation, so there would be nothing to open"
-            " on another device");
-    }
     if (key.empty()) {
         throw std::invalid_argument("a file shared as a torrent comes with its key");
     }
@@ -4984,9 +4979,6 @@ Bytes Session::torrentFileOf(const std::string& id)
 void Session::shareDownload(const std::string& peerFingerprint, const std::string& id,
     const std::string& e2eId, const DeliveryWatch& watch, const bool forwarded)
 {
-    if (isSavedChat(peerFingerprint)) {
-        throw std::invalid_argument("a torrent goes to a contact or a group");
-    }
     std::optional<SharedFile> shared = torrentShelf().pass(id);
     if (!shared.has_value()) {
         shared = offeredShare(id);
