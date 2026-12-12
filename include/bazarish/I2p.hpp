@@ -491,6 +491,7 @@ public:
     // Drops the session with the current gateway: every endpoint is lost, as when it restarts.
     void repointGateway(const GatewayTarget& target);
 
+    Backend backend() const;
     Capabilities capabilities() const;
 
     std::shared_ptr<Endpoint> createEndpoint(const EndpointConfig& config);

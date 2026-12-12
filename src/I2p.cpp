@@ -635,10 +635,12 @@ std::vector<std::uint8_t> Endpoint::receiveRawDatagram(const std::chrono::millis
 
 struct Router::Impl {
     std::unique_ptr<backend::RouterBackend> transport;
+    Backend backend = Backend::eEmbedded;
 };
 
 Router::Router(RouterConfig config) : impl_(std::make_unique<Impl>())
 {
+    impl_->backend = config.backend;
     if (config.backend == Backend::eSam) {
         impl_->transport = backend::makeSamRouter(config);
         return;
@@ -651,6 +653,11 @@ Router::Router(RouterConfig config) : impl_(std::make_unique<Impl>())
 }
 
 Router::~Router() = default;
+
+Backend Router::backend() const
+{
+    return impl_->backend;
+}
 
 Capabilities Router::capabilities() const
 {

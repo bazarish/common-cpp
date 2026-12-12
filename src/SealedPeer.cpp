@@ -1,0 +1,322 @@
+// Bazarish project (c) 2026
+#include "bazarish/SealedPeer.hpp"
+
+#include "bazarish/Address.hpp"
+#include "bazarish/Hybrid.hpp"
+#include "bazarish/HttpResponses.hpp"
+#include "bazarish/JsonRead.hpp"
+#include "bazarish/Log.hpp"
+
+#include <nlohmann/json.hpp>
+
+#include <algorithm>
+#include <memory>
+#include <utility>
+
+namespace bazarish::peer {
+
+namespace {
+
+constexpr int kCardVersion = 1;
+constexpr int kNoVersion = 0;
+constexpr char kCardKind[] = "bazarish peer card";
+constexpr std::size_t kKidBytes = 16;
+constexpr std::size_t kLengthBytes = 4;
+constexpr unsigned kByteBits = 8;
+constexpr char kPemEnd[] = "-----END ";
+constexpr char kPemDashes[] = "-----";
+constexpr int kIdentityPemBlocks = 2;
+constexpr std::size_t kRequestFields = 3;
+constexpr int kStatusBadRequest = 400;
+constexpr int kStatusUnavailable = 503;
+constexpr char kOctetStream[] = "application/octet-stream";
+
+Bytes kidOf(const Key& key)
+{
+    const Bytes digest = keyDigest(key.publicDer());
+    return Bytes(digest.begin(), digest.begin() + kKidBytes);
+}
+
+Bytes cbor(const nlohmann::json& value)
+{
+    const std::vector<std::uint8_t> encoded = nlohmann::json::to_cbor(value);
+    return Bytes(encoded.begin(), encoded.end());
+}
+
+Bytes binaryOf(const nlohmann::json& value)
+{
+    const auto& held = value.get_binary();
+    return Bytes(held.begin(), held.end());
+}
+
+std::size_t endOfPemBlocks(const std::string& pem, const int blocks)
+{
+    std::size_t at = 0;
+    for (int i = 0; i < blocks; ++i) {
+        const std::size_t end = pem.find(kPemEnd, at);
+        if (end == std::string::npos) {
+            throw std::runtime_error("peer: the node key has too few PEM blocks");
+        }
+        const std::size_t close = pem.find(kPemDashes, end + std::char_traits<char>::length(kPemEnd));
+        if (close == std::string::npos) {
+            throw std::runtime_error("peer: a PEM block of the node key does not end");
+        }
+        at = close + std::char_traits<char>::length(kPemDashes);
+    }
+    return at;
+}
+
+std::size_t bucketFor(const std::size_t needed)
+{
+    const auto bucket
+        = std::find_if(std::begin(kBuckets), std::end(kBuckets), [needed](std::size_t size) { return needed <= size; });
+    if (bucket != std::end(kBuckets)) {
+        return *bucket;
+    }
+    const std::size_t largest = std::end(kBuckets)[-1];
+    return (needed + largest - 1) / largest * largest;
+}
+
+}  // namespace
+
+Address parseAddress(const std::string& text)
+{
+    const std::size_t mark = text.find(kAddressSeparator);
+    if (mark == std::string::npos || mark == 0) {
+        throw std::invalid_argument("peer address is <host>#<fingerprint>: " + text);
+    }
+    Address address{text.substr(0, mark), text.substr(mark + 1)};
+    if (!isFingerprint(address.fingerprint)) {
+        throw std::invalid_argument("peer address names no fingerprint after #: " + text);
+    }
+    return address;
+}
+
+std::string formatAddress(const Address& address)
+{
+    return address.host + kAddressSeparator + address.fingerprint;
+}
+
+NodeKey makeNodeKey()
+{
+    return NodeKey{Identity::generate(), Key::generateSealing()};
+}
+
+std::string nodeKeyPem(const NodeKey& key)
+{
+    return key.identity.privatePem() + key.sealing.privatePem();
+}
+
+NodeKey nodeKeyFromPem(const std::string& pem)
+{
+    const std::size_t split = endOfPemBlocks(pem, kIdentityPemBlocks);
+    NodeKey key{Identity::fromPrivatePem(pem.substr(0, split)), Key::fromPrivatePem(pem.substr(split))};
+    if (!hybrid::isSealingKey(key.sealing)) {
+        throw std::runtime_error("peer: the node key's second half is not a sealing key");
+    }
+    return key;
+}
+
+Bytes issueCard(const NodeKey& key)
+{
+    return hybrid::signJson(
+        {{"v", kCardVersion}, {"kind", kCardKind}, {"sealing", toBase64(key.sealing.publicDer())}}, key.identity);
+}
+
+Key cardSealingKey(const Bytes& card, const std::string& fingerprint)
+{
+    const hybrid::VerifiedJson verified = hybrid::verifyJson(card);
+    if (verified.identityFingerprint != fingerprint) {
+        throw WrongPeer("key " + verified.identityFingerprint + " is not the pinned " + fingerprint);
+    }
+    if (verified.body.value("v", kNoVersion) != kCardVersion
+        || verified.body.value("kind", std::string()) != kCardKind) {
+        throw std::runtime_error("peer: the card is of another kind or version");
+    }
+    Key sealing = Key::fromPublicDer(fromBase64(verified.body.at("sealing").get<std::string>()));
+    if (!hybrid::isSealingKey(sealing)) {
+        throw std::runtime_error("peer: the card names no sealing key");
+    }
+    return sealing;
+}
+
+Bytes frame(const Bytes& message, const Padding padding)
+{
+    if (message.size() > kMaxMessageBytes) {
+        throw std::invalid_argument("peer: a message larger than the channel carries");
+    }
+    const std::size_t needed = kLengthBytes + message.size();
+    Bytes framed(padding == Padding::eBuckets ? bucketFor(needed) : needed, 0);
+    for (std::size_t i = 0; i < kLengthBytes; ++i) {
+        framed[i] = static_cast<std::uint8_t>(message.size() >> (kByteBits * (kLengthBytes - 1 - i)));
+    }
+    std::copy(message.begin(), message.end(), framed.begin() + kLengthBytes);
+    return framed;
+}
+
+Bytes unframe(const Bytes& framed)
+{
+    if (framed.size() < kLengthBytes) {
+        throw std::invalid_argument("peer: a message shorter than its length");
+    }
+    std::size_t length = 0;
+    for (std::size_t i = 0; i < kLengthBytes; ++i) {
+        length = (length << kByteBits) | framed[i];
+    }
+    if (length > framed.size() - kLengthBytes) {
+        throw std::invalid_argument("peer: a message longer than its frame");
+    }
+    const auto end = framed.begin() + static_cast<std::ptrdiff_t>(kLengthBytes + length);
+    if (std::any_of(end, framed.end(), [](std::uint8_t byte) { return byte != 0; })) {
+        throw std::invalid_argument("peer: padding that is not zeros");
+    }
+    return Bytes(framed.begin() + kLengthBytes, end);
+}
+
+SealedRequest sealRequest(const tunnel::Request& request, const Key& nodeSealing, const Padding padding)
+{
+    Key reply = Key::generateSealing();
+    const SecretBytes inner = tunnel::encodeRequest(request);
+    const Bytes message = cbor(nlohmann::json::array({nlohmann::json::binary(Bytes(inner.bytes())),
+        nlohmann::json::binary(reply.publicDer()), padding == Padding::eBuckets}));
+    return SealedRequest{hybrid::seal(frame(message, padding), nodeSealing, kidOf(nodeSealing)), std::move(reply)};
+}
+
+tunnel::Response openAnswer(const Bytes& frame, const Key& reply)
+{
+    const SecretBytes opened = hybrid::unseal(frame, reply);
+    return tunnel::decodeResponse(SecretBytes(unframe(Bytes(opened.bytes()))));
+}
+
+OpenedRequest openRequest(const Bytes& frame, const Key& nodeSealing)
+{
+    if (hybrid::sealedKid(frame) != kidOf(nodeSealing)) {
+        throw std::runtime_error("peer: a request sealed to another key");
+    }
+    const SecretBytes opened = hybrid::unseal(frame, nodeSealing);
+    const nlohmann::json message = parseCbor(unframe(Bytes(opened.bytes())));
+    if (!message.is_array() || message.size() != kRequestFields || !message[0].is_binary() || !message[1].is_binary()
+        || !message[2].is_boolean()) {
+        throw std::runtime_error("peer: a request of another shape");
+    }
+    Key reply = Key::fromPublicDer(binaryOf(message[1]));
+    if (!hybrid::isSealingKey(reply)) {
+        throw std::runtime_error("peer: a request whose reply key is not a sealing key");
+    }
+    return OpenedRequest{tunnel::decodeRequest(SecretBytes(binaryOf(message[0]))), std::move(reply),
+        message[2].get<bool>() ? Padding::eBuckets : Padding::eNone};
+}
+
+Bytes sealAnswer(const tunnel::Response& response, const Key& reply, const Padding padding)
+{
+    const SecretBytes inner = tunnel::encodeResponse(response);
+    return hybrid::seal(frame(Bytes(inner.bytes()), padding), reply, kidOf(reply));
+}
+
+Client::Client(const Padding padding) : padding_(padding)
+{
+}
+
+std::optional<Key> Client::sealingOf(const Address& address, const RawAsk& raw)
+{
+    {
+        const std::lock_guard<std::mutex> lock(mutex_);
+        if (const auto known = keys_.find(formatAddress(address)); known != keys_.end()) {
+            return Key::fromPublicDer(known->second);
+        }
+    }
+    const std::optional<Bytes> card = raw(address.host, "GET", kCardPath, {});
+    if (!card.has_value()) {
+        return std::nullopt;
+    }
+    try {
+        Key sealing = cardSealingKey(*card, address.fingerprint);
+        const std::lock_guard<std::mutex> lock(mutex_);
+        keys_.insert_or_assign(formatAddress(address), sealing.publicDer());
+        return sealing;
+    } catch (const std::exception& error) {
+        log::warn("peer {}: {}, refused", address.host, error.what());
+        return std::nullopt;
+    }
+}
+
+std::optional<tunnel::Response> Client::ask(const Address& address, const tunnel::Request& request, const RawAsk& raw)
+{
+    const std::optional<Key> sealing = sealingOf(address, raw);
+    if (!sealing.has_value()) {
+        return std::nullopt;
+    }
+    const SealedRequest sealed = sealRequest(request, *sealing, padding_);
+    const std::optional<Bytes> answer = raw(address.host, "POST", kSealedPath, sealed.frame);
+    if (!answer.has_value()) {
+        return std::nullopt;
+    }
+    try {
+        return openAnswer(*answer, sealed.reply);
+    } catch (const std::exception& error) {
+        log::warn("peer {}: an answer that does not open: {}", address.host, error.what());
+        return std::nullopt;
+    }
+}
+
+tunnel::Request requestFor(const std::string& method, const std::string& target, const Bytes& body)
+{
+    tunnel::Request request;
+    request.method = method;
+    const std::size_t mark = target.find('?');
+    request.path = target.substr(0, mark);
+    request.query = mark == std::string::npos ? std::string() : target.substr(mark + 1);
+    request.body = SecretBytes(body);
+    return request;
+}
+
+void serve(http::Server& face, KeySource key, http::Server& inner)
+{
+    face.get(kCardPath, [key](const http::Request&) {
+        const std::shared_ptr<const NodeKey> held = key();
+        if (!held) {
+            return http::errorResponse(kStatusUnavailable, ErrorCode::eUpstreamUnavailable, "the node holds no key yet");
+        }
+        const Bytes card = issueCard(*held);
+        http::Response response;
+        response.contentType = kOctetStream;
+        response.body.assign(card.begin(), card.end());
+        return response;
+    });
+    face.routeAsync("POST", kSealedPath,
+        [key, &inner](const http::Request& request, http::Responder respond) -> std::optional<http::Response> {
+            const std::shared_ptr<const NodeKey> held = key();
+            if (!held) {
+                return http::errorResponse(kStatusUnavailable, ErrorCode::eUpstreamUnavailable, "the node holds no key yet");
+            }
+            std::optional<OpenedRequest> opened;
+            try {
+                opened = openRequest(Bytes(request.body.begin(), request.body.end()), held->sealing);
+            } catch (const std::exception& error) {
+                log::debug("peer: a sealed request did not open: {}", error.what());
+                return http::errorResponse(kStatusBadRequest, ErrorCode::eRequestFailed, "the request does not open");
+            }
+            http::Request routed;
+            routed.method = opened->request.method;
+            routed.path = opened->request.path;
+            routed.target = opened->request.query.empty() ? routed.path : routed.path + "?" + opened->request.query;
+            routed.headers = opened->request.headers;
+            routed.body.assign(opened->request.body.bytes().begin(), opened->request.body.bytes().end());
+            if (!opened->request.contentType.empty()) {
+                routed.headers["content-type"] = opened->request.contentType;
+            }
+            const auto reply = std::make_shared<const Key>(std::move(opened->reply));
+            inner.dispatch(routed, [respond, reply, padding = opened->answerPadding](http::Response answer) {
+                const Bytes sealed = sealAnswer(
+                    tunnel::Response{answer.status, answer.contentType, Bytes(answer.body.begin(), answer.body.end())},
+                    *reply, padding);
+                http::Response response;
+                response.contentType = kOctetStream;
+                response.body.assign(sealed.begin(), sealed.end());
+                respond(std::move(response));
+            });
+            return std::nullopt;
+        });
+}
+
+}  // namespace bazarish::peer

@@ -55,6 +55,8 @@ add_library(bazarish_common STATIC
     src/Hybrid.cpp
     src/Epochs.cpp
     src/Tunnel.cpp
+    src/SealedPeer.cpp
+    src/I2pFront.cpp
     src/Certificates.cpp
     src/Devices.cpp
     src/SignedDocument.cpp
@@ -170,6 +172,7 @@ bazarish_add_test(TestRegistryBox)
 bazarish_add_test(TestTls)
 bazarish_add_test(TestHybrid)
 bazarish_add_test(TestTunnel)
+bazarish_add_test(TestSealedPeer)
 bazarish_add_test(TestReseedSu3)
 bazarish_add_test(TestCertificates)
 bazarish_add_test(TestDevices)
