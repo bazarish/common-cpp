@@ -50,6 +50,14 @@ and add it with `add_subdirectory`. `third_party/` vendors single-header
 asio loop with C++20 coroutines (`HttpServer` / `HttpClient`); there is one HTTP
 stack across the programs, not two.
 
+## Is AI allowed?
+
+Yes, and it is strongly encouraged. Two things are forbidden. Comments in code that explain
+the obvious: they are the first thing to fall out of step with the code when it changes.
+Naming an AI as an author or co-author of a commit: the project is no place to advertise AI
+companies. Pull requests are considered only when agreed on beforehand and with a guarantee
+that the result was checked by hand.
+
 ## License
 
 MIT, see `LICENSE`. The code under `third_party` keeps its own license:
