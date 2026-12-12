@@ -426,7 +426,7 @@ try {
     CHECK(testutil::waitFor(
         [&]() {
             const std::optional<TorrentItem> item = itemOf(*reopenedFetch, kFileId);
-            return item.has_value() && item->state.length > 0;
+            return item.has_value() && item->state.phase == i2p::TorrentPhase::eDownloading;
         },
         kTransferLimit));
     CHECK(itemOf(*reopenedFetch, kFileId)->state.left == length - piecesIn(kept) * kPieceBytes);
