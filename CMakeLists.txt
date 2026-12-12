@@ -56,7 +56,6 @@ add_library(bazarish_common STATIC
     src/Epochs.cpp
     src/Tunnel.cpp
     src/SealedPeer.cpp
-    src/I2pFront.cpp
     src/Certificates.cpp
     src/Devices.cpp
     src/SignedDocument.cpp
@@ -123,6 +122,10 @@ if(BAZARISH_WITH_CHROME_TLS)
 endif()
 if(WIN32)
     target_link_libraries(bazarish_common PUBLIC ws2_32)
+endif()
+if(NOT WIN32)
+    # A server-side front over POSIX sockets; Windows is a client-only target.
+    target_sources(bazarish_common PRIVATE src/I2pFront.cpp)
 endif()
 if(ANDROID)
     # The app's minimum SDK has android_res_nquery; the NDK target level here is lower.
