@@ -1,5 +1,5 @@
 diff --git a/libi2pd_client/Torrents.cpp b/libi2pd_client/Torrents.cpp
-index 582cfe40..b8672095 100644
+index a73ea8d8..c5248433 100644
 --- a/libi2pd_client/Torrents.cpp
 +++ b/libi2pd_client/Torrents.cpp
 @@ -219,6 +219,7 @@ namespace torrents
@@ -593,7 +593,7 @@ index c14343aa..918bfbe8 100644
  			std::shared_ptr<Node> UpdateNode (std::shared_ptr<Node> node); // return true if added
  			void UpdateHeardFrom (const NodeID& nodeID);
 diff --git a/libi2pd_client/TorrentsTunnel.cpp b/libi2pd_client/TorrentsTunnel.cpp
-index c396636c..9e96f998 100644
+index 41449292..c00dc2be 100644
 --- a/libi2pd_client/TorrentsTunnel.cpp
 +++ b/libi2pd_client/TorrentsTunnel.cpp
 @@ -163,7 +163,7 @@ namespace torrents
@@ -695,12 +695,11 @@ index c396636c..9e96f998 100644
  		boost::asio::post (GetDiskIOService (), [this, torrent]()
  		{
  			// we start verification from disk I/O thread to make sure all pending pieces get written
-@@ -439,7 +470,26 @@ namespace torrents
- 
- 	std::pair<std::shared_ptr<Torrent>, int> TorrentsTunnel::AddTorrent (std::string_view torrentFileContent)
- 	{
--		auto torrent = std::make_shared<Torrent> (torrentFileContent);
-+		return AddTorrent (std::make_shared<Torrent> (torrentFileContent));
+@@ -445,6 +476,26 @@ namespace torrents
+ 			LogPrint (eLogInfo, "TorentsTunnel: Invalid torrent file content ", (int)torrent->GetError ());
+ 			return { nullptr, 0 };
+ 		}
++		return AddTorrent (torrent);
 +	}
 +
 +	std::pair<std::shared_ptr<Torrent>, int> TorrentsTunnel::AddTorrent (std::shared_ptr<Torrent> torrent)
@@ -723,15 +722,15 @@ index c396636c..9e96f998 100644
  		auto it = m_Torrents.find (torrent->GetInfoHash ());
  		if (it == m_Torrents.end ())
  		{
-@@ -636,6 +686,7 @@ namespace torrents
+@@ -641,6 +692,7 @@ namespace torrents
  	{
  		if (!torrent) return;
  		StopTorrent (torrent);
 +		if (m_TorrentsDir.empty ()) return; // nothing of it is kept here, its data is the embedder's
  		boost::asio::post (GetDiskIOService (), [this, torrent, deleteFiles]()
  			{
- 				// delete torrent file
-@@ -849,7 +900,7 @@ namespace torrents
+ 				// delete magnet file
+@@ -861,7 +913,7 @@ namespace torrents
  				InitTorrentFiles (torrent);
  				// delete magnet file
  				auto filename = m_TorrentsDir/(torrent->GetInfoHash ().ToHexString () + ".magnet");

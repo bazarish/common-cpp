@@ -1,8 +1,8 @@
 diff --git a/libi2pd/Datagram.cpp b/libi2pd/Datagram.cpp
-index 9fb7776e..5e7a67fe 100644
+index 5922e09e..0abe6330 100644
 --- a/libi2pd/Datagram.cpp
 +++ b/libi2pd/Datagram.cpp
-@@ -597,6 +597,16 @@ namespace datagram
+@@ -600,6 +600,16 @@ namespace datagram
  			return DatagramSession::Info(nullptr, nullptr, m_LastUse);
  	}
  
@@ -20,7 +20,7 @@ index 9fb7776e..5e7a67fe 100644
  	{
  		m_LastUse = i2p::util::GetMillisecondsSinceEpoch();
 diff --git a/libi2pd/Datagram.h b/libi2pd/Datagram.h
-index 478ec51d..ede0e5c8 100644
+index 7b4b938c..faa7f49f 100644
 --- a/libi2pd/Datagram.h
 +++ b/libi2pd/Datagram.h
 @@ -86,6 +86,10 @@ namespace datagram

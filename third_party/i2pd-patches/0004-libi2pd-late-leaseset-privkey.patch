@@ -1,6 +1,8 @@
+diff --git a/libi2pd/Destination.cpp b/libi2pd/Destination.cpp
+index fa144105..92ff0398 100644
 --- a/libi2pd/Destination.cpp
 +++ b/libi2pd/Destination.cpp
-@@ -826,6 +826,15 @@
+@@ -845,6 +845,15 @@ namespace client
  		return true;
  	}
  
@@ -16,9 +18,11 @@
  	void LeaseSetDestination::CancelDestinationRequest (const i2p::data::IdentHash& dest, bool notify)
  	{
  		auto s = shared_from_this ();
+diff --git a/libi2pd/Destination.h b/libi2pd/Destination.h
+index fbd8468a..b2812d09 100644
 --- a/libi2pd/Destination.h
 +++ b/libi2pd/Destination.h
-@@ -166,6 +166,7 @@
+@@ -166,6 +166,7 @@ namespace client
  			bool RequestDestinationWithEncryptedLeaseSet (std::shared_ptr<const i2p::data::BlindedPublicKey> dest, RequestComplete requestComplete = nullptr);
  			void CancelDestinationRequest (const i2p::data::IdentHash& dest, bool notify = true);
  			void CancelDestinationRequestWithEncryptedLeaseSet (std::shared_ptr<const i2p::data::BlindedPublicKey> dest, bool notify = true);

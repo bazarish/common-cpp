@@ -1,6 +1,8 @@
+diff --git a/libi2pd/Destination.cpp b/libi2pd/Destination.cpp
+index 92ff0398..01d5689a 100644
 --- a/libi2pd/Destination.cpp
 +++ b/libi2pd/Destination.cpp
-@@ -794,6 +794,18 @@
+@@ -813,6 +813,18 @@ namespace client
  			Publish ();
  	}
  
@@ -19,9 +21,11 @@
  	bool LeaseSetDestination::RequestDestination (const i2p::data::IdentHash& dest, RequestComplete requestComplete)
  	{
  		if (!m_Pool || !IsReady ())
+diff --git a/libi2pd/Destination.h b/libi2pd/Destination.h
+index b2812d09..1de729c9 100644
 --- a/libi2pd/Destination.h
 +++ b/libi2pd/Destination.h
-@@ -179,6 +179,8 @@
+@@ -179,6 +179,8 @@ namespace client
  			void ProcessDeliveryStatusMessage (std::shared_ptr<I2NPMessage> msg) override;
  			void SetLeaseSetUpdated (bool post) override;
  
