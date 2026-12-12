@@ -13,6 +13,7 @@
 #include <bazarish/Limits.hpp>
 #include <bazarish/Log.hpp>
 #include <bazarish/RegistryAnchors.hpp>
+#include <bazarish/SealedPeer.hpp>
 
 #include <nlohmann/json.hpp>
 
@@ -21,6 +22,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <thread>
 #include <stdexcept>
@@ -286,6 +288,20 @@ std::optional<Bytes> askRegistryHost(bazarish::i2p::Endpoint& endpoint, const st
     return Bytes(response->body.begin(), response->body.end());
 }
 
+std::optional<Bytes> askRegistryPeer(bazarish::i2p::Endpoint& endpoint, peer::Client& peers, const std::string& addressText,
+    const std::string& method, const std::string& target, const Bytes& body)
+{
+    const std::optional<tunnel::Response> answer = peers.ask(peer::parseAddress(addressText),
+        peer::requestFor(method, target, body),
+        [&endpoint](const std::string& host, const std::string& rawMethod, const std::string& path, const Bytes& rawBody) {
+            return askRegistryHost(endpoint, host, rawMethod, path, rawBody);
+        });
+    if (!answer.has_value() || answer->status != kI2pHttpOk) {
+        return std::nullopt;
+    }
+    return answer->body;
+}
+
 }  // namespace
 
 registry::RegistryLink registryLinkOverI2p(
@@ -293,14 +309,16 @@ registry::RegistryLink registryLinkOverI2p(
 {
     const std::shared_ptr<bazarish::i2p::Endpoint> reader
         = takeThrowawayDest(router, privacy, accountLabel, std::string(), kRegistryLabel);
+    const auto cards = std::make_shared<peer::Client>(
+        router.backend() == bazarish::i2p::Backend::eGateway ? peer::Padding::eBuckets : peer::Padding::eNone);
     registry::RegistryLink link;
-    link.get = [reader](const std::string& host, const std::string& target) {
-        return askRegistryHost(*reader, host, "GET", target, {});
+    link.get = [reader, cards](const std::string& address, const std::string& target) {
+        return askRegistryPeer(*reader, *cards, address, "GET", target, {});
     };
-    link.postSealed = [&router, privacy, accountLabel](const Bytes& sealed) {
+    link.postSealed = [&router, privacy, accountLabel, cards](const Bytes& sealed) {
         const std::shared_ptr<bazarish::i2p::Endpoint> writer
             = takeThrowawayDest(router, privacy, accountLabel, registry::kMasterAddress, kRegistryLabel);
-        return askRegistryHost(*writer, registry::kMasterAddress, "POST", kRegistrySealedPath, sealed);
+        return askRegistryPeer(*writer, *cards, registry::masterPeerAddress(), "POST", kRegistrySealedPath, sealed);
     };
     link.readHosts = registry::builtInHosts();
     link.relayHosts.assign(std::begin(registry::kRelayAddresses), std::end(registry::kRelayAddresses));

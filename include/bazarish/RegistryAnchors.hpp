@@ -55,10 +55,14 @@ inline constexpr char kRootPqHex[] =
 
 // The master's public address, a plain b32 of an offline destination: reads go to it and to the relays, writes only to it.
 inline constexpr char kMasterAddress[] = "alias3huye47ahu2as5grktyc75w5wqr45elavek52t72vcooy3a.b32.i2p";
-inline constexpr const char* kRelayAddresses[] = {"5pxm6cy6qn5etjkeu6h7dcnqfinilsm5vycww6xx6pe6mkwevava.b32.i2p",
-    "73qwqi6o6vef4aryeaeaqatuczderqzeho33tbmqaawywaaaantq.b32.i2p"};
+inline constexpr char kMasterFingerprint[] = "pkv2cseuz2y52dgqc5ayvgbsumjwypuga72fvfilgdfakudbun7a";
+inline constexpr const char* kRelayAddresses[] = {
+    "wbjrfmwgawh5mh42hjm3xe7ohrnewahr32scqa7ccangcdnrgkdq.b32.i2p#k4gfuaetu5gvhg3d4dftuz5eisdh4h6lhueu6vzzv7bbix3oa6wa",
+    "3rsgmfdtfqh25rjwg6zhub2xbsu2qe26fpgjdljpflu2qvqeb2vq.b32.i2p#err4avoamzlkr2fqtecmmeb5qdanovc53ujhf57vmqdizzdomkeq"};
 
 OwnerKey builtInRoot();
+std::string masterPeerAddress();
+// The master first, then the relays, each as <host>#<fingerprint>.
 std::vector<std::string> builtInHosts();
 
 }  // namespace bazarish::registry

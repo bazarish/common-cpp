@@ -1,5 +1,6 @@
 // Bazarish project (c) 2026
 #include "bazarish/SealedPeer.hpp"
+#include "bazarish/RegistryAnchors.hpp"
 
 #include "TestUtil.hpp"
 
@@ -48,6 +49,15 @@ try {
         CHECK_THROWS(peer::parseAddress(host));
         CHECK_THROWS(peer::parseAddress("#" + fingerprint));
         CHECK_THROWS(peer::parseAddress(host + "#short"));
+    }
+
+    {
+        const std::vector<std::string> hosts = registry::builtInHosts();
+        CHECK(hosts.front() == registry::masterPeerAddress());
+        CHECK(peer::parseAddress(hosts.front()).host == registry::kMasterAddress);
+        for (const std::string& anchor : hosts) {
+            CHECK(peer::parseAddress(anchor).host.ends_with(".b32.i2p"));
+        }
     }
 
     {
