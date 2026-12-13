@@ -97,7 +97,8 @@ file here.
   name; `TorrentsTunnel::AddTorrent(std::shared_ptr<Torrent>)`, so all of them are set
   before the files open; `Torrent::SetSequential` and `Torrent::GetCompletePrefix`, so
   a media file is read while it arrives, its pieces asked for only a few past the first one
-  missing; `TorrentsDHT::AddPeer`, a peer known without
+  missing; `TorrentsDHT::GetPeersAndAnnounce` for a bare info hash, the peers found handed to a
+  callback, so a service announces where it is without a torrent; `TorrentsDHT::AddPeer`, a peer known without
   its announce; `TorrentsDHT::Export` and `TorrentsDHT::Import`, the port and nodes
   handed to and taken from the embedder, which keeps them in place of a DHT file;
   `TorrentStorage`, a torrent's bytes read and written at the torrent offset somewhere

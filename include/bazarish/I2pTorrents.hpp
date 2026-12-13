@@ -135,6 +135,9 @@ public:
     virtual Bytes dhtState() const = 0;
     // This host's DHT tells anyone asking that peer holds the torrent.
     virtual void addDhtPeer(const TorrentHash& infoHash, const std::string& peer) = 0;
+    virtual void pingDhtNode(const DhtNode& node) = 0;
+    // found runs on a router thread, once per batch of b32 hosts.
+    virtual void announceAndFind(const TorrentHash& infoHash, std::function<void(std::vector<std::string>)> found) = 0;
     virtual std::vector<TorrentState> states() const = 0;
     // Empty until the torrent's info is in.
     virtual Bytes torrentFile(const TorrentHash& infoHash) const = 0;

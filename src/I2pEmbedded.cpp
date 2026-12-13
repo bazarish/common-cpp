@@ -1171,6 +1171,8 @@ public:
     ReseedState reseedState() const override;
     std::shared_ptr<backend::EndpointBackend> createEndpoint(const EndpointConfig& config) override;
     std::shared_ptr<TorrentHost> openTorrents(const TorrentHostConfig& config, const Keys& keys) override;
+    std::shared_ptr<TorrentHost> openTorrentsOn(
+        const TorrentHostConfig& config, const backend::EndpointBackend& endpoint) override;
     void retagTorrents(const TorrentHost& host, std::string label, std::string accountLabel) override;
     void retagEndpoint(const backend::EndpointBackend& endpoint, std::string label,
         std::string accountLabel) override;
@@ -1875,7 +1877,7 @@ std::shared_ptr<TorrentHost> EmbeddedRouter::openTorrents(const TorrentHostConfi
     }
     auto dest = std::make_shared<i2pd::client::ClientDestination>(
         lane->next(), parseKeys(keys.blob()), true, &params);
-    std::shared_ptr<TorrentHost> host = makeEmbeddedTorrentHost(dest, config, std::move(lane));
+    std::shared_ptr<TorrentHost> host = makeEmbeddedTorrentHost(dest, config, std::move(lane), true);
     {
         std::lock_guard<std::mutex> lock(destsMutex);
         std::erase_if(dests, [](const DestEntry& entry) { return entry.dest.expired(); });
@@ -1883,6 +1885,27 @@ std::shared_ptr<TorrentHost> EmbeddedRouter::openTorrents(const TorrentHostConfi
             bazarish::i2p::routingHost(keys.publicBase64(), false), true});
     }
     return host;
+}
+
+std::shared_ptr<TorrentHost> EmbeddedRouter::openTorrentsOn(
+    const TorrentHostConfig& config, const backend::EndpointBackend& endpoint)
+{
+    const auto* const embedded = dynamic_cast<const EmbeddedEndpoint*>(&endpoint);
+    if (embedded == nullptr || embedded->dest == nullptr) {
+        throw std::logic_error("bazarish::i2p: not an endpoint of this router");
+    }
+    if (embedded->hostAddress != bazarish::i2p::routingHost(embedded->publicDestination, false)) {
+        throw std::logic_error("bazarish::i2p: a DHT announces an unblinded destination only");
+    }
+    std::shared_ptr<IoService> lane;
+    {
+        const std::lock_guard<std::mutex> lock(lifecycleMutex);
+        if (!started) {
+            throw std::runtime_error("bazarish::i2p: the engine is not running");
+        }
+        lane = io;
+    }
+    return makeEmbeddedTorrentHost(embedded->dest, config, std::move(lane), false);
 }
 
 void EmbeddedRouter::retagTorrents(const TorrentHost& host, std::string label, std::string accountLabel)

@@ -160,12 +160,15 @@ Result onService(i2pd::torrents::TorrentsTunnel& tunnel, Work work)
 class EmbeddedTorrentHost final : public TorrentHost {
 public:
     EmbeddedTorrentHost(std::shared_ptr<i2pd::client::ClientDestination> dest,
-        const TorrentHostConfig& config, std::shared_ptr<const void> lanes)
+        const TorrentHostConfig& config, std::shared_ptr<const void> lanes, const bool ownsDestination)
         : lanes_(std::move(lanes))
         , dest_(std::move(dest))
         , host_(dest_->GetIdentHash().ToBase32() + std::string(kB32Suffix))
+        , ownsDestination_(ownsDestination)
     {
-        dest_->Start();
+        if (ownsDestination_) {
+            dest_->Start();
+        }
         std::string trackers;
         for (const std::string& tracker : config.trackers) {
             trackers += trackers.empty() ? tracker : "," + tracker;
@@ -332,6 +335,38 @@ public:
         });
     }
 
+    void pingDhtNode(const DhtNode& node) override
+    {
+        requireRunning();
+        const i2pd::data::IdentHash ident = *identsOf({node.host}).begin();
+        const std::shared_ptr<i2pd::torrents::TorrentsTunnel> tunnel = tunnel_;
+        boost::asio::post(tunnel->GetService(), [tunnel, ident, port = node.port]() {
+            if (const std::unique_ptr<i2pd::torrents::TorrentsDHT>& dht = tunnel->GetDHT(); dht != nullptr) {
+                dht->SendPingQuery(ident, port);
+            }
+        });
+    }
+
+    void announceAndFind(const TorrentHash& infoHash, std::function<void(std::vector<std::string>)> found) override
+    {
+        requireRunning();
+        const std::shared_ptr<i2pd::torrents::TorrentsTunnel> tunnel = tunnel_;
+        boost::asio::post(tunnel->GetService(), [tunnel, hash = toI2pd(infoHash), found = std::move(found)]() {
+            const std::unique_ptr<i2pd::torrents::TorrentsDHT>& dht = tunnel->GetDHT();
+            if (dht == nullptr) {
+                return;
+            }
+            dht->GetPeersAndAnnounce(hash, [found](const std::unordered_set<i2pd::data::IdentHash>& peers) {
+                std::vector<std::string> hosts;
+                hosts.reserve(peers.size());
+                for (const i2pd::data::IdentHash& peer : peers) {
+                    hosts.push_back(peer.ToBase32() + std::string(kB32Suffix));
+                }
+                found(std::move(hosts));
+            });
+        });
+    }
+
     std::vector<TorrentState> states() const override
     {
         requireRunning();
@@ -436,6 +471,11 @@ public:
         if (dest_ == nullptr) {
             return;
         }
+        if (!ownsDestination_) {
+            tunnel_.reset();
+            dest_.reset();
+            return;
+        }
         // i2pd stops a destination on its own thread; the objects live until that work is done.
         const std::shared_ptr<i2pd::client::ClientDestination> closing = std::move(dest_);
         const std::shared_ptr<i2pd::torrents::TorrentsTunnel> tunnel = std::move(tunnel_);
@@ -458,6 +498,7 @@ private:
     const std::shared_ptr<const void> lanes_;
     std::shared_ptr<i2pd::client::ClientDestination> dest_;
     std::string host_;
+    const bool ownsDestination_;
     std::shared_ptr<i2pd::torrents::TorrentsTunnel> tunnel_;
 };
 
@@ -488,9 +529,9 @@ void removeTorrentData(const TorrentData& data)
 }
 
 std::shared_ptr<TorrentHost> makeEmbeddedTorrentHost(std::shared_ptr<i2pd::client::ClientDestination> dest,
-    const TorrentHostConfig& config, std::shared_ptr<const void> lanes)
+    const TorrentHostConfig& config, std::shared_ptr<const void> lanes, const bool ownsDestination)
 {
-    return std::make_shared<EmbeddedTorrentHost>(std::move(dest), config, std::move(lanes));
+    return std::make_shared<EmbeddedTorrentHost>(std::move(dest), config, std::move(lanes), ownsDestination);
 }
 
 std::string torrentHashText(const TorrentHash& infoHash)

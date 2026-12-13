@@ -400,6 +400,16 @@ void GatewayTorrentHost::addDhtPeer(const TorrentHash& infoHash, const std::stri
     ask(gateway::FrameType::eTorrentDhtPeer, {{"infohash", torrentHashText(infoHash)}, {"peer", peer}});
 }
 
+void GatewayTorrentHost::pingDhtNode(const DhtNode&)
+{
+    throw std::logic_error("a gateway runs no DHT lookups for its client");
+}
+
+void GatewayTorrentHost::announceAndFind(const TorrentHash&, std::function<void(std::vector<std::string>)>)
+{
+    throw std::logic_error("a gateway runs no DHT lookups for its client");
+}
+
 std::string GatewayTorrentHost::host() const
 {
     const std::lock_guard<std::mutex> lock(mutex_);

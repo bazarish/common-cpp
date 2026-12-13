@@ -499,6 +499,8 @@ public:
     std::shared_ptr<TorrentHost> openTorrents(const TorrentHostConfig& config, const Keys& keys);
     // Under keys the transport picks: a gateway hands out a host it opened ahead.
     OpenedTorrents openTorrents(const TorrentHostConfig& config);
+    // Refused unless capabilities().torrents and endpoint is unblinded.
+    std::shared_ptr<TorrentHost> openTorrentsOn(const TorrentHostConfig& config, const Endpoint& endpoint);
     void retagTorrents(const TorrentHost& host, std::string label, std::string accountLabel);
     void retagEndpoint(const Endpoint& endpoint, std::string label, std::string accountLabel);
 

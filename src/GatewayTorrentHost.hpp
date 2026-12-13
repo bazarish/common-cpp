@@ -55,6 +55,8 @@ public:
     std::optional<DhtNode> dhtNode() const override;
     Bytes dhtState() const override;
     void addDhtPeer(const TorrentHash& infoHash, const std::string& peer) override;
+    void pingDhtNode(const DhtNode& node) override;
+    void announceAndFind(const TorrentHash& infoHash, std::function<void(std::vector<std::string>)> found) override;
     std::vector<TorrentState> states() const override;
     Bytes torrentFile(const TorrentHash& infoHash) const override;
     void remove(const TorrentHash& infoHash, bool deleteData) override;
