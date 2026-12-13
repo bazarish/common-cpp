@@ -64,6 +64,17 @@ constexpr std::chrono::milliseconds kSlowStretch{200};
 
 namespace {
 
+void checkBotHosts(const nlohmann::json& hosts)
+{
+    if (!hosts.is_array()) {
+        throw std::invalid_argument("bot hosts are a list");
+    }
+    for (const nlohmann::json& entry : hosts) {
+        validateB33I2pHost(entry.at("host").get<std::string>());
+        static_cast<void>(entry.at("name").get<std::string>());
+    }
+}
+
 constexpr std::size_t kPassPrefixChars = 12;
 
 constexpr char kStateClockKey[] = "state-clock";
@@ -5868,6 +5879,18 @@ std::vector<IncomingMessage> Session::takeIn(
                             }
                             message.text = name_;
                         }
+                    } else if (type == kTypeDeviceBotHosts) {
+                        message.contentType = type;
+                        if (message.fromFingerprint == fingerprint() && isPrimary()
+                            && newerState(type, message.sentAt)) {
+                            try {
+                                const nlohmann::json hosts = body.at("hosts");
+                                checkBotHosts(hosts);
+                                message.text = hosts.dump();
+                            } catch (const std::exception& error) {
+                                log::info("a device's bot hosts were not taken: {}", error.what());
+                            }
+                        }
                     } else if (type == "device.account-prefs") {
                         if (message.fromFingerprint == fingerprint()
                             && newerState(type, message.sentAt)) {
@@ -7646,6 +7669,17 @@ void Session::presenceStoppedTyping(const std::string& peerFingerprint)
     if (presence_) {
         presence_->stoppedTyping(peerFingerprint);
     }
+}
+
+void Session::syncBotHosts(const nlohmann::json& hosts)
+{
+    requirePrimary("manage a bot host");
+    checkBotHosts(hosts);
+    static_cast<void>(newerState(kTypeDeviceBotHosts, nowMillis()));
+    sendSelf({
+        {"type", kTypeDeviceBotHosts},
+        {"hosts", hosts},
+    });
 }
 
 void Session::syncAccountPrefsToSelf()
