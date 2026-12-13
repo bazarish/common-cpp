@@ -2,6 +2,8 @@
 #include "bazarish/CatalogWire.hpp"
 
 #include "bazarish/Crypto.hpp"
+#include "bazarish/I2pAddress.hpp"
+#include "bazarish/Trackers.hpp"
 
 #include "TestUtil.hpp"
 
@@ -45,6 +47,16 @@ void checkTrackerAnswer()
     CHECK_THROWS(announcedPeers(bytes("d5:peers40:short")));
     CHECK_THROWS(announcedPeers(bytes("d5:peersl")));
     CHECK_THROWS(announcedPeers(bytes("")));
+}
+
+void checkTrackers()
+{
+    const std::vector<catalog::Tracker> parsed = catalog::trackers();
+    CHECK(parsed.size() == kTrackers.size());
+    for (std::size_t i = 0; i < parsed.size(); ++i) {
+        CHECK(isB32I2pHost(parsed[i].host));
+        CHECK("http://" + parsed[i].host + parsed[i].path == kTrackers[i]);
+    }
 }
 
 void checkAnnounceTarget()
@@ -129,6 +141,7 @@ void checkQueryTerms()
 int main()
 try {
     checkTrackerAnswer();
+    checkTrackers();
     checkAnnounceTarget();
     checkRoundTrips();
     checkQueryTerms();

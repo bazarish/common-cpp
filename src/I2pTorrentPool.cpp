@@ -10,7 +10,7 @@ TorrentHostConfig publicTorrentShape(std::string label)
     TorrentHostConfig config;
     config.label = std::move(label);
     config.dht = true;
-    config.trackers.assign(kPublicTorrentTrackers.begin(), kPublicTorrentTrackers.end());
+    config.trackers.assign(kTrackers.begin(), kTrackers.end());
     return config;
 }
 

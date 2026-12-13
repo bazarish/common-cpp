@@ -2,6 +2,7 @@
 #pragma once
 
 #include "bazarish/I2p.hpp"
+#include "bazarish/Trackers.hpp"
 
 #include <array>
 #include <cstddef>
@@ -22,14 +23,6 @@ using TorrentHash = std::array<std::uint8_t, kInfoHashBytes>;
 
 // i2pd keeps a torrent's data under this suffix until it is whole.
 inline constexpr std::string_view kTorrentPartSuffix = ".part";
-
-// The trackers i2pd-android offers, by b32: the embedded router keeps no address book.
-inline constexpr std::array<std::string_view, 4> kPublicTorrentTrackers{
-    "http://w7tpbzncbcocrqtwwm3nezhnnsw4ozadvi2hmvzdhrqzfxfum7wa.b32.i2p/a",  // opentracker.dg2.i2p
-    "http://punzipidirfqspstvzpj6gb4tkuykqp6quurj6e23bgxcxhdoe7q.b32.i2p/a",  // opentracker.r4sas.i2p
-    "http://by7luzwhx733fhc5ug2o75dcaunblq2ztlshzd7qvptaoa73nqua.b32.i2p/a",  // opentracker.skank.i2p
-    "http://2rv2kch37xsn2fqdz6huyevq76njop4inumscnspklh3ufo7mkwa.b32.i2p/a",  // tracker.insulaocculta.i2p
-};
 
 // Transforms bytes at a torrent offset in place, the same call both ways.
 using TorrentCipherFn = std::function<void(std::uint64_t offset, ByteBuffer data)>;

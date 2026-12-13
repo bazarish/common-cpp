@@ -57,7 +57,7 @@ std::vector<std::string> nodesAtTrackers(i2p::Endpoint& endpoint, const peer::Ra
     const std::atomic<bool>& cancelled)
 {
     std::vector<std::string> addresses;
-    for (const catalog::Tracker& tracker : catalog::builtInTrackers()) {
+    for (const catalog::Tracker& tracker : catalog::trackers()) {
         if (cancelled) {
             break;
         }

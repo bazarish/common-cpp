@@ -1398,7 +1398,7 @@ std::vector<TorrentItem> TorrentShelf::items()
             bazarish::i2p::TorrentMagnet magnet;
             magnet.infoHash = bazarish::i2p::torrentHashFromText(entry->ticket.infoHash);
             magnet.name = entry->state.name.empty() ? item.name : entry->state.name;
-            magnet.trackers.assign(bazarish::i2p::kPublicTorrentTrackers.begin(), bazarish::i2p::kPublicTorrentTrackers.end());
+            magnet.trackers.assign(bazarish::kTrackers.begin(), bazarish::kTrackers.end());
             magnet.trackers.insert(magnet.trackers.end(), entry->trackers.begin(), entry->trackers.end());
             if (entry->host != nullptr && !entry->host->host().empty()) {
                 magnet.peers.push_back(entry->host->host());

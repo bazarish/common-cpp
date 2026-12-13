@@ -8,6 +8,7 @@
 #include "bazarish/PlainText.hpp"
 #include "bazarish/RegistryCbor.hpp"
 #include "bazarish/RegistryCodec.hpp"
+#include "bazarish/Trackers.hpp"
 
 #include <algorithm>
 #include <stdexcept>
@@ -495,9 +496,19 @@ std::vector<std::string> announcedPeers(const Bytes& body)
     return hosts;
 }
 
-std::vector<Tracker> builtInTrackers()
+std::vector<Tracker> trackers()
 {
-    return {};
+    constexpr std::string_view kScheme = "http://";
+    std::vector<Tracker> found;
+    for (const std::string_view url : kTrackers) {
+        const std::size_t pathAt = url.find('/', kScheme.size());
+        if (!url.starts_with(kScheme) || pathAt == std::string_view::npos) {
+            throw std::logic_error("a tracker is not an http announce URL");
+        }
+        found.push_back(Tracker{std::string(url.substr(kScheme.size(), pathAt - kScheme.size())),
+            std::string(url.substr(pathAt))});
+    }
+    return found;
 }
 
 std::vector<std::string> askTracker(
