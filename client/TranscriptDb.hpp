@@ -21,7 +21,7 @@ namespace bazarish::client {
 
 // Both front-ends read these numbers from the file.
 enum class DeliveryState : int {
-    ePreparing = 0,
+    eQueued = 0,
     eDelivering = 1,
     eAtRecipientServer = 2,
     eDelivered = 3,
