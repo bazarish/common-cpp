@@ -201,8 +201,10 @@ std::string kindName(const Kind kind)
 
 Bytes powDigest(const Bytes& fingerprintRaw, const std::uint64_t nonce)
 {
-    Bytes input(kPowDomain, kPowDomain + sizeof(kPowDomain) - 1);
-    input.insert(input.end(), fingerprintRaw.begin(), fingerprintRaw.end());
+    constexpr std::size_t kDomainBytes = sizeof(kPowDomain) - 1;
+    Bytes input(kDomainBytes + fingerprintRaw.size());
+    std::copy(kPowDomain, kPowDomain + kDomainBytes, input.begin());
+    std::copy(fingerprintRaw.begin(), fingerprintRaw.end(), input.begin() + kDomainBytes);
     appendBigEndian(input, nonce, kNonceBytes);
     return keyDigest(input);
 }
