@@ -2826,6 +2826,12 @@ std::shared_ptr<LoginSigner> Session::loginSigner() const
     return std::make_shared<LoginSigner>(Identity::fromPrivatePem(root_->privatePem()), accountLabel());
 }
 
+Bytes Session::issueCatalogListing(const catalog::ListingParts& parts) const
+{
+    requirePrimary("publish to the catalog");
+    return catalog::issueListing(*root_, parts);
+}
+
 Bytes Session::passIdFor(const std::string& peerFingerprint) const
 {
     return deliveryPass(deliverySecret_, peerFingerprint);

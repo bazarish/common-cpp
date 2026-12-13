@@ -24,6 +24,7 @@
 #include <bazarish/AccountKind.hpp>
 #include <bazarish/RegistryWallet.hpp>
 #include <bazarish/Bytes.hpp>
+#include <bazarish/Catalog.hpp>
 #include <bazarish/Clock.hpp>
 #include <bazarish/Crypto.hpp>
 #include <bazarish/Devices.hpp>
@@ -594,6 +595,7 @@ public:
     std::string signLogin(const std::string& challenge) const;
 
     std::shared_ptr<LoginSigner> loginSigner() const;
+    Bytes issueCatalogListing(const catalog::ListingParts& parts) const;
 
     void askDevicesForContacts();
 

@@ -86,6 +86,9 @@ struct CheckedListing {
     std::uint64_t aliasWeight = 0;
 };
 
+// The heads and proofs of parts.body.aliases from a registry's slot answers, one per alias in that order.
+void attachAliasProofs(ListingParts& parts, const std::vector<Bytes>& slotAnswers);
+
 CheckedListing checkListing(const Bytes& wire, const registry::OwnerKey& registryRoot, std::uint64_t now);
 
 std::uint64_t expiresAt(const ListingBody& body);

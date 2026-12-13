@@ -13,11 +13,6 @@ namespace bazarish::registry {
 
 namespace {
 
-std::string slotTarget(const SlotRef& slot)
-{
-    return "/api/slot/" + std::to_string(slot.length) + "/" + toHex(slot.id);
-}
-
 bool newer(const Head& a, const Head& b)
 {
     return a.epoch != b.epoch ? a.epoch > b.epoch : a.seq > b.seq;
@@ -56,6 +51,11 @@ std::vector<ProvenEntry> askAll(const std::vector<std::string>& hosts, const std
 }
 
 }  // namespace
+
+std::string slotTarget(const SlotRef& slot)
+{
+    return "/api/slot/" + std::to_string(slot.length) + "/" + toHex(slot.id);
+}
 
 CheckedHead checkSignedHead(const Bytes& bytes, const OwnerKey& root, const std::uint64_t now)
 {

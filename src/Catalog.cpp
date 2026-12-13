@@ -170,6 +170,30 @@ void checkAliases(const ListingBody& body, const Descriptor& invite, const std::
 
 }  // namespace
 
+void attachAliasProofs(ListingParts& parts, const std::vector<Bytes>& slotAnswers)
+{
+    if (slotAnswers.size() != parts.body.aliases.size()) {
+        throw std::invalid_argument("catalog: one slot answer per alias");
+    }
+    parts.heads.clear();
+    parts.proofs.clear();
+    for (const Bytes& answer : slotAnswers) {
+        const json value = registry::parseCanonicalCbor(answer);
+        const json& map = registry::requireMap(value, {"head", "proof"}, {"leaf"});
+        const Bytes head = registry::binaryOf(map, "head");
+        const auto held = std::find(parts.heads.begin(), parts.heads.end(), head);
+        const std::size_t index = static_cast<std::size_t>(held - parts.heads.begin());
+        if (held == parts.heads.end()) {
+            parts.heads.push_back(head);
+        }
+        AliasProof proof{index, map.at("proof"), std::nullopt};
+        if (map.contains("leaf")) {
+            proof.leaf = registry::binaryOf(map, "leaf");
+        }
+        parts.proofs.push_back(std::move(proof));
+    }
+}
+
 std::string kindName(const Kind kind)
 {
     return kind == Kind::eBot ? kKindBot : kKindGroup;

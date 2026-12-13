@@ -30,6 +30,8 @@ struct CheckedHead {
     HeadCert cert;
 };
 
+std::string slotTarget(const SlotRef& slot);
+
 CheckedHead checkSignedHead(const Bytes& bytes, const OwnerKey& root, std::uint64_t now);
 
 struct ProvenEntry {

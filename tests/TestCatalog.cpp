@@ -65,6 +65,33 @@ void checkRemoval(const Registry& registry)
     CHECK_THROWS(checkListing(issueListing(account.root, removal), registry.root(), kNow));
 }
 
+void checkAttachedProofs()
+{
+    Registry registry;
+    const Account account(kThirdAccount);
+    const AliasQuery tea{"tea"};
+    const AliasQuery worded{"greenteaclub", "leaf"};
+    registry.bind(tea, account.invite());
+    registry.bind(worded, account.invite());
+
+    ListingParts parts = account.parts();
+    parts.body.aliases = {tea, worded};
+    const Bytes sharedHead = registry.slotAnswer(tea, kNow);
+    attachAliasProofs(parts, {sharedHead, registry.slotAnswer(worded, kNow - 1)});
+    CHECK(parts.heads.size() == 2);
+    CHECK(parts.proofs[0].head == 0 && parts.proofs[1].head == 1);
+    CHECK(checkListing(issueListing(account.root, parts), registry.root(), kNow).aliasWeight
+        == aliasWeightOf(parts.body.aliases));
+
+    ListingParts sameHead = account.parts();
+    sameHead.body.aliases = {tea, tea};
+    attachAliasProofs(sameHead, {sharedHead, sharedHead});
+    CHECK(sameHead.heads.size() == 1 && sameHead.proofs[1].head == 0);
+
+    CHECK_THROWS(attachAliasProofs(parts, {sharedHead}));
+    CHECK_THROWS(attachAliasProofs(parts, {sharedHead, Bytes{0xff}}));
+}
+
 void checkAliases()
 {
     Registry registry;
@@ -190,6 +217,7 @@ try {
     checkPlainListing(registry);
     checkRemoval(registry);
     checkAliases();
+    checkAttachedProofs();
     checkOrder(registry);
     checkArrival(registry);
     return 0;

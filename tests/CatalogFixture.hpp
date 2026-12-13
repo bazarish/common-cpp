@@ -6,6 +6,7 @@
 #include "bazarish/Descriptor.hpp"
 #include "bazarish/KeyedSeal.hpp"
 #include "bazarish/RegistryBox.hpp"
+#include "bazarish/RegistryCbor.hpp"
 #include "bazarish/RegistryCodec.hpp"
 #include "bazarish/RegistryRules.hpp"
 #include "bazarish/RegistryTypes.hpp"
@@ -77,6 +78,16 @@ public:
             proof.leaf = found->second;
         }
         return proof;
+    }
+
+    Bytes slotAnswer(const AliasQuery& alias, const std::uint64_t time) const
+    {
+        const AliasProof pieces = proof(alias, 0);
+        nlohmann::json answer = {{"head", registry::binary(head(time))}, {"proof", pieces.proof}};
+        if (pieces.leaf.has_value()) {
+            answer["leaf"] = registry::binary(*pieces.leaf);
+        }
+        return registry::canonicalCbor(answer);
     }
 
 private:
