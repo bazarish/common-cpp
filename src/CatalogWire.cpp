@@ -27,6 +27,7 @@ using registry::textOf;
 constexpr char kCatalogHashLabel[] = "bazarish catalog v1";
 constexpr std::size_t kI2pHashBytes = 32;
 constexpr char kB32Suffix[] = ".b32.i2p";
+constexpr char kI2pSuffix[] = ".i2p";
 constexpr std::uint16_t kAnnouncedPort = 6881;
 constexpr std::chrono::seconds kDialTimeout{90};
 constexpr std::chrono::seconds kReadTimeout{120};
@@ -464,13 +465,14 @@ std::vector<std::string> queryTerms(const std::string_view query)
 }
 
 std::string announceTarget(const std::string& announcePath, const i2p::TorrentHash& infoHash, const Bytes& peerId,
-    const std::string_view event)
+    const std::string_view event, const std::string_view ownBase64)
 {
     std::string target = announcePath + (announcePath.find('?') == std::string::npos ? "?" : "&");
     target += "info_hash=" + percentBytes(Bytes(infoHash.begin(), infoHash.end()));
     target += "&peer_id=" + percentBytes(peerId);
     target += "&port=" + std::to_string(kAnnouncedPort);
     target += "&uploaded=0&downloaded=0&left=0&compact=1";
+    target += "&ip=" + percentEncode(std::string(ownBase64) + kI2pSuffix);
     if (!event.empty()) {
         target += "&event=" + std::string(event);
     }
@@ -520,7 +522,7 @@ std::vector<std::string> askTracker(
     }
     stream->setReadTimeout(kReadTimeout);
     const std::string request = buildI2pHttpRequest(
-        "GET", tracker.host, announceTarget(tracker.path, catalogHash(), peerId, event), {}, 0);
+        "GET", tracker.host, announceTarget(tracker.path, catalogHash(), peerId, event, endpoint.publicBase64()), {}, 0);
     stream->writeAll(viewOf(request));
     const I2pHttpResponse response = readI2pHttpResponse(*stream, kMaxTrackerAnswerBytes);
     if (response.status != kStatusOk) {

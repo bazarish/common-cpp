@@ -62,13 +62,14 @@ void checkTrackers()
 void checkAnnounceTarget()
 {
     const Bytes peerId(kInfoHashBytes, 'A');
-    const std::string target = announceTarget("/announce.php", catalogHash(), peerId, "stopped");
+    const std::string target = announceTarget("/announce.php", catalogHash(), peerId, "stopped", "Ab-~");
     CHECK(target.starts_with("/announce.php?info_hash=%"));
     CHECK(target.find("&peer_id=AAAAAAAAAAAAAAAAAAAA") != std::string::npos);
     CHECK(target.find("&compact=1") != std::string::npos);
+    CHECK(target.find("&ip=Ab-~.i2p&") != std::string::npos);
     CHECK(target.ends_with("&event=stopped"));
-    CHECK(announceTarget("/a?passkey=x", catalogHash(), peerId, "").starts_with("/a?passkey=x&info_hash="));
-    CHECK(announceTarget("/a", catalogHash(), peerId, "").find("event") == std::string::npos);
+    CHECK(announceTarget("/a?passkey=x", catalogHash(), peerId, "", "Ab-~").starts_with("/a?passkey=x&info_hash="));
+    CHECK(announceTarget("/a", catalogHash(), peerId, "", "Ab-~").find("event") == std::string::npos);
 
     const Bytes label = sha256(bytes("bazarish catalog v1"));
     const i2p::TorrentHash hash = catalogHash();

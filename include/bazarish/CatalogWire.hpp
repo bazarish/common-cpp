@@ -120,8 +120,9 @@ HelloAnswer decodeHelloAnswer(const Bytes& bytes);
 // Throws std::invalid_argument for a query the nodes refuse.
 std::vector<std::string> queryTerms(std::string_view query);
 
+// The announcer names itself by its full base64 destination: an I2P tracker hears only localhost.
 std::string announceTarget(const std::string& announcePath, const i2p::TorrentHash& infoHash, const Bytes& peerId,
-    std::string_view event);
+    std::string_view event, std::string_view ownBase64);
 // BEP 3 with BEP 23 compact peers, each a 32-byte destination hash on I2P.
 std::vector<std::string> announcedPeers(const Bytes& body);
 
