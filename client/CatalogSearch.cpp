@@ -194,7 +194,7 @@ CatalogSearch searchCatalogOverI2p(i2p::Router& router, const i2p::Privacy priva
         order[i] = i;
     }
     std::shuffle(order.begin(), order.end(), std::mt19937_64(std::random_device{}()));
-    order.resize(std::min(order.size(), catalog::kSearchNodes));
+    order.erase(order.begin() + static_cast<std::ptrdiff_t>(std::min(order.size(), catalog::kSearchNodes)), order.end());
 
     peer::Client client(router.backend() == i2p::Backend::eGateway ? peer::Padding::eBuckets : peer::Padding::eNone);
     std::vector<std::future<std::optional<catalog::SearchAnswer>>> asked;
