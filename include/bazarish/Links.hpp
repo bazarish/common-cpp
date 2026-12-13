@@ -11,6 +11,7 @@ inline constexpr char kUriScheme[] = "bazarish";
 // Everything after '#' stays in the browser: the site never receives a link's content.
 inline constexpr char kWebLinkPrefix[] = "https://bazari.sh/#";
 inline constexpr char kSchemeLinkPrefix[] = "bazarish://";
+inline constexpr char kBareWebLinkPrefix[] = "bazari.sh/#";
 
 inline constexpr char kInviteKind[] = "invite?";
 inline constexpr char kServerKind[] = "server?";
@@ -20,12 +21,18 @@ inline constexpr char kGatewayKind[] = "gateway?";
 inline constexpr char kBotHostKind[] = "bots?";
 inline constexpr char kGatewayLinkVersion[] = "1";
 
+// An address bar copies the web link without https://; Windows hands a scheme link over as kind/?query.
 inline std::string linkTail(const std::string_view link)
 {
-    for (const std::string_view prefix : {std::string_view(kWebLinkPrefix),
-             std::string_view(kSchemeLinkPrefix)}) {
+    for (const std::string_view prefix : {std::string_view(kWebLinkPrefix), std::string_view(kSchemeLinkPrefix),
+             std::string_view(kBareWebLinkPrefix)}) {
         if (link.size() > prefix.size() && link.substr(0, prefix.size()) == prefix) {
-            return std::string(link.substr(prefix.size()));
+            std::string tail(link.substr(prefix.size()));
+            const std::size_t query = tail.find('?');
+            if (query != std::string::npos && query > 0 && tail[query - 1] == '/') {
+                tail.erase(query - 1, 1);
+            }
+            return tail;
         }
     }
     return {};
