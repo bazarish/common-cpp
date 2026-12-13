@@ -130,6 +130,9 @@ struct Tracker {
     std::string path;
 };
 
+// Open I2P trackers that keep a swarm for any info hash.
+std::vector<Tracker> builtInTrackers();
+
 std::vector<std::string> askTracker(i2p::Endpoint& endpoint, const Tracker& tracker, std::string_view event);
 
 peer::RawAsk rawAskOver(std::shared_ptr<i2p::Endpoint> endpoint);

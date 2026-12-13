@@ -11,6 +11,7 @@
 #include <atomic>
 #include <condition_variable>
 #include <deque>
+#include <filesystem>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -61,6 +62,9 @@ struct NodeConfig {
     i2p::Keys destination;
     std::vector<Tracker> trackers;
 };
+
+// The node key and the node's I2P keys in one private file, made when missing.
+NodeConfig loadOrMakeNodeKeys(const std::filesystem::path& file);
 
 class CatalogNode {
 public:

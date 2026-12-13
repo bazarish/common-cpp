@@ -135,6 +135,17 @@ void checkReconcile(const Registry& registry)
     CHECK(reconcileWith(fresh.store, garbled, now).end == ReconcileEnd::eFailed);
 }
 
+void checkKeyFile()
+{
+    const std::filesystem::path file
+        = std::filesystem::temp_directory_path() / ("bazarish-node-key-" + toHex(randomBytes(kFileTagBytes)));
+    const NodeConfig made = loadOrMakeNodeKeys(file);
+    const NodeConfig loaded = loadOrMakeNodeKeys(file);
+    std::filesystem::remove(file);
+    CHECK(made.key->identity.fingerprint() == loaded.key->identity.fingerprint());
+    CHECK(made.destination.publicBase64() == loaded.destination.publicBase64());
+}
+
 }  // namespace
 
 int main()
@@ -142,6 +153,7 @@ try {
     const Registry registry;
     checkApi(registry);
     checkReconcile(registry);
+    checkKeyFile();
     return 0;
 } catch (...) {
     return testutil::failed();

@@ -4,6 +4,9 @@
 #include "bazarish/HttpResponses.hpp"
 #include "bazarish/I2pAddress.hpp"
 #include "bazarish/Log.hpp"
+#include "bazarish/PrivateFile.hpp"
+#include "bazarish/JsonRead.hpp"
+#include "bazarish/RegistryCodec.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -22,6 +25,8 @@ constexpr int kStatusBadRequest = 400;
 constexpr int kStatusUnavailable = 503;
 constexpr std::size_t kMaxPending = kMaxPeers;
 constexpr std::chrono::seconds kReadyWait{30};
+constexpr char kNodeField[] = "node";
+constexpr char kDestinationField[] = "i2p";
 
 class Slot {
 public:
@@ -100,6 +105,22 @@ i2p::EndpointConfig nodeEndpoint(const i2p::Keys& keys)
 }
 
 }  // namespace
+
+NodeConfig loadOrMakeNodeKeys(const std::filesystem::path& file)
+{
+    if (!std::filesystem::exists(file)) {
+        NodeConfig made{std::make_shared<const peer::NodeKey>(peer::makeNodeKey()), i2p::Keys::generate(), {}};
+        const std::vector<std::uint8_t> encoded = nlohmann::json::to_cbor(
+            {{kNodeField, peer::nodeKeyPem(*made.key)}, {kDestinationField, registry::binary(made.destination.blob())}});
+        writePrivateFile(file, std::string(encoded.begin(), encoded.end()));
+        return made;
+    }
+    const nlohmann::json held = parseCbor(readFileBytes(file));
+    const auto& blob = held.at(kDestinationField).get_binary();
+    return NodeConfig{
+        std::make_shared<const peer::NodeKey>(peer::nodeKeyFromPem(held.at(kNodeField).get<std::string>())),
+        i2p::Keys::fromBlob(Bytes(blob.begin(), blob.end())), {}};
+}
 
 CatalogApi::CatalogApi(CatalogStore& store, Clock now, Self self)
     : store_(store), now_(std::move(now)), self_(std::move(self))

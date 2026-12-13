@@ -494,6 +494,11 @@ std::vector<std::string> announcedPeers(const Bytes& body)
     return hosts;
 }
 
+std::vector<Tracker> builtInTrackers()
+{
+    return {};
+}
+
 std::vector<std::string> askTracker(i2p::Endpoint& endpoint, const Tracker& tracker, const std::string_view event)
 {
     const std::unique_ptr<i2p::Stream> stream = endpoint.connect(tracker.host, kDialTimeout);
