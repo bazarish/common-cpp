@@ -326,7 +326,12 @@ std::uint64_t aliasWeightOf(const std::vector<AliasQuery>& aliases)
     return weight;
 }
 
-bool keptBefore(const CheckedListing& a, const CheckedListing& b)
+KeptKey keptKeyOf(const CheckedListing& listing)
+{
+    return KeptKey{listing.aliasWeight, listing.pow, listing.fingerprintRaw};
+}
+
+bool keptBefore(const KeptKey& a, const KeptKey& b)
 {
     if (a.aliasWeight != b.aliasWeight) {
         return a.aliasWeight > b.aliasWeight;
@@ -334,21 +339,21 @@ bool keptBefore(const CheckedListing& a, const CheckedListing& b)
     if (a.pow != b.pow) {
         return a.pow < b.pow;
     }
-    return a.fingerprintRaw < b.fingerprintRaw;
+    return a.account < b.account;
 }
 
-Arrival compareArrival(const CheckedListing& held, const CheckedListing& arrived)
+Arrival compareArrival(const Held& held, const CheckedListing& arrived)
 {
-    if (arrived.body.seq < held.body.seq) {
+    if (arrived.body.seq < held.seq) {
         return Arrival::eOlder;
     }
-    if (arrived.body.seq == held.body.seq) {
+    if (arrived.body.seq == held.seq) {
         if (arrived.hash == held.hash) {
             return Arrival::eSame;
         }
         return arrived.hash < held.hash ? Arrival::eNewer : Arrival::eOlder;
     }
-    if (!arrived.body.removed && arrived.body.issuedAt < held.body.issuedAt + kMinReissueSeconds) {
+    if (!arrived.body.removed && arrived.body.issuedAt < held.issuedAt + kMinReissueSeconds) {
         return Arrival::eTooSoon;
     }
     return Arrival::eNewer;

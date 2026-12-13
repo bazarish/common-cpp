@@ -91,11 +91,24 @@ CheckedListing checkListing(const Bytes& wire, const registry::OwnerKey& registr
 std::uint64_t expiresAt(const ListingBody& body);
 std::uint64_t aliasWeightOf(const std::vector<AliasQuery>& aliases);
 
+struct KeptKey {
+    std::uint64_t aliasWeight = 0;
+    Bytes pow;
+    Bytes account;
+};
+
+KeptKey keptKeyOf(const CheckedListing& listing);
 // Whether a stays when a full catalog has room for only one of the two.
-bool keptBefore(const CheckedListing& a, const CheckedListing& b);
+bool keptBefore(const KeptKey& a, const KeptKey& b);
+
+struct Held {
+    std::uint64_t seq = 0;
+    Bytes hash;
+    std::uint64_t issuedAt = 0;
+};
 
 enum class Arrival { eNewer, eSame, eOlder, eTooSoon };
 
-Arrival compareArrival(const CheckedListing& held, const CheckedListing& arrived);
+Arrival compareArrival(const Held& held, const CheckedListing& arrived);
 
 }  // namespace bazarish::catalog
