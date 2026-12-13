@@ -596,6 +596,7 @@ public:
 
     std::shared_ptr<LoginSigner> loginSigner() const;
     Bytes issueCatalogListing(const catalog::ListingParts& parts) const;
+    Bytes catalogKeyId() const;
 
     void askDevicesForContacts();
 

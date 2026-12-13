@@ -18,6 +18,7 @@
 #include "I2pRouter.hpp"
 #include "MailWaitGate.hpp"
 
+#include <bazarish/RegistryKeys.hpp>
 #include <bazarish/Address.hpp>
 #include <bazarish/Certificates.hpp>
 #include <bazarish/Clock.hpp>
@@ -2830,6 +2831,12 @@ Bytes Session::issueCatalogListing(const catalog::ListingParts& parts) const
 {
     requirePrimary("publish to the catalog");
     return catalog::issueListing(*root_, parts);
+}
+
+Bytes Session::catalogKeyId() const
+{
+    requirePrimary("publish to the catalog");
+    return registry::keyIdOf(registry::publicKeyOf(*root_));
 }
 
 Bytes Session::passIdFor(const std::string& peerFingerprint) const
