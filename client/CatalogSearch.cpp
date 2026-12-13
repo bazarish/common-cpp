@@ -169,7 +169,8 @@ std::vector<KnownNode> keepKnown(std::vector<KnownNode> known, const std::vector
         if (!held) {
             try {
                 static_cast<void>(peer::parseAddress(address));
-            } catch (const std::invalid_argument&) {
+            } catch (const std::invalid_argument& error) {
+                log::info("catalog: a node is named badly: {}", error.what());
                 continue;
             }
             known.push_back(KnownNode{address, 0});
