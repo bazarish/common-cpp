@@ -248,6 +248,8 @@ void CatalogNode::run(const std::stop_token& stop)
             return;
         }
     }
+    const std::optional<i2p::DhtNode> dht = torrents_ ? torrents_->dhtNode() : std::nullopt;
+    log::info("catalog: node {} is up, {}", address_, dht.has_value() ? "DHT on port " + std::to_string(dht->port) : "no DHT");
     for (const Peer& peer : store_.peers(kMaxPeers, now_())) {
         heard(peer::parseAddress(peer.address).host);
     }
