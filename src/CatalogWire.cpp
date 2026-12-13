@@ -34,7 +34,6 @@ constexpr std::chrono::seconds kReadTimeout{120};
 constexpr std::size_t kMaxAnswerBytes = 16 * 1024 * 1024;
 constexpr std::size_t kMaxTrackerAnswerBytes = 64 * 1024;
 constexpr int kStatusOk = 200;
-constexpr char kStoppedEvent[] = "stopped";
 
 json floorJson(const Floor& floor)
 {
@@ -472,7 +471,9 @@ std::string announceTarget(const std::string& announcePath, const i2p::TorrentHa
     target += "&peer_id=" + percentBytes(peerId);
     target += "&port=" + std::to_string(kAnnouncedPort);
     target += "&uploaded=0&downloaded=0&left=0&compact=1";
-    target += "&ip=" + percentEncode(std::string(ownBase64) + kI2pSuffix);
+    if (!ownBase64.empty()) {
+        target += "&ip=" + percentEncode(std::string(ownBase64) + kI2pSuffix);
+    }
     if (!event.empty()) {
         target += "&event=" + std::string(event);
     }
@@ -513,8 +514,10 @@ std::vector<Tracker> trackers()
     return found;
 }
 
-std::vector<std::string> askTracker(
-    i2p::Endpoint& endpoint, const Tracker& tracker, const std::string_view event, const Bytes& peerId)
+namespace {
+
+std::vector<std::string> askTracker(i2p::Endpoint& endpoint, const Tracker& tracker, const std::string_view event,
+    const Bytes& peerId, const std::string_view ownBase64)
 {
     const std::unique_ptr<i2p::Stream> stream = endpoint.connect(tracker.host, kDialTimeout);
     if (!stream) {
@@ -522,7 +525,7 @@ std::vector<std::string> askTracker(
     }
     stream->setReadTimeout(kReadTimeout);
     const std::string request = buildI2pHttpRequest(
-        "GET", tracker.host, announceTarget(tracker.path, catalogHash(), peerId, event, endpoint.publicBase64()), {}, 0);
+        "GET", tracker.host, announceTarget(tracker.path, catalogHash(), peerId, event, ownBase64), {}, 0);
     stream->writeAll(viewOf(request));
     const I2pHttpResponse response = readI2pHttpResponse(*stream, kMaxTrackerAnswerBytes);
     if (response.status != kStatusOk) {
@@ -531,16 +534,17 @@ std::vector<std::string> askTracker(
     return announcedPeers(Bytes(response.body.begin(), response.body.end()));
 }
 
+}  // namespace
+
+std::vector<std::string> joinTracker(
+    i2p::Endpoint& endpoint, const Tracker& tracker, const std::string_view event, const Bytes& peerId)
+{
+    return askTracker(endpoint, tracker, event, peerId, endpoint.publicBase64());
+}
+
 std::vector<std::string> peekTracker(i2p::Endpoint& endpoint, const Tracker& tracker)
 {
-    const Bytes peerId = randomBytes(kInfoHashBytes);
-    std::vector<std::string> hosts = askTracker(endpoint, tracker, "", peerId);
-    try {
-        static_cast<void>(askTracker(endpoint, tracker, kStoppedEvent, peerId));
-    } catch (const std::exception& error) {
-        log::info("catalog: tracker {} took no stop: {}", log::redact(tracker.host), error.what());
-    }
-    return hosts;
+    return askTracker(endpoint, tracker, "", randomBytes(kInfoHashBytes), {});
 }
 
 peer::RawAsk rawAskOver(std::shared_ptr<i2p::Endpoint> endpoint)

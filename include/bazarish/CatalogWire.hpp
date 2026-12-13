@@ -120,7 +120,7 @@ HelloAnswer decodeHelloAnswer(const Bytes& bytes);
 // Throws std::invalid_argument for a query the nodes refuse.
 std::vector<std::string> queryTerms(std::string_view query);
 
-// The announcer names itself by its full base64 destination: an I2P tracker hears only localhost.
+// An I2P tracker hears only localhost: a node joins the swarm by naming its base64 destination, a reader names none.
 std::string announceTarget(const std::string& announcePath, const i2p::TorrentHash& infoHash, const Bytes& peerId,
     std::string_view event, std::string_view ownBase64);
 // BEP 3 with BEP 23 compact peers, each a 32-byte destination hash on I2P.
@@ -133,9 +133,9 @@ struct Tracker {
 
 std::vector<Tracker> trackers();
 
-std::vector<std::string> askTracker(
+std::vector<std::string> joinTracker(
     i2p::Endpoint& endpoint, const Tracker& tracker, std::string_view event, const Bytes& peerId);
-// Asks for the swarm and leaves it at once, for a client that is no node.
+// Reads the swarm without joining it, for a client that is no node.
 std::vector<std::string> peekTracker(i2p::Endpoint& endpoint, const Tracker& tracker);
 
 peer::RawAsk rawAskOver(std::shared_ptr<i2p::Endpoint> endpoint);

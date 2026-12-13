@@ -290,7 +290,7 @@ void CatalogNode::announce(const bool first)
 {
     for (const Tracker& tracker : config_.trackers) {
         try {
-            for (const std::string& host : askTracker(*endpoint_, tracker, first ? kStartedEvent : "", peerId_)) {
+            for (const std::string& host : joinTracker(*endpoint_, tracker, first ? kStartedEvent : "", peerId_)) {
                 heard(host);
             }
         } catch (const std::exception& error) {

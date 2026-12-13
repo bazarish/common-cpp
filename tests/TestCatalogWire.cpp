@@ -70,6 +70,7 @@ void checkAnnounceTarget()
     CHECK(target.ends_with("&event=stopped"));
     CHECK(announceTarget("/a?passkey=x", catalogHash(), peerId, "", "Ab-~").starts_with("/a?passkey=x&info_hash="));
     CHECK(announceTarget("/a", catalogHash(), peerId, "", "Ab-~").find("event") == std::string::npos);
+    CHECK(announceTarget("/a", catalogHash(), peerId, "", "").find("&ip=") == std::string::npos);
 
     const Bytes label = sha256(bytes("bazarish catalog v1"));
     const i2p::TorrentHash hash = catalogHash();
