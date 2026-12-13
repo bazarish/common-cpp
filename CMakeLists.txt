@@ -271,6 +271,7 @@ if(BAZARISH_WITH_CLIENT)
         client/LoginSigner.cpp
         client/CallMedia.cpp
         client/PlayoutBuffer.cpp
+        client/CatalogSearch.cpp
         client/Client.cpp
         client/FailureCause.cpp
         client/FederationFetch.cpp
@@ -377,6 +378,7 @@ endif()
     bazarish_client_add_test(TestLongRestore)
     bazarish_client_add_test(TestWireLog)
     bazarish_client_add_test(TestSessionSchedule)
+    bazarish_client_add_test(TestCatalogSearch)
 endif()
 
 add_library(bazarish_test_util INTERFACE)

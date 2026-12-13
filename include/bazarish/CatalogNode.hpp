@@ -3,6 +3,7 @@
 
 #include "bazarish/CatalogStore.hpp"
 #include "bazarish/CatalogWire.hpp"
+#include "bazarish/Bytes.hpp"
 #include "bazarish/HttpServer.hpp"
 #include "bazarish/I2p.hpp"
 #include "bazarish/I2pFront.hpp"
@@ -92,6 +93,7 @@ private:
     const std::string address_;
     peer::Client client_{peer::Padding::eNone};
     const peer::RawAsk raw_;
+    const Bytes peerId_ = randomBytes(kInfoHashBytes);
     std::shared_ptr<i2p::TorrentHost> torrents_;
     CatalogApi api_;
     http::Server inner_;

@@ -32,6 +32,7 @@ constexpr std::chrono::seconds kReadTimeout{120};
 constexpr std::size_t kMaxAnswerBytes = 16 * 1024 * 1024;
 constexpr std::size_t kMaxTrackerAnswerBytes = 64 * 1024;
 constexpr int kStatusOk = 200;
+constexpr char kStoppedEvent[] = "stopped";
 
 json floorJson(const Floor& floor)
 {
@@ -499,7 +500,8 @@ std::vector<Tracker> builtInTrackers()
     return {};
 }
 
-std::vector<std::string> askTracker(i2p::Endpoint& endpoint, const Tracker& tracker, const std::string_view event)
+std::vector<std::string> askTracker(
+    i2p::Endpoint& endpoint, const Tracker& tracker, const std::string_view event, const Bytes& peerId)
 {
     const std::unique_ptr<i2p::Stream> stream = endpoint.connect(tracker.host, kDialTimeout);
     if (!stream) {
@@ -507,13 +509,25 @@ std::vector<std::string> askTracker(i2p::Endpoint& endpoint, const Tracker& trac
     }
     stream->setReadTimeout(kReadTimeout);
     const std::string request = buildI2pHttpRequest(
-        "GET", tracker.host, announceTarget(tracker.path, catalogHash(), randomBytes(kInfoHashBytes), event), {}, 0);
+        "GET", tracker.host, announceTarget(tracker.path, catalogHash(), peerId, event), {}, 0);
     stream->writeAll(viewOf(request));
     const I2pHttpResponse response = readI2pHttpResponse(*stream, kMaxTrackerAnswerBytes);
     if (response.status != kStatusOk) {
         throw std::runtime_error("the tracker answered " + std::to_string(response.status));
     }
     return announcedPeers(Bytes(response.body.begin(), response.body.end()));
+}
+
+std::vector<std::string> peekTracker(i2p::Endpoint& endpoint, const Tracker& tracker)
+{
+    const Bytes peerId = randomBytes(kInfoHashBytes);
+    std::vector<std::string> hosts = askTracker(endpoint, tracker, "", peerId);
+    try {
+        static_cast<void>(askTracker(endpoint, tracker, kStoppedEvent, peerId));
+    } catch (const std::exception& error) {
+        log::info("catalog: tracker {} took no stop: {}", log::redact(tracker.host), error.what());
+    }
+    return hosts;
 }
 
 peer::RawAsk rawAskOver(std::shared_ptr<i2p::Endpoint> endpoint)
