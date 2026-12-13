@@ -125,6 +125,12 @@ I2pFront::I2pFront(
     acceptThread_ = std::thread([this] { acceptLoop(); });
 }
 
+I2pFront::I2pFront(std::shared_ptr<i2p::Endpoint> endpoint, std::string localHost, const int localPort)
+    : localHost_(std::move(localHost)), localPort_(localPort), endpoint_(std::move(endpoint))
+{
+    acceptThread_ = std::thread([this] { acceptLoop(); });
+}
+
 I2pFront::~I2pFront()
 {
     stop();

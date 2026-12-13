@@ -15,6 +15,7 @@ namespace bazarish {
 class I2pFront {
 public:
     I2pFront(i2p::Router& router, const i2p::Keys& keys, std::string localHost, int localPort, bool blinded);
+    I2pFront(std::shared_ptr<i2p::Endpoint> endpoint, std::string localHost, int localPort);
     ~I2pFront();
     I2pFront(const I2pFront&) = delete;
     I2pFront& operator=(const I2pFront&) = delete;

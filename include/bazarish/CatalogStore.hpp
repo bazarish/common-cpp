@@ -40,9 +40,10 @@ public:
     bool wants(const Item& item) const;
 
     Summary summary() const;
-    std::vector<Item> items(const std::vector<std::size_t>& buckets) const;
-    std::vector<Bytes> listings(const std::vector<Bytes>& accounts) const;
-    std::vector<Found> search(const std::vector<std::string>& terms, std::size_t limit) const;
+    // Past now and the clock skew, so a peer never gets a listing its own clock already calls expired.
+    std::vector<Item> items(const std::vector<std::size_t>& buckets, std::uint64_t now) const;
+    std::vector<Bytes> listings(const std::vector<Bytes>& accounts, std::uint64_t now) const;
+    std::vector<Found> search(const std::vector<std::string>& terms, std::size_t limit, std::uint64_t now) const;
     std::size_t sweep(std::uint64_t now);
     std::size_t count() const;
 

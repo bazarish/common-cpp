@@ -60,17 +60,17 @@ void checkTakeAndSearch(const Registry& registry)
         CHECK(store.take(teaWire, kNow).taken);
         CHECK(store.count() == 2);
 
-        CHECK(store.search({"tea"}, kSearchResults).size() == 1);
-        CHECK(store.search({"BLI"}, kSearchResults).size() == 1);
-        CHECK(store.search({"chess", "night"}, kSearchResults).size() == 1);
-        CHECK(store.search({"chess", "green"}, kSearchResults).empty());
-        CHECK(store.search({"\"quoted"}, kSearchResults).empty());
+        CHECK(store.search({"tea"}, kSearchResults, kNow).size() == 1);
+        CHECK(store.search({"BLI"}, kSearchResults, kNow).size() == 1);
+        CHECK(store.search({"chess", "night"}, kSearchResults, kNow).size() == 1);
+        CHECK(store.search({"chess", "green"}, kSearchResults, kNow).empty());
+        CHECK(store.search({"\"quoted"}, kSearchResults, kNow).empty());
 
         const PublishAnswer soon = store.take(listingOf(tea, "Tea lovers", "Oolong", 2, kLater - 1), kLater - 1);
         CHECK(!soon.taken && soon.refused == kRefusedSoon);
         CHECK(store.take(listingOf(tea, "TEA LOVERS", "Oolong", 2, kLater), kLater).taken);
-        CHECK(store.search({"green"}, kSearchResults).empty());
-        const std::vector<Found> renamedSame = store.search({"oolong"}, kSearchResults);
+        CHECK(store.search({"green"}, kSearchResults, kNow).empty());
+        const std::vector<Found> renamedSame = store.search({"oolong"}, kSearchResults, kNow);
         CHECK(renamedSame.size() == 1 && renamedSame[0].age == kNow);
 
         const PublishAnswer stale = store.take(teaWire, kLater);
@@ -80,13 +80,13 @@ void checkTakeAndSearch(const Registry& registry)
 
         CHECK(store.take(listingOf(tea, "Coffee lovers", "Oolong", 3, kLater + kMinReissueSeconds),
             kLater + kMinReissueSeconds).taken);
-        const std::vector<Found> renamed = store.search({"coffee"}, kSearchResults);
+        const std::vector<Found> renamed = store.search({"coffee"}, kSearchResults, kNow);
         CHECK(renamed.size() == 1 && renamed[0].age == kLater + kMinReissueSeconds);
     }
 
     CatalogStore reopened(guard.file, registry.root());
     CHECK(reopened.count() == 2);
-    CHECK(reopened.search({"coffee"}, kSearchResults).size() == 1);
+    CHECK(reopened.search({"coffee"}, kSearchResults, kNow).size() == 1);
 }
 
 void checkRemovalAndSweep(const Registry& registry)
@@ -101,7 +101,7 @@ void checkRemovalAndSweep(const Registry& registry)
     removal.body = ListingBody{Kind::eGroup, "", "", "", {}, 2, kNow + 1, true};
     CHECK(store.take(issueListing(tea.root, removal), kNow + 1).taken);
     CHECK(store.count() == 1);
-    CHECK(store.search({"tea"}, kSearchResults).empty());
+    CHECK(store.search({"tea"}, kSearchResults, kNow).empty());
     CHECK(store.sweep(kNow + kRemovalKeepSeconds) == 0);
     CHECK(store.sweep(kNow + 1 + kRemovalKeepSeconds) == 1);
     CHECK(store.count() == 0);
@@ -134,16 +134,19 @@ void checkReconciliation(const Registry& registry)
     CHECK(differ.size() == 1);
     CHECK(differ[0] == accountRaw(chess).front());
     std::vector<Bytes> wanted;
-    for (const Item& item : a.items(differ)) {
+    for (const Item& item : a.items(differ, kNow)) {
         if (b.wants(item)) {
             wanted.push_back(item.account);
         }
     }
     CHECK(wanted.size() == 1);
-    for (const Bytes& wire : a.listings(wanted)) {
+    for (const Bytes& wire : a.listings(wanted, kNow)) {
         CHECK(b.take(wire, kNow).taken);
     }
     CHECK(a.summary().buckets == b.summary().buckets);
+    CHECK(a.items(differ, kNow + kListingLifetimeSeconds - catalog::kClockSkewSeconds).empty());
+    CHECK(a.listings(wanted, kNow + kListingLifetimeSeconds - catalog::kClockSkewSeconds).empty());
+    CHECK(a.search({"tea"}, kSearchResults, kNow + kListingLifetimeSeconds).empty());
     CHECK(!b.wants(Item{accountRaw(tea), 1, Bytes(kBucketBytes, 0xff)}));
     CHECK(b.wants(Item{accountRaw(tea), 1, Bytes(kBucketBytes, 0)}));
     CHECK(b.wants(Item{accountRaw(tea), 2, Bytes(kBucketBytes, 0xff)}));
@@ -186,7 +189,7 @@ void checkFullCatalog()
     CHECK(store.count() == kSmallCapacity);
     const Summary summary = store.summary();
     CHECK(summary.floor.has_value() && summary.floor->weight == 0);
-    const std::vector<Found> top = store.search({"tea"}, kSearchResults);
+    const std::vector<Found> top = store.search({"tea"}, kSearchResults, kNow);
     CHECK(top.size() == 1);
 }
 

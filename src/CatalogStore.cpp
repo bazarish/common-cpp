@@ -382,13 +382,14 @@ Summary CatalogStore::summary() const
     return summary;
 }
 
-std::vector<Item> CatalogStore::items(const std::vector<std::size_t>& buckets) const
+std::vector<Item> CatalogStore::items(const std::vector<std::size_t>& buckets, const std::uint64_t now) const
 {
     const std::lock_guard<std::mutex> lock(mutex_);
     std::vector<Item> items;
     for (const std::size_t bucket : buckets) {
-        Statement inBucket(db_->handle.get(), "SELECT account, seq, hash FROM listings WHERE bucket = ?");
-        inBucket.bind(static_cast<std::uint64_t>(bucket));
+        Statement inBucket(
+            db_->handle.get(), "SELECT account, seq, hash FROM listings WHERE bucket = ? AND expires_at > ?");
+        inBucket.bind(static_cast<std::uint64_t>(bucket)).bind(now + kClockSkewSeconds);
         while (inBucket.row()) {
             items.push_back(Item{inBucket.bytes(0), inBucket.number(1), inBucket.bytes(2)});
         }
@@ -396,13 +397,13 @@ std::vector<Item> CatalogStore::items(const std::vector<std::size_t>& buckets) c
     return items;
 }
 
-std::vector<Bytes> CatalogStore::listings(const std::vector<Bytes>& accounts) const
+std::vector<Bytes> CatalogStore::listings(const std::vector<Bytes>& accounts, const std::uint64_t now) const
 {
     const std::lock_guard<std::mutex> lock(mutex_);
     std::vector<Bytes> listings;
     for (const Bytes& account : accounts) {
-        Statement wire(db_->handle.get(), "SELECT wire FROM listings WHERE account = ?");
-        wire.bind(account);
+        Statement wire(db_->handle.get(), "SELECT wire FROM listings WHERE account = ? AND expires_at > ?");
+        wire.bind(account).bind(now + kClockSkewSeconds);
         if (wire.row()) {
             listings.push_back(wire.bytes(0));
         }
@@ -410,7 +411,8 @@ std::vector<Bytes> CatalogStore::listings(const std::vector<Bytes>& accounts) co
     return listings;
 }
 
-std::vector<Found> CatalogStore::search(const std::vector<std::string>& terms, const std::size_t limit) const
+std::vector<Found> CatalogStore::search(
+    const std::vector<std::string>& terms, const std::size_t limit, const std::uint64_t now) const
 {
     std::string match;
     for (const std::string& term : terms) {
@@ -419,8 +421,9 @@ std::vector<Found> CatalogStore::search(const std::vector<std::string>& terms, c
     const std::lock_guard<std::mutex> lock(mutex_);
     Statement found(db_->handle.get(),
         "SELECT listings.wire, listings.first_seen FROM words JOIN listings ON listings.id = words.rowid"
-        " WHERE words MATCH ? ORDER BY listings.weight DESC, listings.first_seen, listings.pow, random() LIMIT ?");
-    found.bind(match).bind(static_cast<std::uint64_t>(std::min(limit, kSearchResults)));
+        " WHERE words MATCH ? AND listings.expires_at > ?"
+        " ORDER BY listings.weight DESC, listings.first_seen, listings.pow, random() LIMIT ?");
+    found.bind(match).bind(now).bind(static_cast<std::uint64_t>(std::min(limit, kSearchResults)));
     std::vector<Found> results;
     while (found.row()) {
         results.push_back(Found{found.bytes(0), found.number(1)});
