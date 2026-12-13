@@ -123,6 +123,13 @@ Bytes issueCard(const NodeKey& key)
         {{"v", kCardVersion}, {"kind", kCardKind}, {"sealing", toBase64(key.sealing.publicDer())}}, key.identity);
 }
 
+std::string cardFingerprint(const Bytes& card)
+{
+    const std::string fingerprint = hybrid::verifyJson(card).identityFingerprint;
+    (void)cardSealingKey(card, fingerprint);
+    return fingerprint;
+}
+
 Key cardSealingKey(const Bytes& card, const std::string& fingerprint)
 {
     const hybrid::VerifiedJson verified = hybrid::verifyJson(card);

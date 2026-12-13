@@ -49,6 +49,8 @@ NodeKey nodeKeyFromPem(const std::string& pem);
 
 Bytes issueCard(const NodeKey& key);
 Key cardSealingKey(const Bytes& card, const std::string& fingerprint);
+// The fingerprint a node card is signed by, for a node found by its host alone.
+std::string cardFingerprint(const Bytes& card);
 
 enum class Padding { eNone, eBuckets };
 
