@@ -20,6 +20,7 @@ inline constexpr char kSignKind[] = "sign?";
 inline constexpr char kGatewayKind[] = "gateway?";
 inline constexpr char kBotHostKind[] = "bots?";
 inline constexpr char kGatewayAdminKind[] = "gatewayadmin?";
+inline constexpr char kServerAdminKind[] = "serveradmin?";
 inline constexpr char kGatewayLinkVersion[] = "1";
 
 // An address bar copies the web link without https://; Windows hands a scheme link over as kind/?query.
