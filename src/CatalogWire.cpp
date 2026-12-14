@@ -63,21 +63,6 @@ Bytes bytesOf(const json& value)
     return Bytes(value.get_binary().begin(), value.get_binary().end());
 }
 
-json dhtJson(const i2p::DhtNode& node)
-{
-    return {{"host", node.host}, {"port", node.port}};
-}
-
-i2p::DhtNode dhtFrom(const json& value)
-{
-    const json& map = requireMap(value, {"host", "port"});
-    const std::uint64_t port = numberOf(map, "port");
-    if (port == 0 || port > UINT16_MAX) {
-        throw std::invalid_argument("a DHT port is 1 to 65535");
-    }
-    return i2p::DhtNode{textOf(map, "host"), static_cast<std::uint16_t>(port)};
-}
-
 json textList(const std::vector<std::string>& texts)
 {
     json list = json::array();
@@ -397,42 +382,26 @@ SearchAnswer decodeSearchAnswer(const Bytes& bytes)
 
 Bytes encodeHello(const Hello& hello)
 {
-    json value = {{"address", hello.address}};
-    if (hello.dht.has_value()) {
-        value["dht"] = dhtJson(*hello.dht);
-    }
-    return registry::canonicalCbor(value);
+    return registry::canonicalCbor(json{{"address", hello.address}});
 }
 
 Hello decodeHello(const Bytes& bytes)
 {
     const json value = registry::parseCanonicalCbor(bytes);
-    const json& map = requireMap(value, {"address"}, {"dht"});
-    Hello hello{textOf(map, "address"), std::nullopt};
-    if (map.contains("dht")) {
-        hello.dht = dhtFrom(map.at("dht"));
-    }
-    return hello;
+    const json& map = requireMap(value, {"address"});
+    return Hello{textOf(map, "address")};
 }
 
 Bytes encodeHelloAnswer(const HelloAnswer& answer)
 {
-    json value = {{"nodes", textList(answer.nodes)}};
-    if (answer.dht.has_value()) {
-        value["dht"] = dhtJson(*answer.dht);
-    }
-    return registry::canonicalCbor(value);
+    return registry::canonicalCbor(json{{"nodes", textList(answer.nodes)}});
 }
 
 HelloAnswer decodeHelloAnswer(const Bytes& bytes)
 {
     const json value = registry::parseCanonicalCbor(bytes);
-    const json& map = requireMap(value, {"nodes"}, {"dht"});
-    HelloAnswer answer{textsOf(map, "nodes"), std::nullopt};
-    if (map.contains("dht")) {
-        answer.dht = dhtFrom(map.at("dht"));
-    }
-    return answer;
+    const json& map = requireMap(value, {"nodes"});
+    return HelloAnswer{textsOf(map, "nodes")};
 }
 
 std::vector<std::string> queryTerms(const std::string_view query)

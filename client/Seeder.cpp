@@ -103,9 +103,6 @@ nlohmann::json seederStateToJson(const SeederState& state)
         {"quota", state.quota},
         {"files", std::move(files)},
     };
-    if (!state.host.empty()) {
-        json["host"] = state.host;
-    }
     return json;
 }
 
@@ -113,10 +110,6 @@ SeederState seederStateFromJson(const nlohmann::json& json)
 {
     SeederState state;
     state.service = seederServiceFromName(json.at("service").get<std::string>());
-    state.host = json.value("host", std::string());
-    if (!state.host.empty() && !isB32I2pHost(state.host)) {
-        throw std::runtime_error("a seeder's host is not a b32 address");
-    }
     state.used = json.at("used").get<std::uint64_t>();
     state.quota = json.at("quota").get<std::uint64_t>();
     const nlohmann::json& files = json.at("files");
@@ -142,6 +135,7 @@ nlohmann::json seedRequestToJson(const SeedRequest& request)
     nlohmann::json json{
         {"torrent", toBase64(request.torrentFile)},
         {"peers", request.peers},
+        {"keys", toBase64(request.keys)},
     };
     if (request.until.has_value()) {
         json["until"] = *request.until;
@@ -154,6 +148,7 @@ SeedRequest seedRequestFromJson(const nlohmann::json& json)
     SeedRequest request;
     request.torrentFile = fromBase64(json.at("torrent").get<std::string>());
     request.peers = peersFrom(json.at("peers"));
+    request.keys = fromBase64(json.at("keys").get<std::string>());
     if (json.contains("until")) {
         request.until = json.at("until").get<std::int64_t>();
     }

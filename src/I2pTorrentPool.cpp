@@ -9,7 +9,6 @@ TorrentHostConfig publicTorrentShape(std::string label)
 {
     TorrentHostConfig config;
     config.label = std::move(label);
-    config.dht = true;
     config.trackers.assign(kTrackers.begin(), kTrackers.end());
     return config;
 }
@@ -31,8 +30,7 @@ TorrentPool::~TorrentPool()
 
 bool TorrentPool::fits(const TorrentHostConfig& wanted) const
 {
-    return depth_ > 0 && wanted.dht == shape_.dht && wanted.trackers == shape_.trackers
-        && wanted.dhtState.empty() && wanted.privacy == shape_.privacy;
+    return depth_ > 0 && wanted.trackers == shape_.trackers && wanted.privacy == shape_.privacy;
 }
 
 OpenedTorrents TorrentPool::take()

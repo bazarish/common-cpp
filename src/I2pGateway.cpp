@@ -472,7 +472,6 @@ public:
         what.offlineKeys = false;
         what.warmPool = true;
         what.leaseSetRefresh = true;
-        what.torrents = true;
         return what;
     }
 

@@ -59,7 +59,7 @@ struct SharedFile {
 
 enum class DataLoss { eNone, eMissing, eChanged };
 
-// A peers-only torrent is announced on no DHT and no tracker: its peers come from its ticket.
+// A peers-only torrent is announced on no tracker: its peers come from its ticket.
 enum class TorrentReach { ePublic, ePeersOnly };
 
 struct TorrentItem {

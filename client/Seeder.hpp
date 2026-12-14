@@ -33,15 +33,16 @@ struct SeedFileState {
 
 struct SeederState {
     SeederService service = SeederService::ePending;
-    std::string host;
     std::uint64_t used = 0;
     std::uint64_t quota = 0;
     std::vector<SeedFileState> files;
 };
 
+// keys are the destination the seeder fetches, seeds and announces the file from.
 struct SeedRequest {
     Bytes torrentFile;
     std::vector<std::string> peers;
+    Bytes keys;
     std::optional<std::int64_t> until = std::nullopt;
 };
 

@@ -1,5 +1,18 @@
+diff --git a/libi2pd_client/ClientContext.cpp b/libi2pd_client/ClientContext.cpp
+index 94587d0..4867c78 100644
+--- a/libi2pd_client/ClientContext.cpp
++++ b/libi2pd_client/ClientContext.cpp
+@@ -1087,7 +1087,7 @@ namespace client
+ 							localDestination->SetPublic (true);
+ 					}
+ 					auto torrentsTunnel = std::make_shared<i2p::torrents::TorrentsTunnel> (name,
+-						localDestination, torrentsDir, trackers, dht, dhtFileName, web);
++						i2p::torrents::CreateDestinationTorrentsNetwork (localDestination), torrentsDir, trackers, dht, dhtFileName, web);
+ 					auto [iit, inserted] = m_TorrentsTunnels.emplace (localDestination->GetIdentHash (), torrentsTunnel);
+ 					if (inserted)
+ 					{
 diff --git a/libi2pd_client/Torrents.cpp b/libi2pd_client/Torrents.cpp
-index a73ea8d8..c5248433 100644
+index a73ea8d..ae1e3d9 100644
 --- a/libi2pd_client/Torrents.cpp
 +++ b/libi2pd_client/Torrents.cpp
 @@ -219,6 +219,7 @@ namespace torrents
@@ -252,19 +265,115 @@ index a73ea8d8..c5248433 100644
  							uint8_t digest[SHA_DIGEST_LENGTH];
  							EVP_DigestInit_ex (mdCtx, md, nullptr);
  							EVP_DigestUpdate (mdCtx, piece.data (), nextPieceOffset);
+@@ -1636,8 +1763,11 @@ namespace torrents
+ 		}
+ 	}
+ 
+-	PeerConnection::PeerConnection (std::shared_ptr<i2p::client::I2PService> owner,
+-		std::shared_ptr<i2p::stream::Stream> stream): i2p::client::I2PServiceHandler (owner),
++	PeerConnection::PeerConnection (std::shared_ptr<TorrentsTunnel> owner,
++		std::shared_ptr<TorrentsStream> stream): m_Owner (owner),
++#if __cplusplus < 202002L // C++20
++		m_Dead ATOMIC_FLAG_INIT,
++#endif
+ 		m_Stream (stream), m_Origin (ePeerConnectionOriginIncoming), m_ReceiveBufferOffset (0),
+ 		m_NextMsgLength (0), m_MaxNumRequests (MIN_NUM_REQUESTS), m_IsHandshakeSent (false),
+ 		m_IsEstablished (false), m_IsChoked (true), m_IsRemoteChoked (true),
+@@ -1649,8 +1779,8 @@ namespace torrents
+ 		ResetStats ();
+ 	}
+ 
+-	PeerConnection::PeerConnection (std::shared_ptr<i2p::client::I2PService> owner,
+-		std::shared_ptr<i2p::stream::Stream> stream, std::shared_ptr<Torrent> torrent,
++	PeerConnection::PeerConnection (std::shared_ptr<TorrentsTunnel> owner,
++		std::shared_ptr<TorrentsStream> stream, std::shared_ptr<Torrent> torrent,
+ 		PeerConnectionOrigin origin): PeerConnection (owner, stream)
+ 	{
+ 		m_Torrent = torrent;
+@@ -1684,7 +1814,13 @@ namespace torrents
+ 			m_HandshakeReceiveTimer->cancel ();
+ 			m_HandshakeReceiveTimer = nullptr;
+ 		}
+-		Done(shared_from_this());
++		Done ();
++	}
++
++	void PeerConnection::Done ()
++	{
++		auto owner = m_Owner.lock ();
++		if (owner) owner->RemoveHandler (shared_from_this ());
+ 	}
+ 
+ 	void PeerConnection::ResetStats ()
+@@ -1730,7 +1866,7 @@ namespace torrents
+ 
+ 	std::shared_ptr<TorrentsTunnel> PeerConnection::GetTorrentsTunnel () const
+ 	{
+-		return std::static_pointer_cast<TorrentsTunnel>(GetOwner ());
++		return m_Owner.lock ();
+ 	}
+ 
+ 	bool PeerConnection::IsPieceAvailable (size_t ind) const
+@@ -1762,7 +1898,7 @@ namespace torrents
+ 		else
+ 		{
+ 			LogPrint (eLogWarning, "Torrents: Connection with peer ",
+-				i2p::data::GetIdentHashAbbreviation (m_Stream->GetRemoteIdentity ()->GetIdentHash ()), " already exists");
++				(GetRemoteIdentHash () ? i2p::data::GetIdentHashAbbreviation (*GetRemoteIdentHash ()) : std::string ()), " already exists");
+ 			Terminate ();
+ 			return;
+ 		}
+@@ -1770,8 +1906,8 @@ namespace torrents
+ 
+ 	void PeerConnection::ReceiveHandshake ()
+ 	{
+-		LogPrint (eLogDebug, "Torrents: Incoming connection from ", m_Stream->GetRemoteIdentity () ?
+-			(m_Stream->GetRemoteIdentity ()->GetIdentHash ().ToBase32 () + ".b32.i2p") : "");
++		LogPrint (eLogDebug, "Torrents: Incoming connection from ", GetRemoteIdentHash () ?
++			(GetRemoteIdentHash ()->ToBase32 () + ".b32.i2p") : "");
+ 		ScheduleHandshakeReceiveTimer ();
+ 		StreamReceive ();
+ 	}
+@@ -2064,7 +2200,7 @@ namespace torrents
+ 				else
+ 				{
+ 					LogPrint (eLogWarning, "Torrents: Incoming connection with peer ",
+-						i2p::data::GetIdentHashAbbreviation (m_Stream->GetRemoteIdentity ()->GetIdentHash ()), " already exists");
++						(GetRemoteIdentHash () ? i2p::data::GetIdentHashAbbreviation (*GetRemoteIdentHash ()) : std::string ()), " already exists");
+ 					Terminate ();
+ 					return 0;
+ 				}
+@@ -2957,11 +3093,7 @@ namespace torrents
+ 	std::optional<i2p::data::IdentHash> PeerConnection::GetRemoteIdentHash () const
+ 	{
+ 		if (m_Stream)
+-		{
+-			auto ident = m_Stream->GetRemoteIdentity ();
+-			if (ident)
+-				return ident->GetIdentHash ();
+-		}
++			return m_Stream->GetRemoteIdentHash ();
+ 		return {};
+ 	}
+ 
 diff --git a/libi2pd_client/Torrents.h b/libi2pd_client/Torrents.h
-index 3bb608e4..004f3262 100644
+index 3bb608e..8c026d5 100644
 --- a/libi2pd_client/Torrents.h
 +++ b/libi2pd_client/Torrents.h
-@@ -28,6 +28,7 @@
+@@ -28,9 +28,11 @@
  #include <optional>
  #include <filesystem>
  #include <fstream>
 +#include <functional>
++#include <atomic>
  #include "util.h"
  #include "Streaming.h"
- #include "I2PService.h"
-@@ -81,6 +82,7 @@ namespace torrents
+-#include "I2PService.h"
++#include "TorrentsNetwork.h"
+ 
+ namespace i2p
+ {
+@@ -81,6 +83,7 @@ namespace torrents
  	constexpr size_t MAX_NUM_PIECES = 6;
  	constexpr size_t MAX_INCOMING_REQUESTS_QUEUE_SIZE = 32;
  	constexpr int PIECE_INACTIVITY_TIMEOUT = 22; // in seconds
@@ -272,7 +381,7 @@ index 3bb608e4..004f3262 100644
  	constexpr int HANDSHAKE_RECEIVE_TIMEOUT = 20; // in seconds
  	constexpr int BANDWIDTH_RATE_SAMPLING_INTERVAL = 1500; // in milliseconds
  	constexpr int PEER_INACTIVITY_INTERVAL = 16000; // in milliseconds
-@@ -131,12 +133,22 @@ namespace torrents
+@@ -131,12 +134,22 @@ namespace torrents
  		eMessageTypeExtended = 20
  	};
  
@@ -296,7 +405,7 @@ index 3bb608e4..004f3262 100644
  				m_LastAccessTime (0), m_LastFlushTime (0) {};
  
  			bool Save (size_t offset, const uint8_t * buf, size_t len);
-@@ -153,11 +165,18 @@ namespace torrents
+@@ -153,11 +166,18 @@ namespace torrents
  			bool IsPart () const { return m_IsPart; }
  			bool IsPadding () const { return m_IsPadding; }
  			void UpdateFullPath (const std::filesystem::path& rootDir);
@@ -316,7 +425,7 @@ index 3bb608e4..004f3262 100644
  			bool m_IsPart, m_IsPadding;
  			std::fstream m_File;
  			uint64_t m_LastAccessTime, m_LastFlushTime; // monotonic seconds
-@@ -267,12 +286,13 @@ namespace torrents
+@@ -267,12 +287,13 @@ namespace torrents
  		eTorrentErrorMalformedMetaInfo = 1,
  		eTorrentErrorNonSupportedVersion = 2,
  		eTorrentErrorFilesystemError = 3,
@@ -331,7 +440,7 @@ index 3bb608e4..004f3262 100644
  	};
  
  	using RequestedBlock = std::tuple<uint32_t, uint32_t, uint32_t>; // (index, offset, len)
-@@ -303,6 +323,17 @@ namespace torrents
+@@ -303,6 +324,17 @@ namespace torrents
  			void SetComplete ();
  			bool IsStopped () const { return m_IsStopped; }
  			void SetStopped (bool stopped) { m_IsStopped = stopped; }
@@ -349,7 +458,7 @@ index 3bb608e4..004f3262 100644
  			bool IsActive () const { return !m_Connections.empty (); }
  			TorrentStatus GetStatus () const;
  			bool IsSingleFile () const { return m_IsSingleFile; }
-@@ -322,6 +353,24 @@ namespace torrents
+@@ -322,6 +354,24 @@ namespace torrents
  			void SetError (TorrentError error) { m_Error = error; }
  			const std::filesystem::path& GetFullPath () const { return m_FullPath; }
  			void SetFullPath (const std::filesystem::path& fullPath) { m_FullPath = fullPath; }
@@ -374,7 +483,7 @@ index 3bb608e4..004f3262 100644
  			const std::list<std::shared_ptr<TorrentFile> >& GetFiles () const { return m_Files; }
  			std::list<std::shared_ptr<TorrentFile> >& GetFiles () { return m_Files; }
  			size_t GetLength () const { return m_Length; }
-@@ -400,12 +449,20 @@ namespace torrents
+@@ -400,12 +450,20 @@ namespace torrents
  			size_t ParseFiles (std::string_view buf);
  			static std::string AdjustName (std::string_view name); // name field from torrent file before to become file path
  			void CheckTrackerStatsSize (size_t trackerID);
@@ -396,7 +505,7 @@ index 3bb608e4..004f3262 100644
  			size_t m_Length, m_PieceLength;
  			std::vector<uint8_t> m_Info; // for BEP9
  			std::unique_ptr<Blocks> m_InfoDownloadBlocks;
-@@ -414,6 +471,9 @@ namespace torrents
+@@ -414,6 +472,9 @@ namespace torrents
  			std::vector<TrackerStats> m_TrackerStats;
  			std::unordered_map<i2p::data::IdentHash, std::weak_ptr<PeerConnection> > m_Connections; // remote ident hash -> connection
  			bool m_IsComplete, m_IsStopped, m_IsSingleFile, m_HasPaddings, m_IsVerifying;
@@ -406,336 +515,466 @@ index 3bb608e4..004f3262 100644
  			std::list<std::shared_ptr<TorrentFile> > m_Files;
  			size_t m_Uploaded, m_Downloaded;
  			uint64_t m_NextUpdateStatusTime, m_NextUpdateResumeFileTime, m_NextReconnectTime,
-diff --git a/libi2pd_client/TorrentsDHT.cpp b/libi2pd_client/TorrentsDHT.cpp
-index 84e5a429..7fcc93ee 100644
---- a/libi2pd_client/TorrentsDHT.cpp
-+++ b/libi2pd_client/TorrentsDHT.cpp
-@@ -12,6 +12,7 @@
- #include <string.h>
- #include <vector>
- #include <fstream>
-+#include <sstream>
- #include "I2PEndian.h"
- #include "Timestamp.h"
- #include "FS.h"
-@@ -337,13 +338,13 @@ namespace torrents
- 	bool RequestInfo::AddNode (std::shared_ptr<Node> node)
- 	{
- 		if (!node || tried.contains (node->id)) return false;
--		return nodesToRequest.emplace (torrent ? node->id ^ torrent->GetInfoHash () : node->id ^ target, node).second;
-+		return nodesToRequest.emplace (IsGetPeers () ? node->id ^ GetInfoHash () : node->id ^ target, node).second;
- 	}
+@@ -431,7 +492,7 @@ namespace torrents
+ 	};
  
- 	bool RequestInfo::AddNodeToken (std::shared_ptr<Node> node, uint64_t token)
+ 	class TorrentsTunnel;
+-	class PeerConnection: public i2p::client::I2PServiceHandler, public std::enable_shared_from_this<PeerConnection>
++	class PeerConnection: public std::enable_shared_from_this<PeerConnection>
  	{
--		if (!node || !token || !torrent) return false;
--		return tokens.emplace (node->id ^ torrent->GetInfoHash (), node, token).second;
-+		if (!node || !token || !IsGetPeers ()) return false;
-+		return tokens.emplace (node->id ^ GetInfoHash (), node, token).second;
- 	}
+ 		using ExtendedMessageHandler = void (PeerConnection::*)(const uint8_t * buf, size_t len);
  
- 	std::shared_ptr<Node> RequestInfo::GetNextNode ()
-@@ -428,24 +429,30 @@ namespace torrents
- 		{
- 			std::ofstream f(file, std::ofstream::binary);
- 			if (f.is_open ())
-+				Save (f);
-+		}
-+	}
+@@ -439,8 +500,8 @@ namespace torrents
+ 
+ 			using PeerID = std::array<uint8_t, 20>;
+ 
+-			PeerConnection (std::shared_ptr<i2p::client::I2PService> owner,  std::shared_ptr<i2p::stream::Stream> stream); // incoming
+-			PeerConnection (std::shared_ptr<i2p::client::I2PService> owner,  std::shared_ptr<i2p::stream::Stream> stream,
++			PeerConnection (std::shared_ptr<TorrentsTunnel> owner,  std::shared_ptr<TorrentsStream> stream); // incoming
++			PeerConnection (std::shared_ptr<TorrentsTunnel> owner,  std::shared_ptr<TorrentsStream> stream,
+ 				std::shared_ptr<Torrent> torrent, PeerConnectionOrigin origin = ePeerConnectionOriginTracker); // outgoing
+ 			~PeerConnection ();
+ 
+@@ -452,7 +513,7 @@ namespace torrents
+ 
+ 			bool IsEstablished () const { return m_IsEstablished; };
+ 			bool IsPieceAvailable (size_t ind) const;
+-			std::shared_ptr<i2p::stream::Stream> GetStream () const { return m_Stream; }
++			std::shared_ptr<TorrentsStream> GetStream () const { return m_Stream; }
+ 			std::shared_ptr<Torrent> GetTorrent () const { return m_Torrent; }
+ 			int GetLastRequestedPieceIndex () const { return m_LastRequestedPieceIndex; }
+ 			int ResetSuggestedPieceIndex () { auto index = m_SuggestedPieceIndex; m_SuggestedPieceIndex = -1; return index; }
+@@ -481,6 +542,8 @@ namespace torrents
+ 			void ResetDownloadStats ();
+ 			void ResetUploadStats ();
+ 			void Terminate ();
++			bool Kill () { return m_Dead.test_and_set (); }
++			void Done ();
+ 			void ScheduleHandshakeReceiveTimer ();
+ 			std::shared_ptr<TorrentsTunnel> GetTorrentsTunnel () const;
+ 
+@@ -533,7 +596,9 @@ namespace torrents
+ 
+ 		private:
+ 
+-			std::shared_ptr<i2p::stream::Stream> m_Stream;
++			std::weak_ptr<TorrentsTunnel> m_Owner;
++			std::atomic_flag m_Dead;
++			std::shared_ptr<TorrentsStream> m_Stream;
+ 			PeerConnectionOrigin m_Origin;
+ 			uint8_t m_ReceiveBuffer[PEER_CONNECTION_RECEIVE_BUFFER_SIZE];
+ 			size_t m_ReceiveBufferOffset, m_NextMsgLength;
+diff --git a/libi2pd_client/TorrentsNetwork.cpp b/libi2pd_client/TorrentsNetwork.cpp
+new file mode 100644
+index 0000000..033d1f6
+--- /dev/null
++++ b/libi2pd_client/TorrentsNetwork.cpp
+@@ -0,0 +1,100 @@
++/*
++* Copyright (c) 2026, The PurpleI2P Project
++*
++* This file is part of Purple i2pd project and licensed under BSD3
++*
++* See full license text in LICENSE file at top of project tree
++*/
 +
-+	void TorrentsDHT::Save (std::ostream& f)
++#ifndef NO_TORRENTS
++
++#include "TorrentsNetwork.h"
++
++namespace i2p
++{
++namespace torrents
++{
++	class DestinationTorrentsStream final: public TorrentsStream
 +	{
-+		if (m_RoutingTable)
-+		{
-+			auto dest = m_Tunnel.GetLocalDestination ();
-+			if (dest)
- 			{
--				auto dest = m_Tunnel.GetLocalDestination ();
--				if (dest)
--				{
--					// save our nodeInfo first
--					NodeInfo nodeInfo = Node (m_NodeID, dest->GetIdentHash (), m_Port).GetNodeInfo ();
--					f.write ((const char *)nodeInfo.data (), nodeInfo.size ());
--				}
--				int numSaved = 0;
--				for (auto it: m_RoutingTable->GetNodes ())
--				{
--					auto nodeInfo = it->GetNodeInfo ();
--					if (f.write ((const char *)nodeInfo.data (), nodeInfo.size ()))
--						numSaved++;
--				}
--				if (numSaved > 0)
--					LogPrint (eLogInfo, "TorrentsDHT: ", numSaved, " DHT nodes saved");
-+				// save our nodeInfo first
-+				NodeInfo nodeInfo = Node (m_NodeID, dest->GetIdentHash (), m_Port).GetNodeInfo ();
-+				f.write ((const char *)nodeInfo.data (), nodeInfo.size ());
-+			}
-+			int numSaved = 0;
-+			for (auto it: m_RoutingTable->GetNodes ())
++		public:
++
++			DestinationTorrentsStream (std::shared_ptr<i2p::stream::Stream> stream): m_Stream (stream) {}
++
++			boost::asio::io_context& GetService () override { return m_Stream->GetService (); }
++			std::optional<i2p::data::IdentHash> GetRemoteIdentHash () const override
 +			{
-+				auto nodeInfo = it->GetNodeInfo ();
-+				if (f.write ((const char *)nodeInfo.data (), nodeInfo.size ()))
-+					numSaved++;
- 			}
-+			if (numSaved > 0)
-+				LogPrint (eLogInfo, "TorrentsDHT: ", numSaved, " DHT nodes saved");
- 		}
- 	}
- 
-@@ -453,40 +460,43 @@ namespace torrents
- 	{
- 		std::ifstream f (file, std::ifstream::in | std::ifstream::binary);
- 		if (f.is_open ())
-+			Load (f);
-+	}
++				auto ident = m_Stream->GetRemoteIdentity ();
++				if (ident) return ident->GetIdentHash ();
++				return {};
++			}
++			i2p::stream::StreamStatus GetStatus () const override { return m_Stream->GetStatus (); }
++			bool IsIncoming () const override { return m_Stream->IsIncoming (); }
 +
-+	void TorrentsDHT::Load (std::istream& f)
++			void AsyncReceive (boost::asio::mutable_buffer buffer, Handler handler, int timeout, size_t minSize) override
++			{
++				m_Stream->AsyncReceive (buffer, std::move (handler), timeout, minSize);
++			}
++
++			size_t ReadSome (uint8_t * buf, size_t len) override { return m_Stream->ReadSome (buf, len); }
++
++			void AsyncSend (const uint8_t * buf, size_t len, Handler handler) override
++			{
++				m_Stream->AsyncSend (buf, len, std::move (handler));
++			}
++
++			void Send (std::shared_ptr<i2p::stream::SendBuffer> buffer) override { m_Stream->Send (std::move (buffer)); }
++			void Close () override { m_Stream->Close (); }
++			void AsyncClose () override { m_Stream->AsyncClose (); }
++
++		private:
++
++			std::shared_ptr<i2p::stream::Stream> m_Stream;
++	};
++
++	class DestinationTorrentsNetwork final: public TorrentsNetwork
 +	{
-+		NodeInfo nodeInfo;
-+		if (f.read ((char *)nodeInfo.data (), nodeInfo.size ()))
- 		{
--			NodeInfo nodeInfo;
--			if (f.read ((char *)nodeInfo.data (), nodeInfo.size ()))
-+			auto dest = m_Tunnel.GetLocalDestination ();
-+			if (dest)
- 			{
--				auto dest = m_Tunnel.GetLocalDestination ();
--				if (dest)
-+				Node node (nodeInfo);
-+				if (Node (nodeInfo).peer == dest->GetIdentHash ()) // first nodeInfo is ours
- 				{
--					Node node (nodeInfo);
--					if (Node (nodeInfo).peer == dest->GetIdentHash ()) // first nodeInfo is ours
--					{
--						m_NodeID = node.id;
--						m_Port = node.port;
--					}
--					else
--						f.seekg (0, std::ios::beg);
-+					m_NodeID = node.id;
-+					m_Port = node.port;
- 				}
++		public:
++
++			DestinationTorrentsNetwork (std::shared_ptr<i2p::client::ClientDestination> localDestination):
++				m_LocalDestination (localDestination) {}
++
++			boost::asio::io_context& GetService () override { return m_LocalDestination->GetService (); }
++			std::shared_ptr<const i2p::data::IdentityEx> GetIdentity () const override { return m_LocalDestination->GetIdentity (); }
++			std::shared_ptr<i2p::client::ClientDestination> GetLocalDestination () const override { return m_LocalDestination; }
++
++			void CreateStream (StreamHandler complete, std::shared_ptr<const i2p::client::Address> address, uint16_t port) override
++			{
++				auto wrapped = [complete = std::move (complete)](std::shared_ptr<i2p::stream::Stream> stream)
++					{
++						complete (stream ? std::make_shared<DestinationTorrentsStream>(stream) : nullptr);
++					};
++				if (address->IsIdentHash ())
++					m_LocalDestination->CreateStream (wrapped, address->identHash, port);
 +				else
-+					f.seekg (0, std::ios::beg);
- 			}
--			else
--				return;
-+		}
-+		else
-+			return;
- 
--			m_RoutingTable = std::make_unique<RoutingTable> (m_NodeID);
--			while (f.read ((char *)nodeInfo.data (), nodeInfo.size ()))
-+		m_RoutingTable = std::make_unique<RoutingTable> (m_NodeID);
-+		while (f.read ((char *)nodeInfo.data (), nodeInfo.size ()))
-+		{
-+			auto bytesRead = f.gcount();
-+			if (bytesRead == nodeInfo.size ())
- 			{
--				auto bytesRead = f.gcount();
--				if (bytesRead == nodeInfo.size ())
--				{
--					auto node = std::make_shared<Node>(nodeInfo);
--					if (node->VerifyID ())
--						m_RoutingTable->AddNode (node);
--				}
-+				auto node = std::make_shared<Node>(nodeInfo);
-+				if (node->VerifyID ())
-+					m_RoutingTable->AddNode (node);
- 			}
--			LogPrint (eLogInfo, "TorrentsDHT: ", m_RoutingTable->GetNumNodes (),
--				" DHT nodes loaded to ", m_RoutingTable->GetNumBuckets (), " buckets");
- 		}
-+		LogPrint (eLogInfo, "TorrentsDHT: ", m_RoutingTable->GetNumNodes (),
-+			" DHT nodes loaded to ", m_RoutingTable->GetNumBuckets (), " buckets");
- 	}
- 
- 	size_t TorrentsDHT::ParseKRPCMessage (const uint8_t * buf, size_t len, char& type, std::string_view& transactionID,
-@@ -803,7 +813,16 @@ namespace torrents
- 	void TorrentsDHT::HandleGetPeersResponsePeersAndAnnounce (std::shared_ptr<RequestInfo> info,
- 		const std::vector<std::string_view>& peers, uint64_t token, const i2p::data::IdentHash& toIdent, uint16_t toPort)
- 	{
--		if (!info->torrent->IsComplete ())
-+		if (info->peersHandler)
-+		{
-+			std::unordered_set<i2p::data::IdentHash> found;
-+			for (auto it: peers)
-+				if (it.size () == i2p::data::IdentHash::len)
-+					found.emplace ((const uint8_t *)it.data ());
-+			if (!found.empty ())
-+				info->peersHandler (found);
-+		}
-+		else if (!info->torrent->IsComplete ())
- 		{
- 			std::unordered_set<i2p::data::IdentHash> newPeers;
- 			for (auto it: peers)
-@@ -843,7 +862,7 @@ namespace torrents
- 	{
- 		if (info && info->torrent)
- 			info->torrent->SetLastDHTAnnounceTime (i2p::util::GetMonotonicSeconds ());
--		else
-+		else if (!info || !info->peersHandler)
- 			LogPrint (eLogError, "TorrentsDHT: Announced torrent not found");
- 	}
- 
-@@ -926,8 +945,8 @@ namespace torrents
- 
- 	void TorrentsDHT::SendGetPeersQuery (std::shared_ptr<RequestInfo> info, const i2p::data::IdentHash& toIdent, uint16_t toPort)
- 	{
--		if (!info || !info->torrent) return;
--		const auto& infoHash = info->torrent->GetInfoHash ();
-+		if (!info || !info->IsGetPeers ()) return;
-+		const auto& infoHash = info->GetInfoHash ();
- 		SendQueryMsg (eKRPCQueryGetPeers, CreateDictionary ({
- 			{ "id", CreateByteString (std::string_view ((const char *)m_NodeID.data (), m_NodeID.size ())) },
- 			{ "info_hash", CreateByteString (std::string_view ((const char *)infoHash.data (), infoHash.size ())) }
-@@ -954,7 +973,7 @@ namespace torrents
- 		}
- 		else
- 			LogPrint (eLogDebug, "TorrentsDHT: Closest node not found after ", DHT_MAX_NUM_GET_PEERS_ATTEMPTS, " get_peers attempts");
--		if (!sent && !info->tokens.empty () && info->torrent)
-+		if (!sent && !info->tokens.empty () && info->IsGetPeers ())
- 		{
- 			// announce
- 			int numAnnounces = 0;
-@@ -1032,8 +1051,8 @@ namespace torrents
- 	void TorrentsDHT::SendAnnouncePeerQuery (std::shared_ptr<RequestInfo> info,
- 		uint64_t token, const i2p::data::IdentHash& toIdent, uint16_t toPort)
- 	{
--		if (!info || !info->torrent) return;
--		auto infoHash = info->torrent->GetInfoHash ();
-+		if (!info || !info->IsGetPeers ()) return;
-+		auto infoHash = info->GetInfoHash ();
- 		SendQueryMsg (eKRPCQueryAnnouncePeer, CreateDictionary ({
- 			{ "id", CreateByteString (std::string_view ((const char *)m_NodeID.data (), m_NodeID.size ())) },
- 			{ "info_hash",  CreateByteString (std::string_view ((const char *)infoHash.data (), infoHash.size ())) },
-@@ -1257,6 +1276,25 @@ namespace torrents
- 		}
- 	}
- 
-+	void TorrentsDHT::AddPeer (const Torrent::InfoHash& infoHash, const i2p::data::IdentHash& peer)
-+	{
-+		m_Torrents.emplace (infoHash, std::make_shared<DHTTorrent>()).first->second->AddPeer (peer);
-+	}
-+
-+	std::vector<uint8_t> TorrentsDHT::Export ()
-+	{
-+		std::ostringstream s;
-+		Save (s);
-+		const std::string saved = s.str ();
-+		return std::vector<uint8_t> (saved.begin (), saved.end ());
-+	}
-+
-+	void TorrentsDHT::Import (const std::vector<uint8_t>& state)
-+	{
-+		std::istringstream s (std::string (state.begin (), state.end ()));
-+		Load (s);
-+	}
-+
- 	void TorrentsDHT::GetPeersAndAnnounce (std::shared_ptr<Torrent> torrent)
- 	{
- 		if (!torrent || !m_RoutingTable) return;
-@@ -1295,6 +1333,37 @@ namespace torrents
- 			request->AddNode (it.second);
- 		SendNextGetPeersQuery (request);
- 	}
-+
-+	void TorrentsDHT::GetPeersAndAnnounce (const Torrent::InfoHash& infoHash, RequestInfo::PeersHandler handler)
-+	{
-+		if (!handler || !m_RoutingTable) return;
-+		auto request = std::make_shared<RequestInfo>(infoHash, std::move (handler), DHT_MAX_NUM_GET_PEERS_ATTEMPTS);
-+		auto bucket = m_RoutingTable->FindBucket (infoHash);
-+		if (!bucket) return; // DHT is empty
-+		if (bucket->IsEmpty ())
-+		{
-+			if (bucket->next && !bucket->next->IsEmpty ())
-+				bucket = bucket->next;
-+			else
-+				return;
-+		}
-+		if (bucket->IsInBucket (m_NodeID))
-+		{
-+			auto dhtTorrent = m_Torrents.emplace (infoHash, std::make_shared<DHTTorrent>()).first->second;
-+			auto dest = m_Tunnel.GetLocalDestination ();
-+			if (dest)
-+			{
-+				auto peers = dhtTorrent->GetPeers ();
-+				peers.erase (dest->GetIdentHash ());
-+				if (!peers.empty ())
-+					request->peersHandler (peers);
-+				dhtTorrent->AddPeer (dest->GetIdentHash ());
++					m_LocalDestination->CreateStream (wrapped, address->blindedPublicKey, port);
 +			}
-+		}
-+		for (auto it: bucket->nodes)
-+			request->AddNode (it.second);
-+		SendNextGetPeersQuery (request);
++
++			void AcceptStreams (StreamHandler acceptor) override
++			{
++				if (m_LocalDestination->IsAcceptingStreams ()) return; // the default acceptor is someone else's
++				m_LocalDestination->AcceptStreams ([acceptor = std::move (acceptor)](std::shared_ptr<i2p::stream::Stream> stream)
++					{
++						if (stream) acceptor (std::make_shared<DestinationTorrentsStream>(stream));
++					});
++			}
++
++			void StopAcceptingStreams () override { m_LocalDestination->StopAcceptingStreams (); }
++
++		private:
++
++			std::shared_ptr<i2p::client::ClientDestination> m_LocalDestination;
++	};
++
++	std::shared_ptr<TorrentsNetwork> CreateDestinationTorrentsNetwork (std::shared_ptr<i2p::client::ClientDestination> localDestination)
++	{
++		return std::make_shared<DestinationTorrentsNetwork>(localDestination);
 +	}
- }
- }
- 
-diff --git a/libi2pd_client/TorrentsDHT.h b/libi2pd_client/TorrentsDHT.h
-index c14343aa..d7c641de 100644
---- a/libi2pd_client/TorrentsDHT.h
-+++ b/libi2pd_client/TorrentsDHT.h
-@@ -25,7 +25,10 @@
- #include <algorithm>
- #include <utility>
- #include <optional>
++}
++}
++
++#endif // NO_TORRENTS
+diff --git a/libi2pd_client/TorrentsNetwork.h b/libi2pd_client/TorrentsNetwork.h
+new file mode 100644
+index 0000000..fcae320
+--- /dev/null
++++ b/libi2pd_client/TorrentsNetwork.h
+@@ -0,0 +1,166 @@
++/*
++* Copyright (c) 2026, The PurpleI2P Project
++*
++* This file is part of Purple i2pd project and licensed under BSD3
++*
++* See full license text in LICENSE file at top of project tree
++*/
++
++#ifndef NO_TORRENTS
++
++#ifndef TORRENTS_NETWORK_H__
++#define TORRENTS_NETWORK_H__
++
++#include <memory>
 +#include <functional>
-+#include <unordered_set>
- #include <filesystem>
-+#include <iosfwd>
- #include <boost/asio.hpp>
- #include "Base.h"
- #include "Identity.h"
-@@ -201,7 +204,10 @@ namespace torrents
- 			}
- 		};
- 
-+		using PeersHandler = std::function<void (const std::unordered_set<i2p::data::IdentHash>& peers)>;
- 		std::shared_ptr<Torrent> torrent; // for get_peers
-+		Torrent::InfoHash infoHash{}; // for get_peers of a hash with no torrent here
-+		PeersHandler peersHandler; // takes the peers found for infoHash
- 		NodeID target; // for find_node
- 		std::set<NodeToRequest, NodeToRequestCmp> nodesToRequest;
- 		std::set<NodeToken, NodeTokenCmp> tokens; // token received from nodes for get_peers
-@@ -211,6 +217,10 @@ namespace torrents
- 
- 		RequestInfo (std::shared_ptr<Torrent> t, int maxNumAttempts1): torrent (t),
- 			numAttempts (0), maxNumAttempts (maxNumAttempts1) { }
-+		RequestInfo (const Torrent::InfoHash& hash, PeersHandler handler, int maxNumAttempts1): infoHash (hash),
-+			peersHandler (std::move (handler)), numAttempts (0), maxNumAttempts (maxNumAttempts1) { }
-+		bool IsGetPeers () const { return torrent || peersHandler; }
-+		const Torrent::InfoHash& GetInfoHash () const { return torrent ? torrent->GetInfoHash () : infoHash; }
- 		bool IsDone () const { return numAttempts >= maxNumAttempts; }
- 		bool AddNode (std::shared_ptr<Node> node);
- 		bool AddNodeToken (std::shared_ptr<Node> node, uint64_t token);
-@@ -233,6 +243,10 @@ namespace torrents
- 
- 			void SendPingQuery (const i2p::data::IdentHash& toIdent, uint16_t toPort);
- 			void GetPeersAndAnnounce (std::shared_ptr<Torrent> torrent);
-+			void GetPeersAndAnnounce (const Torrent::InfoHash& infoHash, RequestInfo::PeersHandler handler); // no torrent here: the peers go to handler
-+			void AddPeer (const Torrent::InfoHash& infoHash, const i2p::data::IdentHash& peer); // as if it announced itself
-+			std::vector<uint8_t> Export (); // the port and nodes as a file keeps them, for an embedder that keeps them itself
-+			void Import (const std::vector<uint8_t>& state); // before Start, in place of the file
- 
- 			size_t GetNumBuckets () const { return m_RoutingTable ? m_RoutingTable->GetNumBuckets () : 0; }
- 			size_t GetNumNodes () const { return m_RoutingTable ? m_RoutingTable->GetNumNodes () : 0; }
-@@ -282,7 +296,9 @@ namespace torrents
- 
- 			std::filesystem::path GetDHTFilePath (std::string_view filename) const;
- 			void Save (const std::filesystem::path& file);
-+			void Save (std::ostream& f);
- 			void Load (const std::filesystem::path& file);
-+			void Load (std::istream& f);
- 			void Explore ();
- 			std::shared_ptr<Node> UpdateNode (std::shared_ptr<Node> node); // return true if added
- 			void UpdateHeardFrom (const NodeID& nodeID);
++#include <vector>
++#include <utility>
++#include <optional>
++#include <boost/asio.hpp>
++#include <boost/beast.hpp>
++#include "Identity.h"
++#include "Streaming.h"
++#include "AddressBook.h"
++#include "Destination.h"
++
++namespace i2p
++{
++namespace torrents
++{
++	// a connection to a peer or a tracker, whatever carries it
++	class TorrentsStream
++	{
++		public:
++
++			using Handler = std::function<void (const boost::system::error_code&, size_t)>;
++
++			virtual ~TorrentsStream () = default;
++
++			virtual boost::asio::io_context& GetService () = 0;
++			virtual std::optional<i2p::data::IdentHash> GetRemoteIdentHash () const = 0;
++			virtual i2p::stream::StreamStatus GetStatus () const = 0;
++			bool IsOpen () const { return GetStatus () == i2p::stream::eStreamStatusOpen; };
++			virtual bool IsIncoming () const = 0;
++			// timeout in seconds; the handler is not called before minSize bytes or the timeout, if it can wait
++			virtual void AsyncReceive (boost::asio::mutable_buffer buffer, Handler handler, int timeout = 0, size_t minSize = 0) = 0;
++			// what has been received and not read yet
++			virtual size_t ReadSome (uint8_t * buf, size_t len) = 0;
++			virtual void AsyncSend (const uint8_t * buf, size_t len, Handler handler) = 0;
++			// the buffer's handler runs once it is sent
++			virtual void Send (std::shared_ptr<i2p::stream::SendBuffer> buffer) = 0;
++			virtual void Close () = 0;
++			virtual void AsyncClose () = 0;
++	};
++
++	// where the torrents reach and are reached from
++	class TorrentsNetwork
++	{
++		public:
++
++			using StreamHandler = std::function<void (std::shared_ptr<TorrentsStream>)>;
++
++			virtual ~TorrentsNetwork () = default;
++
++			virtual boost::asio::io_context& GetService () = 0;
++			virtual std::shared_ptr<const i2p::data::IdentityEx> GetIdentity () const = 0;
++			const i2p::data::IdentHash& GetIdentHash () const { return GetIdentity ()->GetIdentHash (); };
++			// nullptr on failure
++			virtual void CreateStream (StreamHandler complete, std::shared_ptr<const i2p::client::Address> address, uint16_t port) = 0;
++			virtual void AcceptStreams (StreamHandler acceptor) = 0;
++			virtual void StopAcceptingStreams () = 0;
++			// datagrams, the DHT and datagram trackers need one; nullptr where there is none
++			virtual std::shared_ptr<i2p::client::ClientDestination> GetLocalDestination () const { return nullptr; };
++	};
++
++	std::shared_ptr<TorrentsNetwork> CreateDestinationTorrentsNetwork (std::shared_ptr<i2p::client::ClientDestination> localDestination);
++
++	// a TorrentsStream for boost::beast
++	class TorrentsAsyncStream
++	{
++		public:
++
++			using executor_type = boost::asio::any_io_executor;
++
++			TorrentsAsyncStream (std::shared_ptr<TorrentsStream> stream, int receiveTimeout = i2p::stream::MAX_RECEIVE_TIMEOUT):
++				m_Stream (stream), m_ReceiveTimeout (receiveTimeout) {}
++			std::shared_ptr<TorrentsStream> GetStream () const { return m_Stream; }
++
++			executor_type get_executor () noexcept { return m_Stream->GetService ().get_executor (); }
++
++			template<typename MutableBufferSequence, typename ReadHandler>
++			void async_read_some (const MutableBufferSequence& bufs, ReadHandler&& handler)
++			{
++				auto it = boost::asio::buffer_sequence_begin (bufs);
++				if (it == boost::asio::buffer_sequence_end (bufs) || !(*it).size ())
++				{
++					boost::asio::post (get_executor (), [handler = std::move (handler)]() mutable
++						{
++							handler (boost::system::error_code (), 0);
++						});
++					return;
++				}
++				boost::asio::mutable_buffer first = *it;
++				auto len = m_Stream->ReadSome ((uint8_t *)first.data (), first.size ());
++				if (len > 0)
++					boost::asio::post (get_executor (), [len, handler = std::move (handler)]() mutable
++						{
++							handler (boost::system::error_code (), len);
++						});
++				else if (m_Stream->GetStatus () == i2p::stream::eStreamStatusClosed ||
++					m_Stream->GetStatus () == i2p::stream::eStreamStatusTerminated)
++					boost::asio::post (get_executor (), [handler = std::move (handler)]() mutable
++						{
++							handler (boost::asio::error::make_error_code (boost::asio::error::eof), 0);
++						});
++				else
++				{
++					auto shared = std::make_shared<std::decay_t<ReadHandler> >(std::move (handler));
++					m_Stream->AsyncReceive (first,
++						[shared](const boost::system::error_code& ecode, size_t received)
++						{
++							(*shared) (ecode, received);
++						}, m_ReceiveTimeout);
++				}
++			}
++
++			template<typename ConstBufferSequence, typename WriteHandler>
++			void async_write_some (const ConstBufferSequence& bufs, WriteHandler&& handler)
++			{
++				std::vector<std::pair<const uint8_t *, size_t> > bufsToSend;
++				size_t sent = 0;
++				for (auto it = boost::asio::buffer_sequence_begin (bufs); it != boost::asio::buffer_sequence_end (bufs); it++)
++				{
++					const auto& buf = *it;
++					sent += buf.size ();
++					bufsToSend.push_back ({ (const uint8_t *)buf.data (), buf.size () });
++				}
++				if (!sent)
++				{
++					boost::asio::post (get_executor (), [handler = std::move (handler)]() mutable
++						{
++							handler (boost::system::error_code (), 0);
++						});
++					return;
++				}
++				auto shared = std::make_shared<std::decay_t<WriteHandler> >(std::move (handler));
++				m_Stream->Send (std::make_shared<i2p::stream::SendBuffer>(bufsToSend, sent,
++					[shared, executor = get_executor ()](const boost::system::error_code& ecode, size_t len)
++					{
++						boost::asio::post (executor, [shared, ecode, len]()
++							{
++								(*shared) (ecode, len);
++							});
++					}));
++			}
++
++		private:
++
++			std::shared_ptr<TorrentsStream> m_Stream;
++			int m_ReceiveTimeout;
++	};
++}
++}
++
++#endif
++
++#endif // NO_TORRENTS
+diff --git a/libi2pd_client/TorrentsRPC.cpp b/libi2pd_client/TorrentsRPC.cpp
+index f3aa258..bbbb3a3 100644
+--- a/libi2pd_client/TorrentsRPC.cpp
++++ b/libi2pd_client/TorrentsRPC.cpp
+@@ -578,7 +578,7 @@ namespace torrents
+ 				std::string flags;
+ 				auto stream = it->GetStream ();
+ 				bool isIncoming = stream ? stream->IsIncoming () : false;
+-				auto identHashStr = stream ? stream->GetRemoteIdentity ()->GetIdentHash ().ToBase64 () : "";
++				auto identHashStr = stream && stream->GetRemoteIdentHash () ? stream->GetRemoteIdentHash ()->ToBase64 () : "";
+ 				peer["address"] = identHashStr.substr (0, 4);
+ 				peer["port"] = TORRENT_PORT;
+ 				peer["identHash"] = identHashStr;
 diff --git a/libi2pd_client/TorrentsTunnel.cpp b/libi2pd_client/TorrentsTunnel.cpp
-index 41449292..c00dc2be 100644
+index 4144929..3dc64ad 100644
 --- a/libi2pd_client/TorrentsTunnel.cpp
 +++ b/libi2pd_client/TorrentsTunnel.cpp
-@@ -163,7 +163,7 @@ namespace torrents
+@@ -27,15 +27,14 @@ namespace i2p
+ {
+ namespace torrents
+ {
+-	TorrentsTunnel::TorrentsTunnel (std::string_view name, std::shared_ptr<i2p::client::ClientDestination> localDestination,
++	TorrentsTunnel::TorrentsTunnel (std::string_view name, std::shared_ptr<TorrentsNetwork> network,
+ 		std::string_view torrentsDir, std::string_view trackers, bool dht, std::string_view dhtFileName, bool web):
+-		i2p::client::I2PService (localDestination), m_Name (name), m_DHTFileName (dhtFileName), m_PeerID ("-I2PD-"),
++		m_Network (network), m_Rng (i2p::util::GetRngSeed ()), m_Name (name), m_DHTFileName (dhtFileName), m_PeerID ("-I2PD-"),
+ 		m_TorrentsDir (torrentsDir), m_TrackerRequestsCheckTimer (GetService ()),
+ 		m_KeepAliveCheckTimer (GetService ()), m_ReconnectCheckTimer (GetService ()),
+ 		m_TorrentsStatusUpdateTimer (GetService ()), m_Web (web)
+ 	{
+-		if (localDestination)
+-			m_PeerID += localDestination->GetIdentHash ().ToBase64 ();
++		m_PeerID += m_Network->GetIdentHash ().ToBase64 ();
+ 		m_PeerID.resize (20, '0');
+ 		if (!trackers.empty ())
+ 		{
+@@ -49,6 +48,11 @@ namespace torrents
+ 				i2p::http::URL url (it);
+ 				if (url.schema == "udp" && !url.port)
+ 					url.port = DATAGRAM_TRACKER_DEFAULT_PORT;
++				if (url.schema == "udp" && !GetLocalDestination ())
++				{
++					LogPrint (eLogWarning, "TorrentsTunnel: Datagram tracker ", url.host, " refused: no datagrams here");
++					continue;
++				}
+ 				auto address = i2p::client::context.GetAddressBook ().GetAddress (url.host);
+ 				if (address && address->IsIdentHash ())
+ 				{
+@@ -64,21 +68,29 @@ namespace torrents
+ 				m_Trackers.emplace_back (TrackerInfo{ it.second, true, 0, 0, 0 });
+ 		}
+ 		if (dht)
+-			m_DHT = std::make_unique<TorrentsDHT>(*this, TORRENT_PORT + (localDestination ? localDestination->GetRng()() % (65535 - TORRENT_PORT - 1) : 1), m_DHTFileName);
++		{
++			if (GetLocalDestination ())
++				m_DHT = std::make_unique<TorrentsDHT>(*this, TORRENT_PORT + m_Rng () % (65535 - TORRENT_PORT - 1), m_DHTFileName);
++			else
++				LogPrint (eLogWarning, "TorrentsTunnel: DHT refused: no datagrams here");
++		}
+ 	}
+ 
+ 	void TorrentsTunnel::Start ()
+ 	{
+-		i2p::client::I2PService::Start ();
+ 		m_DiskIOService.Start ();
+-		auto prevNumRatchetInboundTags = GetLocalDestination ()->GetNumRatchetInboundTags ();
+-		auto dgramDest = GetLocalDestination ()->CreateDatagramDestination (true, i2p::datagram::eDatagramV1); // V1 for DHT
+-		if (dgramDest)
++		auto localDestination = GetLocalDestination ();
++		if (localDestination)
+ 		{
+-			GetLocalDestination ()->SetNumRatchetInboundTags (prevNumRatchetInboundTags); // we don't need to overwrite number of tags for DHT/datagram trackers
+-			dgramDest->SetRawReceiver (std::bind (&TorrentsTunnel::HandleRecvFromI2PRaw,
+-				std::static_pointer_cast<TorrentsTunnel>(shared_from_this ()),
+-				std::placeholders::_1, std::placeholders::_2, std::placeholders::_3, std::placeholders::_4));
++			auto prevNumRatchetInboundTags = localDestination->GetNumRatchetInboundTags ();
++			auto dgramDest = localDestination->CreateDatagramDestination (true, i2p::datagram::eDatagramV1); // V1 for DHT
++			if (dgramDest)
++			{
++				localDestination->SetNumRatchetInboundTags (prevNumRatchetInboundTags); // we don't need to overwrite number of tags for DHT/datagram trackers
++				dgramDest->SetRawReceiver (std::bind (&TorrentsTunnel::HandleRecvFromI2PRaw,
++					shared_from_this (),
++					std::placeholders::_1, std::placeholders::_2, std::placeholders::_3, std::placeholders::_4));
++			}
+ 		}
+ 		if (m_DHT) m_DHT->Start ();
+ 
+@@ -106,10 +118,10 @@ namespace torrents
+ 	void TorrentsTunnel::Stop ()
+ 	{
+ 		if (m_DHT) m_DHT->Stop ();
++		m_Network->StopAcceptingStreams ();
+ 		auto localDestination = GetLocalDestination ();
+ 		if (localDestination)
+ 		{
+-			localDestination->StopAcceptingStreams ();
+ 			auto dgramDest = localDestination->GetDatagramDestination ();
+ 			if (dgramDest)
+ 				dgramDest->ResetRawReceiver ();
+@@ -122,8 +134,30 @@ namespace torrents
+ 			StopTorrent (it.second);
+ 		m_Torrents.clear ();
+ 		m_DiskIOService.Stop ();
+-		i2p::client::I2PService::ClearHandlers (); // close connections
+-		i2p::client::I2PService::Stop ();
++		ClearHandlers (); // close connections
++	}
++
++	void TorrentsTunnel::AddHandler (std::shared_ptr<PeerConnection> conn)
++	{
++		std::unique_lock<std::mutex> l(m_HandlersMutex);
++		m_Handlers.insert (conn);
++	}
++
++	void TorrentsTunnel::RemoveHandler (std::shared_ptr<PeerConnection> conn)
++	{
++		std::unique_lock<std::mutex> l(m_HandlersMutex);
++		m_Handlers.erase (conn);
++	}
++
++	void TorrentsTunnel::ClearHandlers ()
++	{
++		std::unordered_set<std::shared_ptr<PeerConnection> > handlers;
++		{
++			std::unique_lock<std::mutex> l(m_HandlersMutex);
++			handlers.swap (m_Handlers);
++		}
++		for (auto& it: handlers)
++			it->Close ();
+ 	}
+ 
+ 	void TorrentsTunnel::ReadTorrentFile (const std::filesystem::path& torrentFilePath)
+@@ -163,7 +197,7 @@ namespace torrents
  
  	void TorrentsTunnel::SaveTorrentFile (std::shared_ptr<Torrent> torrent)
  	{
@@ -744,7 +983,7 @@ index 41449292..c00dc2be 100644
  		auto torrentFilePath = torrent->GetFullPath (); torrentFilePath += ".torrent";
  		std::ofstream f(torrentFilePath, std::ofstream::binary);
  		if (f)
-@@ -178,29 +178,53 @@ namespace torrents
+@@ -178,29 +212,53 @@ namespace torrents
  	void TorrentsTunnel::InitTorrentFiles (std::shared_ptr<Torrent> torrent)
  	{
  		if (!torrent || torrent->GetError () == eTorrentErrorMalformedMetaInfo) return;
@@ -802,7 +1041,7 @@ index 41449292..c00dc2be 100644
  		{
  			if (!torrent->IsComplete ())
  			{
-@@ -265,7 +289,7 @@ namespace torrents
+@@ -265,7 +323,7 @@ namespace torrents
  
  	void TorrentsTunnel::SaveMagnetFile (std::shared_ptr<Torrent> torrent)
  	{
@@ -811,7 +1050,7 @@ index 41449292..c00dc2be 100644
  		auto filename = m_TorrentsDir/(torrent->GetInfoHash ().ToHexString () + ".magnet");
  		boost::property_tree::ptree pt;
  		pt.put ("dn", torrent->GetName ());
-@@ -322,7 +346,9 @@ namespace torrents
+@@ -322,7 +380,9 @@ namespace torrents
  			bool completed = true;
  			for (auto it: torrent->GetFiles ())
  			{
@@ -822,7 +1061,7 @@ index 41449292..c00dc2be 100644
  				{
  					auto partFilePath = it->GetFullFilePath (); partFilePath += ".part";
  					if (std::filesystem::exists (partFilePath))
-@@ -368,6 +394,11 @@ namespace torrents
+@@ -368,6 +428,11 @@ namespace torrents
  	void TorrentsTunnel::VerifyAndCompleteTorrent (std::shared_ptr<Torrent> torrent)
  	{
  		if (!torrent || torrent->IsComplete ()) return;
@@ -834,7 +1073,7 @@ index 41449292..c00dc2be 100644
  		boost::asio::post (GetDiskIOService (), [this, torrent]()
  		{
  			// we start verification from disk I/O thread to make sure all pending pieces get written
-@@ -445,6 +476,26 @@ namespace torrents
+@@ -445,6 +510,26 @@ namespace torrents
  			LogPrint (eLogInfo, "TorentsTunnel: Invalid torrent file content ", (int)torrent->GetError ());
  			return { nullptr, 0 };
  		}
@@ -861,7 +1100,7 @@ index 41449292..c00dc2be 100644
  		auto it = m_Torrents.find (torrent->GetInfoHash ());
  		if (it == m_Torrents.end ())
  		{
-@@ -641,6 +692,7 @@ namespace torrents
+@@ -641,6 +726,7 @@ namespace torrents
  	{
  		if (!torrent) return;
  		StopTorrent (torrent);
@@ -869,7 +1108,7 @@ index 41449292..c00dc2be 100644
  		boost::asio::post (GetDiskIOService (), [this, torrent, deleteFiles]()
  			{
  				// delete magnet file
-@@ -861,7 +913,7 @@ namespace torrents
+@@ -861,29 +947,19 @@ namespace torrents
  				InitTorrentFiles (torrent);
  				// delete magnet file
  				auto filename = m_TorrentsDir/(torrent->GetInfoHash ().ToHexString () + ".magnet");
@@ -878,11 +1117,250 @@ index 41449292..c00dc2be 100644
  					std::filesystem::remove (filename);
  			});
  	}
+ 
+ 	void TorrentsTunnel::Accept ()
+ 	{
+-		auto localDestination = GetLocalDestination ();
+-		if (localDestination)
+-		{
+-			if (!localDestination->IsAcceptingStreams ()) // set it as default if not set yet
+-				localDestination->AcceptStreams ([this](std::shared_ptr<i2p::stream::Stream> stream)
+-					{
+-						if (stream)
+-						{
+-							auto conn = std::make_shared<PeerConnection> (shared_from_this (), stream);
+-							AddHandler (conn);
+-							conn->ReceiveHandshake ();
+-						}
+-					});
+-		}
+-		else
+-			LogPrint (eLogError, "TorrentsTunnel: Local destination not set");
++		m_Network->AcceptStreams ([this](std::shared_ptr<TorrentsStream> stream)
++			{
++				auto conn = std::make_shared<PeerConnection> (shared_from_this (), stream);
++				AddHandler (conn);
++				conn->ReceiveHandshake ();
++			});
+ 	}
+ 
+ 	void TorrentsTunnel::RequestTorrentTrackers (std::shared_ptr<Torrent> torrent, TrackerAnnounceEvent event)
+@@ -923,7 +999,7 @@ namespace torrents
+ 		std::map<std::string, std::string> params;
+ 		params.emplace ("info_hash", torrent->GetHexStringInfoHash ());
+ 		params.emplace ("peer_id", m_PeerID);
+-		params.emplace ("ip", GetLocalDestination ()->GetIdentity ()->ToBase64 () + ".i2p");
++		params.emplace ("ip", m_Network->GetIdentity ()->ToBase64 () + ".i2p");
+ 		params.emplace ("port", std::to_string (TORRENT_PORT)); // 6881
+ 		params.emplace ("compact", "1");
+ 		params.emplace ("uploaded", std::to_string (torrent->GetUploaded ()));
+@@ -941,21 +1017,27 @@ namespace torrents
+ 		req->set (boost::beast::http::field::host, reqURL.host);
+ 		req->set (boost::beast::http::field::user_agent, "I2PSocketEepGet");
+ 		req->keep_alive (false); // Connection: close
+-		CreateStream ([this, req, torrent, trackerID](std::shared_ptr<i2p::stream::Stream> stream)
++		auto address = i2p::client::context.GetAddressBook ().GetAddress (reqURL.host);
++		if (!address)
++		{
++			LogPrint (eLogWarning, "TorrentsTunnel: Tracker ", reqURL.host, " not found");
++			return false;
++		}
++		m_Network->CreateStream ([this, req, torrent, trackerID](std::shared_ptr<TorrentsStream> stream)
+ 			{
+ 				if (stream)
+ 				{
+-					auto httpStream = std::make_shared<i2p::client::BoostAsyncStream>(stream);
++					auto httpStream = std::make_shared<TorrentsAsyncStream>(stream);
+ 					boost::beast::http::async_write (*httpStream, *req,
+ 						std::bind (&TorrentsTunnel::TrackerRequestSent, this, std::placeholders::_1,
+ 							std::placeholders::_2, httpStream, torrent, req, trackerID));
+ 				}
+-			}, reqURL.host, reqURL.port);
++			}, address, reqURL.port);
+ 		return true;
+ 	}
+ 
+ 	void TorrentsTunnel::TrackerRequestSent (const boost::beast::error_code& ecode, size_t bytes_transferred,
+-		std::shared_ptr<i2p::client::BoostAsyncStream> httpStream, std::shared_ptr<Torrent> torrent,
++		std::shared_ptr<TorrentsAsyncStream> httpStream, std::shared_ptr<Torrent> torrent,
+ 		std::shared_ptr<boost::beast::http::request<boost::beast::http::string_body> > req, size_t trackerID)
+ 	{
+ 		if (!ecode)
+@@ -986,12 +1068,12 @@ namespace torrents
+ 	{
+ 		if (!torrent || torrent->IsConnectedToPeer (peer)) return;
+ 		LogPrint (eLogDebug, "TorrentsTunnel: Connecting to peer ", peer.ToBase32 () + ".b32.i2p");
+-		if (peer == GetLocalDestination ()->GetIdentHash ())
++		if (peer == m_Network->GetIdentHash ())
+ 		{
+ 			LogPrint (eLogInfo, "TorrentsTunnel: Can't connect to self");
+ 			return;
+ 		}
+-		CreateStream ([this, torrent, peer, origin](std::shared_ptr<i2p::stream::Stream> stream)
++		m_Network->CreateStream ([this, torrent, peer, origin](std::shared_ptr<TorrentsStream> stream)
+ 			{
+ 				if (stream)
+ 				{
+@@ -1074,7 +1156,7 @@ namespace torrents
+ 						if (!it.second->GetNextTrackerRequestTime (i) &&  // first time
+ 							(std::get<1>(m_Trackers[i]) || it.second->GetAnnounceTrackerID () == (int)i))
+ 						{
+-							auto initialInterval = GetLocalDestination ()->GetRng()() %
++							auto initialInterval = m_Rng () %
+ 								(TRACKER_INITIAL_REQUEST_INTERVAL_VARIANCE*(m_Torrents.size ()/TRACKER_INITIAL_REQUEST_BATCH_SIZE + 1));
+ 							if (initialInterval <= TRACKER_REQUESTS_CHECK_TIMEOUT) initialInterval = 0; // request immeditely
+ 							it.second->SetNextTrackerRequestTime (i, ts + initialInterval);
+@@ -1088,7 +1170,7 @@ namespace torrents
+ 							}
+ 							if (RequestTracker (i, it.second, eTrackerAnnounceEventNone))
+ 							{
+-								auto nextInterval = it.second->GetInterval (i) + GetLocalDestination ()->GetRng()() % TRACKER_REQUESTS_INTERVAL_VARIANCE;
++								auto nextInterval = it.second->GetInterval (i) + m_Rng () % TRACKER_REQUESTS_INTERVAL_VARIANCE;
+ 								it.second->SetNextTrackerRequestTime (i, ts + nextInterval);
+ 							}
+ 						}
+@@ -1103,15 +1185,15 @@ namespace torrents
+ 								if (m_DHT) m_DHT->GetPeersAndAnnounce (it.second);
+ 								if (it.second->GetLastDHTAnnounceTime ())
+ 									it.second->SetNextDHTUpdateTime (ts/1000 + DHT_TORRENT_UPDATE_INTERVAL +
+-										GetLocalDestination ()->GetRng()() % DHT_TORRENT_UPDATE_INTERVAL_VARIANCE);
++										m_Rng () % DHT_TORRENT_UPDATE_INTERVAL_VARIANCE);
+ 								else
+ 									it.second->SetNextDHTUpdateTime (ts/1000 + DHT_TORRENT_INITIAL_UPDATE_INTERVAL +
+-										GetLocalDestination ()->GetRng()() % DHT_TORRENT_INITIAL_UPDATE_INTERVAL_VARIANCE);
++										m_Rng () % DHT_TORRENT_INITIAL_UPDATE_INTERVAL_VARIANCE);
+ 							}
+ 						}
+ 						else
+ 							it.second->SetNextDHTUpdateTime (ts/1000 + DHT_TORRENT_INITIAL_UPDATE_INTERVAL +
+-								GetLocalDestination ()->GetRng()() % DHT_TORRENT_INITIAL_UPDATE_INTERVAL_VARIANCE);
++								m_Rng () % DHT_TORRENT_INITIAL_UPDATE_INTERVAL_VARIANCE);
+ 					}
+ 				}
+ 			}
+@@ -1131,10 +1213,10 @@ namespace torrents
+ 		if (ecode != boost::asio::error::operation_aborted)
+ 		{
+ 			auto ts = i2p::util::GetMonotonicSeconds ();
+-			IterateHandlers ([ts](std::shared_ptr<i2p::client::I2PServiceHandler> handler)
++			IterateHandlers ([ts](std::shared_ptr<PeerConnection> handler)
+ 				{
+ 					if (handler)
+-						std::static_pointer_cast<PeerConnection>(handler)->CheckKeepAlive (ts);
++						handler->CheckKeepAlive (ts);
+ 				});
+ 			ScheduleKeepAliveCheck ();
+ 		}
+@@ -1162,7 +1244,7 @@ namespace torrents
+ 						if (numPeers)
+ 							LogPrint (eLogDebug, "TorrentsTunnel: Reconnecting to ", numPeers, " peers");
+ 					}
+-					it.second->SetNextReconnectTime (ts + RECONNECT_INTERVAL + GetLocalDestination ()->GetRng ()() % RECONNECT_INTERVAL_VARIANCE);
++					it.second->SetNextReconnectTime (ts + RECONNECT_INTERVAL + m_Rng () % RECONNECT_INTERVAL_VARIANCE);
+ 				}
+ 
+ 			ScheduleReconnectCheck ();
+@@ -1201,7 +1283,7 @@ namespace torrents
+ 							if (ts > it->GetLastAccessTime () + TORRENT_FILE_INACTIVITY_TIMEOUT)
+ 								it->Close ();
+ 					});
+-					it.second->SetNextUpdateStatusTime (ts + TORRENTS_STATUS_UPDATE_INTERVAL + GetLocalDestination ()->GetRng ()() % TORRENTS_STATUS_UPDATE_INTERVAL_VARIANCE);
++					it.second->SetNextUpdateStatusTime (ts + TORRENTS_STATUS_UPDATE_INTERVAL + m_Rng () % TORRENTS_STATUS_UPDATE_INTERVAL_VARIANCE);
+ 				}
+ 			ScheduleStatusUpdate ();
+ 		}
+@@ -1211,11 +1293,10 @@ namespace torrents
+ 	{
+ 		if (!torrent) return;
+ 		torrent->StartCountingPeers ();
+-		IterateHandlers ([torrent](std::shared_ptr<i2p::client::I2PServiceHandler> handler)
++		IterateHandlers ([torrent](std::shared_ptr<PeerConnection> conn)
+ 			{
+-				if (handler)
++				if (conn)
+ 				{
+-					auto conn = std::static_pointer_cast<PeerConnection>(handler);
+ 					if (conn->GetTorrent () == torrent)
+ 						torrent->ApplyPeerRemoteBitfield (conn->GetRemoteBitfield ());
+ 				}
+@@ -1418,6 +1499,11 @@ namespace torrents
+ 			LogPrint (eLogInfo, "TorrentsTunnel: Non-I2P address ", reqURL.host, " in tracker announce");
+ 			return -1;
+ 		}
++		if (reqURL.schema == "udp" && !GetLocalDestination ())
++		{
++			LogPrint (eLogWarning, "TorrentsTunnel: Datagram tracker ", reqURL.host, " refused: no datagrams here");
++			return -1;
++		}
+ 		auto reqAddr = i2p::client::context.GetAddressBook ().GetAddress (reqURL.host);
+ 		if (reqAddr)
+ 		{
+@@ -1452,8 +1538,12 @@ namespace torrents
+ 		{
+ 			if (!m_DHT)
+ 			{
+-				m_DHT = std::make_unique<TorrentsDHT>(*this, TORRENT_PORT + (GetLocalDestination () ?
+-					GetLocalDestination ()->GetRng()() % (65535 - TORRENT_PORT - 1) : 1), m_DHTFileName);
++				if (!GetLocalDestination ())
++				{
++					LogPrint (eLogWarning, "TorrentsTunnel: DHT refused: no datagrams here");
++					return;
++				}
++				m_DHT = std::make_unique<TorrentsDHT>(*this, TORRENT_PORT + m_Rng () % (65535 - TORRENT_PORT - 1), m_DHTFileName);
+ 				m_DHT->Start ();
+ 			}
+ 		});
 diff --git a/libi2pd_client/TorrentsTunnel.h b/libi2pd_client/TorrentsTunnel.h
-index 8bea6d59..5a2cada5 100644
+index 8bea6d5..4087206 100644
 --- a/libi2pd_client/TorrentsTunnel.h
 +++ b/libi2pd_client/TorrentsTunnel.h
-@@ -112,6 +112,8 @@ namespace torrents
+@@ -22,13 +22,13 @@
+ #include <unordered_map>
+ #include <unordered_set>
+ #include <mutex>
++#include <random>
+ #include <functional>
+ #include <boost/asio.hpp>
+ #include <boost/beast.hpp>
+ #include "HTTP.h"
+-#include "I2PService.h"
+ #include "util.h"
+-#include "BoostStream.h"
++#include "TorrentsNetwork.h"
+ #include "Torrents.h"
+ #include "TorrentsDHT.h"
+ 
+@@ -75,7 +75,7 @@ namespace torrents
+ 		"", "completed", "started", "stopped"
+ 	};
+ 
+-	class TorrentsTunnel final: public i2p::client::I2PService
++	class TorrentsTunnel final: public std::enable_shared_from_this<TorrentsTunnel>
+ 	{
+ 		private:
+ 
+@@ -94,12 +94,17 @@ namespace torrents
+ 
+ 		public:
+ 
+-			TorrentsTunnel (std::string_view name, std::shared_ptr<i2p::client::ClientDestination> localDestination,
++			TorrentsTunnel (std::string_view name, std::shared_ptr<TorrentsNetwork> network,
+ 				std::string_view torrentsDir, std::string_view trackers = "", bool dht = true, std::string_view dhtFileName = "",
+ 				bool web = true);
+ 
+-			void Start () override;
+-			void Stop () override;
++			void Start ();
++			void Stop ();
++			auto& GetService () { return m_Network->GetService (); };
++			std::shared_ptr<TorrentsNetwork> GetNetwork () const { return m_Network; };
++			std::shared_ptr<i2p::client::ClientDestination> GetLocalDestination () const { return m_Network->GetLocalDestination (); };
++			void AddHandler (std::shared_ptr<PeerConnection> conn);
++			void RemoveHandler (std::shared_ptr<PeerConnection> conn);
+ 			auto& GetDiskIOService () { return m_DiskIOService.GetService (); };
+ 
+ 			const std::string& GetPeerID () const { return m_PeerID; }
+@@ -112,6 +117,8 @@ namespace torrents
  			std::vector<int> GetTorrentIDs () const;
  			std::list<std::shared_ptr<Torrent> > GetTorrents () const;
  			std::pair<std::shared_ptr<Torrent>, int> AddTorrent (std::string_view torrentFileContent); // retrun (torrent, id)
@@ -891,3 +1369,45 @@ index 8bea6d59..5a2cada5 100644
  			std::pair<std::shared_ptr<Torrent>, int> AddMagnet (std::string_view magnet); // return (torrent, id)
  			std::pair<std::shared_ptr<Torrent>, int> AddInfoHash (const Torrent::InfoHash& infoHash);
  			void UpdateTorrentInfo (std::shared_ptr<Torrent> torrent); // magnet
+@@ -133,12 +140,20 @@ namespace torrents
+ 			void StopDHT ();
+ 			bool SupportsWeb () const { return m_Web; }
+ 
+-			const char* GetName() const override { return m_Name.c_str (); }
++			const char* GetName() const { return m_Name.c_str (); }
+ 
+ 		private:
+ 
+ 
+ 			void Accept ();
++			void ClearHandlers ();
++			template<typename Callback>
++			void IterateHandlers (Callback&& callback)
++			{
++				std::unique_lock<std::mutex> l(m_HandlersMutex);
++				for (auto it: m_Handlers)
++					callback (it);
++			}
+ 			void ReadTorrentFile (const std::filesystem::path& torrentFilePath);
+ 			void SaveTorrentFile (std::shared_ptr<Torrent> torrent);
+ 			void InitTorrentFiles (std::shared_ptr<Torrent> torrent);
+@@ -156,7 +171,7 @@ namespace torrents
+ 			bool RequestTracker (size_t trackerID, std::shared_ptr<Torrent> torrent, TrackerAnnounceEvent event);
+ 			void RequestTorrentTrackers (std::shared_ptr<Torrent> torrent, TrackerAnnounceEvent event);
+ 			void TrackerRequestSent (const boost::beast::error_code& ecode, size_t bytes_transferred,
+-				std::shared_ptr<i2p::client::BoostAsyncStream> httpStream, std::shared_ptr<Torrent> torrent,
++				std::shared_ptr<TorrentsAsyncStream> httpStream, std::shared_ptr<Torrent> torrent,
+ 				std::shared_ptr<boost::beast::http::request<boost::beast::http::string_body> > req, size_t trackerID);
+ 
+ 			void ScheduleTrackerRequestsCheck ();
+@@ -190,6 +205,10 @@ namespace torrents
+ 
+ 		private:
+ 
++			std::shared_ptr<TorrentsNetwork> m_Network;
++			std::unordered_set<std::shared_ptr<PeerConnection> > m_Handlers;
++			std::mutex m_HandlersMutex;
++			std::mt19937 m_Rng;
+ 			std::string m_Name, m_DHTFileName, m_PeerID; // 20 characters
+ 			std::filesystem::path m_TorrentsDir;
+ 			std::vector<TrackerInfo> m_Trackers;

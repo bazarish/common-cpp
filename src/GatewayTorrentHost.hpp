@@ -51,12 +51,6 @@ public:
     bool ready() const override;
     void add(const TorrentAdd& torrent) override;
     void connect(const TorrentHash& infoHash, const std::vector<std::string>& peers) override;
-    void findPeers(const TorrentHash& infoHash, const DhtNode& node) override;
-    std::optional<DhtNode> dhtNode() const override;
-    Bytes dhtState() const override;
-    void addDhtPeer(const TorrentHash& infoHash, const std::string& peer) override;
-    void pingDhtNode(const DhtNode& node) override;
-    void announceAndFind(const TorrentHash& infoHash, std::function<void(std::vector<std::string>)> found) override;
     std::vector<TorrentState> states() const override;
     Bytes torrentFile(const TorrentHash& infoHash) const override;
     void remove(const TorrentHash& infoHash, bool deleteData) override;
@@ -108,7 +102,6 @@ private:
     std::optional<Keys> keys_;
     std::uint32_t id_ = 0;
     std::string host_;
-    std::uint16_t dhtPort_ = 0;
     bool ready_ = false;
     bool stopped_ = false;
     std::map<TorrentHash, Held> torrents_;

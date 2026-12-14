@@ -97,16 +97,18 @@ file here.
   name; `TorrentsTunnel::AddTorrent(std::shared_ptr<Torrent>)`, so all of them are set
   before the files open; `Torrent::SetSequential` and `Torrent::GetCompletePrefix`, so
   a media file is read while it arrives, its pieces asked for only a few past the first one
-  missing; `TorrentsDHT::GetPeersAndAnnounce` for a bare info hash, the peers found handed to a
-  callback, so a service announces where it is without a torrent; `TorrentsDHT::AddPeer`, a peer known without
-  its announce; `TorrentsDHT::Export` and `TorrentsDHT::Import`, the port and nodes
-  handed to and taken from the embedder, which keeps them in place of a DHT file;
-  `TorrentStorage`, a torrent's bytes read and written at the torrent offset somewhere
+  missing; `TorrentStorage`, a torrent's bytes read and written at the torrent offset somewhere
   other than files here, so a gateway runs a torrent whose files stay with its client;
   a `TorrentsTunnel` with no torrents folder writes, reads and removes no `.torrent` or
   `.magnet` file, and `Torrent::SetResume` gives a torrent its pieces in place of a
   `.resume` file, which it then never writes, so the embedder keeps all of that in its
   own encrypted store.
+  `TorrentsNetwork` and `TorrentsStream` are what the torrents reach peers and trackers
+  through, so they run where there is no `ClientDestination`: over a router's SAM bridge
+  as much as on the embedded router (`CreateDestinationTorrentsNetwork`). `TorrentsTunnel`
+  is no `I2PService`: it keeps its own connections and random numbers, and
+  `TorrentsAsyncStream` carries the HTTP trackers. Without a destination there are no
+  datagrams, so the DHT and datagram trackers are refused there and logged.
 - `0009-libi2pd-config-file-for-embedders.patch` - adds `config::ParseConfigFile`, which
   reads a config file like `ParseConfig` but throws `std::runtime_error` instead of
   ending the process, and returns the names of the options the file sets. An embedder

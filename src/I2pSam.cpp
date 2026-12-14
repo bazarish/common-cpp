@@ -1,5 +1,6 @@
 // Bazarish project (c) 2026
 #include "I2pBackend.hpp"
+#include "SamTorrents.hpp"
 
 #include "bazarish/I2pAddress.hpp"
 #include "bazarish/Log.hpp"
@@ -192,6 +193,17 @@ public:
     std::unique_ptr<backend::StreamBackend> accept(
         std::string& peerBase64, const std::chrono::seconds timeout) override
     {
+        std::unique_ptr<sam::Stream> stream = acceptStream(peerBase64, timeout);
+        if (stream == nullptr) {
+            return nullptr;
+        }
+        return std::make_unique<SamStream>(std::move(stream));
+    }
+
+    // Only a destination that never came up refuses: a forwarded stream that broke is that
+    // stream's, and a session the router dropped is built again with the same keys.
+    std::unique_ptr<sam::Stream> acceptStream(std::string& peerBase64, const std::chrono::seconds timeout)
+    {
         const std::shared_ptr<sam::Session> session = waitForSession(timeout);
         if (session == nullptr) {
             const std::lock_guard<std::mutex> lock(mutex_);
@@ -201,8 +213,6 @@ public:
             }
             return nullptr;
         }
-        // Only a destination that never came up refuses: a forwarded stream that broke is that
-        // stream's, and a session the router dropped is built again with the same keys.
         std::unique_ptr<sam::Stream> stream;
         try {
             session->listen();
@@ -220,10 +230,13 @@ public:
             });
             return nullptr;
         }
-        if (stream == nullptr) {
-            return nullptr;
-        }
-        return std::make_unique<SamStream>(std::move(stream));
+        return stream;
+    }
+
+    std::shared_ptr<sam::Session> session() const
+    {
+        const std::lock_guard<std::mutex> lock(mutex_);
+        return stopped_ ? nullptr : session_;
     }
 
     // Before the session is up a datagram is lost, as one on the way would be.
@@ -371,6 +384,22 @@ private:
     std::thread builder_;
 };
 
+class SamEndpointTorrents final : public SamTorrentSource {
+public:
+    explicit SamEndpointTorrents(std::shared_ptr<SamEndpoint> endpoint) : endpoint_(std::move(endpoint)) {}
+
+    bool ready() const override { return endpoint_->ready(); }
+    std::shared_ptr<sam::Session> session() const override { return endpoint_->session(); }
+    std::unique_ptr<sam::Stream> accept(std::string& peerBase64, const std::chrono::seconds timeout) override
+    {
+        return endpoint_->acceptStream(peerBase64, timeout);
+    }
+    void stop() override { endpoint_->stop(); }
+
+private:
+    const std::shared_ptr<SamEndpoint> endpoint_;
+};
+
 class SamRouter final : public backend::RouterBackend {
 public:
     explicit SamRouter(const RouterConfig& config) : address_(addressOf(config))
@@ -512,6 +541,42 @@ public:
         return endpoint;
     }
 
+    std::shared_ptr<TorrentHost> openTorrents(const TorrentHostConfig& config, const Keys& keys) override
+    {
+        EndpointConfig endpoint;
+        endpoint.keys = keys;
+        endpoint.privacy = config.privacy;
+        endpoint.label = config.label;
+        endpoint.accountLabel = config.accountLabel;
+        // Peers and trackers find a torrent's destination by its own b32.
+        endpoint.blinded = false;
+        const auto opened = std::static_pointer_cast<SamEndpoint>(createEndpoint(endpoint));
+        std::shared_ptr<SamTorrentLane> lane;
+        {
+            const std::lock_guard<std::mutex> lock(mutex_);
+            if (torrentLane_ == nullptr) {
+                torrentLane_ = std::make_shared<SamTorrentLane>();
+            }
+            lane = torrentLane_;
+        }
+        return makeSamTorrentHost(std::make_shared<SamEndpointTorrents>(opened), address_, keys.publicBase64(),
+            config, std::move(lane));
+    }
+
+    void retagTorrents(const TorrentHost& host, std::string label, std::string accountLabel) override
+    {
+        const std::string address = host.host();
+        const std::lock_guard<std::mutex> lock(mutex_);
+        for (const std::weak_ptr<SamEndpoint>& held : endpoints_) {
+            const std::shared_ptr<SamEndpoint> mine = held.lock();
+            if (mine != nullptr && mine->routingHost() == address) {
+                mine->retag(std::move(label), std::move(accountLabel));
+                return;
+            }
+        }
+        throw std::logic_error("bazarish::i2p: the router holds no such torrent host");
+    }
+
     void retagEndpoint(const backend::EndpointBackend& endpoint, std::string label,
         std::string accountLabel) override
     {
@@ -535,6 +600,7 @@ private:
 
     mutable std::mutex mutex_;
     std::vector<std::weak_ptr<SamEndpoint>> endpoints_;
+    std::shared_ptr<SamTorrentLane> torrentLane_;
 };
 
 }  // namespace

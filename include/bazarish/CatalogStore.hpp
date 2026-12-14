@@ -25,7 +25,6 @@ std::string nameSkeleton(const std::string& name);
 
 struct Peer {
     std::string address;
-    std::optional<i2p::DhtNode> dht;
 };
 
 class CatalogStore {

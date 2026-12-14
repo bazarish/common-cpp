@@ -21,7 +21,7 @@ const std::vector<FrameType> kAllTypes = {FrameType::eHello, FrameType::eReady, 
     FrameType::eStreamOpened, FrameType::eStreamInbound, FrameType::eStreamData,
     FrameType::eStreamCredit, FrameType::eStreamClose, FrameType::eStreamReset,
     FrameType::eRawSend, FrameType::eRawRecv, FrameType::eTorrentsOpen, FrameType::eTorrentsStop,
-    FrameType::eTorrentAdd, FrameType::eTorrentConnect, FrameType::eTorrentFindPeers, FrameType::eTorrentDhtPeer,
+    FrameType::eTorrentAdd, FrameType::eTorrentConnect,
     FrameType::eTorrentRemove, FrameType::eTorrentStates, FrameType::eStorageRead, FrameType::eStorageData,
     FrameType::eStorageWrite, FrameType::eStorageDone};
 

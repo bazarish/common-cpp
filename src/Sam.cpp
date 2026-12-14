@@ -475,11 +475,8 @@ bool hasReplyPrefix(const std::string& line, const std::string& prefix)
     return line.size() >= prefix.size() && line.compare(0, prefix.size(), prefix) == 0;
 }
 
-std::map<std::string, std::string> commandSocket(
-    const Socket socket, const std::string& line, const std::string& expectedPrefix)
+std::map<std::string, std::string> checkedReply(const std::string& reply, const std::string& expectedPrefix)
 {
-    writeAllSocket(socket, viewOf(line));
-    const std::string reply = readLineSocket(socket);
     if (!hasReplyPrefix(reply, expectedPrefix)) {
         throw Error(Result::eUnknown, "SAM: unexpected reply: " + reply);
     }
@@ -495,6 +492,13 @@ std::map<std::string, std::string> commandSocket(
         }
     }
     return values;
+}
+
+std::map<std::string, std::string> commandSocket(
+    const Socket socket, const std::string& line, const std::string& expectedPrefix)
+{
+    writeAllSocket(socket, viewOf(line));
+    return checkedReply(readLineSocket(socket), expectedPrefix);
 }
 
 std::string handshake(const Socket socket)
@@ -646,6 +650,21 @@ std::string probe(const RouterAddress& router)
     return version->second;
 }
 
+std::string helloLine()
+{
+    return kHelloCommand;
+}
+
+std::string streamConnectLine(const std::string& sessionId, const std::string& destination)
+{
+    return "STREAM CONNECT ID=" + sessionId + " DESTINATION=" + destination + " SILENT=false\n";
+}
+
+void checkReply(const std::string& line, const std::string& expectedPrefix)
+{
+    (void)checkedReply(line, expectedPrefix);
+}
+
 Stream::Stream(const Socket socket)
     : socket_(socket)
 {
@@ -701,6 +720,14 @@ void Stream::close()
         closeSocket(socket_);
         socket_ = kInvalidSocket;
     }
+}
+
+Socket Stream::release()
+{
+    const std::lock_guard<std::mutex> lock(socketMutex_);
+    const Socket released = socket_;
+    socket_ = kInvalidSocket;
+    return released;
 }
 
 void Stream::interrupt()
@@ -850,6 +877,11 @@ bool Session::alive() const
     return impl_->alive;
 }
 
+std::string Session::id() const
+{
+    return impl_->id;
+}
+
 std::unique_ptr<Stream> Session::connect(
     const std::string& destination, const std::chrono::seconds timeout)
 {
@@ -859,9 +891,7 @@ std::unique_ptr<Stream> Session::connect(
     Held stream(openControlSocket(impl_->router.host, impl_->router.controlPort));
     (void)handshake(stream.get());
     setSocketTimeouts(stream.get(), static_cast<int>(timeout.count()));
-    (void)commandSocket(stream.get(),
-        "STREAM CONNECT ID=" + impl_->id + " DESTINATION=" + destination + " SILENT=false\n",
-        "STREAM STATUS");
+    (void)commandSocket(stream.get(), streamConnectLine(impl_->id, destination), "STREAM STATUS");
     setSocketTimeouts(stream.get(), 0);
     return std::make_unique<Stream>(stream.release());
 }

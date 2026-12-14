@@ -87,8 +87,6 @@ enum class FrameType : std::uint8_t {
     eTorrentsStop = 0x41,
     eTorrentAdd = 0x42,
     eTorrentConnect = 0x43,
-    eTorrentFindPeers = 0x44,
-    eTorrentDhtPeer = 0x45,
     eTorrentRemove = 0x46,
     eTorrentStates = 0x47,
     eStorageRead = 0x48,

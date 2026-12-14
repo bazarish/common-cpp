@@ -207,10 +207,6 @@ public:
     {
         throw std::logic_error("bazarish::i2p: this router runs no torrents");
     }
-    virtual std::shared_ptr<TorrentHost> openTorrentsOn(const TorrentHostConfig&, const EndpointBackend&)
-    {
-        throw std::logic_error("bazarish::i2p: this router runs no torrents");
-    }
     virtual OpenedTorrents openPickedTorrents(const TorrentHostConfig& config)
     {
         Keys keys = Keys::generate();

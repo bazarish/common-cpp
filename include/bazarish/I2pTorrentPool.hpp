@@ -11,7 +11,7 @@
 
 namespace bazarish::i2p {
 
-// On the public trackers and the DHT: the host a transfer between two clients opens.
+// On the public trackers: the host a transfer between two clients opens.
 TorrentHostConfig publicTorrentShape(std::string label);
 
 // Torrent hosts opened ahead, so the one handed out has its tunnels built or under way.

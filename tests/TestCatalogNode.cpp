@@ -15,8 +15,6 @@ namespace {
 
 constexpr char kLocalHost[] = "127.0.0.1";
 constexpr std::size_t kFileTagBytes = 8;
-constexpr std::uint16_t kDhtPort = 7001;
-constexpr char kPeerHost[] = "peer.b32.i2p";
 
 struct TempStore {
     explicit TempStore(const Registry& registry)
@@ -45,8 +43,7 @@ class Served {
 public:
     explicit Served(CatalogStore& store)
         : api_(store, [] { return kNow; },
-              CatalogApi::Self{[] { return std::optional<i2p::DhtNode>(i2p::DhtNode{kPeerHost, kDhtPort}); },
-                  [this](const std::string& host) { heard.push_back(host); }})
+              CatalogApi::Self{[this](const std::string& host) { heard.push_back(host); }})
         , server_(http::Server::Options{})
     {
         api_.mount(server_);
@@ -90,11 +87,10 @@ void checkApi(const Registry& registry)
     CHECK(!served.ask(kSearchPath, Bytes{0xff}).has_value());
 
     const std::string other = peer::formatAddress(peer::Address{kDest, tea.root.fingerprint()});
-    CHECK(!served.ask(kHelloPath, encodeHello(Hello{"other#" + tea.root.fingerprint(), std::nullopt})).has_value());
-    const std::optional<Bytes> hello = served.ask(kHelloPath, encodeHello(Hello{other, std::nullopt}));
+    CHECK(!served.ask(kHelloPath, encodeHello(Hello{"other#" + tea.root.fingerprint()})).has_value());
+    const std::optional<Bytes> hello = served.ask(kHelloPath, encodeHello(Hello{other}));
     CHECK(hello.has_value());
-    const HelloAnswer answer = decodeHelloAnswer(*hello);
-    CHECK(answer.dht.has_value() && answer.dht->port == kDhtPort);
+    CHECK(decodeHelloAnswer(*hello).nodes.empty());
     CHECK(served.heard == std::vector<std::string>({kDest}));
 }
 

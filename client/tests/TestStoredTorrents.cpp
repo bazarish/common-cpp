@@ -237,8 +237,7 @@ void requireNoEngineFiles(const fs::path& root)
 {
     for (const fs::directory_entry& entry : fs::recursive_directory_iterator(root)) {
         const fs::path extension = entry.path().extension();
-        CHECK(extension != ".torrent" && extension != ".magnet" && extension != ".resume" && extension != ".dht"
-            && entry.path().filename() != "dht.dat");
+        CHECK(extension != ".torrent" && extension != ".magnet" && extension != ".resume");
     }
 }
 
@@ -261,7 +260,6 @@ try {
     config.dataDir = root / "router";
     i2p::Router router(config);
     router.start();
-    CHECK(router.capabilities().torrents);
 
     for (const char* const name : {"alice", "bob", "carol"}) {
         fs::create_directories(root / name);

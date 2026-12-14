@@ -257,7 +257,6 @@ try {
     config.dataDir = dir.path() / "router";
     i2p::Router router(config);
     router.start();
-    CHECK(router.capabilities().torrents);
     Asked asked;
 
     Recorder sharerEvents;
@@ -1041,9 +1040,9 @@ try {
         CHECK(pool.fits(wanted));
         i2p::TorrentHostConfig extraTracker = wanted;
         extraTracker.trackers.emplace_back(kTrackerByName);
-        i2p::TorrentHostConfig noDht = wanted;
-        noDht.dht = false;
-        CHECK(!pool.fits(extraTracker) && !pool.fits(noDht));
+        i2p::TorrentHostConfig otherPrivacy = wanted;
+        otherPrivacy.privacy = i2p::Privacy::eMax;
+        CHECK(!pool.fits(extraTracker) && !pool.fits(otherPrivacy));
         const i2p::OpenedTorrents taken = pool.take();
         CHECK(pool.held() == kWarmDepth && first.count(taken.host->host()) == 1);
         CHECK(taken.host->host() == i2p::routingHost(taken.keys.publicBase64(), false));

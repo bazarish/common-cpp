@@ -29,7 +29,6 @@ using Clock = std::function<std::uint64_t()>;
 class CatalogApi {
 public:
     struct Self {
-        std::function<std::optional<i2p::DhtNode>()> dht;
         std::function<void(const std::string& host)> heard;
     };
 
@@ -94,7 +93,6 @@ private:
     peer::Client client_{peer::Padding::eNone};
     const peer::RawAsk raw_;
     const Bytes peerId_ = randomBytes(kInfoHashBytes);
-    std::shared_ptr<i2p::TorrentHost> torrents_;
     CatalogApi api_;
     http::Server inner_;
     http::Server face_;

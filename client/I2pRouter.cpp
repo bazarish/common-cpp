@@ -184,7 +184,7 @@ void ensureWarmPool(bazarish::i2p::Router& router)
         watchers->start();
     }
     std::unique_ptr<bazarish::i2p::TorrentPool>& torrents = warmTorrentPoolSlot();
-    if (!torrents && router.capabilities().torrents) {
+    if (!torrents) {
         torrents = std::make_unique<bazarish::i2p::TorrentPool>(
             router, bazarish::i2p::publicTorrentShape(kWarmTorrentLabel), kWarmTorrentPoolSize);
     }

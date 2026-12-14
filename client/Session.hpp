@@ -1308,8 +1308,13 @@ private:
     void loadSeeders();
     void persistSeeders() const;
     bool isActiveSeeder(const std::string& peerFingerprint) const;
-    TorrentTicket withSeeders(TorrentTicket ticket, const std::string& chat) const;
-    void handToSeeders(const SharedFile& file, const std::string& chat, const std::string& name,
+    struct SeedHandOff {
+        std::string seeder;
+        bazarish::i2p::Keys keys;
+    };
+    std::vector<SeedHandOff> seedHandOffs(const SharedFile& file, const std::string& chat) const;
+    static TorrentTicket withSeeders(TorrentTicket ticket, const std::vector<SeedHandOff>& handOffs);
+    void handToSeeders(const SharedFile& file, const std::vector<SeedHandOff>& handOffs, const std::string& name,
         const std::string& mime);
     void takeSeederState(IncomingMessage& message, const nlohmann::json& body);
 
@@ -1402,7 +1407,8 @@ private:
         std::string mime;
         std::string infoHash;
         nlohmann::json body;
-        std::set<std::string> askedSeeders;
+        // Each seeder asked, with the b32 it seeds the story from.
+        std::map<std::string, std::string> askedSeeders;
         std::set<std::string> refusedBy;
         StoryRefusal refusal = StoryRefusal::eNone;
         int percent = 0;

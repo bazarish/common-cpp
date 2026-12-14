@@ -12,7 +12,6 @@ namespace {
 
 constexpr std::size_t kSmallCapacity = 2;
 constexpr std::uint64_t kLater = kNow + kMinReissueSeconds;
-constexpr std::uint16_t kDhtPort = 7001;
 constexpr std::size_t kFileTagBytes = 8;
 
 std::filesystem::path freshFile(const std::string& name)
@@ -197,14 +196,10 @@ void checkPeers(const Registry& registry)
 {
     const FileGuard guard{freshFile("peers")};
     CatalogStore store(guard.file, registry.root());
-    store.notePeer(Peer{"a.b32.i2p#fa", i2p::DhtNode{"a.b32.i2p", kDhtPort}}, kNow);
-    store.notePeer(Peer{"b.b32.i2p#fb", std::nullopt}, kNow);
-    store.notePeer(Peer{"a.b32.i2p#fa", std::nullopt}, kNow);
-    std::vector<Peer> peers = store.peers(kKnownNodes, kNow);
-    CHECK(peers.size() == 2);
-    for (const Peer& peer : peers) {
-        CHECK((peer.address == "a.b32.i2p#fa") == peer.dht.has_value());
-    }
+    store.notePeer(Peer{"a.b32.i2p#fa"}, kNow);
+    store.notePeer(Peer{"b.b32.i2p#fb"}, kNow);
+    store.notePeer(Peer{"a.b32.i2p#fa"}, kNow);
+    CHECK(store.peers(kKnownNodes, kNow).size() == 2);
     store.peerServedBad("a.b32.i2p#fa", kNow);
     CHECK(store.peers(kKnownNodes, kNow).size() == 1);
     CHECK(store.peers(kKnownNodes, kNow + kBadNodeSeconds).size() == 2);

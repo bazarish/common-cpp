@@ -106,11 +106,9 @@ SearchAnswer decodeSearchAnswer(const Bytes& bytes);
 
 struct Hello {
     std::string address;
-    std::optional<i2p::DhtNode> dht;
 };
 struct HelloAnswer {
     std::vector<std::string> nodes;
-    std::optional<i2p::DhtNode> dht;
 };
 Bytes encodeHello(const Hello& hello);
 Hello decodeHello(const Bytes& bytes);

@@ -28,6 +28,7 @@
 #include <bazarish/Errors.hpp>
 #include <bazarish/Hybrid.hpp>
 #include <bazarish/I2pAddress.hpp>
+#include <bazarish/I2pTorrentPool.hpp>
 #include <bazarish/JsonRead.hpp>
 #include <bazarish/KeyedSeal.hpp>
 #include <bazarish/Limits.hpp>
@@ -4254,13 +4255,14 @@ void Session::sendSharedFiles()
         if (!file.has_value()) {
             continue;
         }
+        const std::vector<SeedHandOff> handOffs = seedHandOffs(*file, pending.peer);
         try {
             nlohmann::json body{
                 {"name", pending.name},
                 {"size", file->size},
                 {"sha256", file->sha256},
                 {"mime", pending.mime},
-                {"torrent", torrentTicketToJson(withSeeders(file->ticket, pending.peer))},
+                {"torrent", torrentTicketToJson(withSeeders(file->ticket, handOffs))},
             };
             if (!file->files.empty()) {
                 body["files"] = folderFilesToJson(file->files);
@@ -4279,7 +4281,7 @@ void Session::sendSharedFiles()
                                             error.what(), TransferStage::eNone, causeOf(error)});
             continue;
         }
-        handToSeeders(*file, pending.peer, pending.name, pending.mime);
+        handToSeeders(*file, handOffs, pending.name, pending.mime);
     }
 }
 
@@ -4347,36 +4349,40 @@ bool Session::isActiveSeeder(const std::string& peerFingerprint) const
     const auto contact = contacts_.find(peerFingerprint);
     const auto seeder = seeders_.find(peerFingerprint);
     return contact != contacts_.end() && contact->second.kind == AccountKind::eSeeder && seeder != seeders_.end()
-        && seeder->second.service == SeederService::eActive && !seeder->second.host.empty();
+        && seeder->second.service == SeederService::eActive;
 }
 
-TorrentTicket Session::withSeeders(TorrentTicket ticket, const std::string& chat) const
+std::vector<Session::SeedHandOff> Session::seedHandOffs(const SharedFile& file, const std::string& chat) const
 {
-    if (seeders_.contains(chat)) {
-        return ticket;
+    std::vector<SeedHandOff> handOffs;
+    if (file.torrentFile.empty() || file.torrentFile.size() > kMaxMediaBytes || seeders_.contains(chat)) {
+        return handOffs;
     }
     for (const auto& [peer, state] : seeders_) {
-        if (isActiveSeeder(peer) && ticket.peers.size() < kMaxSeedPeers) {
-            ticket.peers.push_back(state.host);
+        if (isActiveSeeder(peer) && file.ticket.peers.size() + handOffs.size() < kMaxSeedPeers) {
+            handOffs.push_back(SeedHandOff{peer, bazarish::i2p::Keys::generate()});
         }
+    }
+    return handOffs;
+}
+
+TorrentTicket Session::withSeeders(TorrentTicket ticket, const std::vector<SeedHandOff>& handOffs)
+{
+    for (const SeedHandOff& handOff : handOffs) {
+        ticket.peers.push_back(plainLeaseSetHost(handOff.keys.publicBase64()));
     }
     return ticket;
 }
 
-void Session::handToSeeders(
-    const SharedFile& file, const std::string& chat, const std::string& name, const std::string& mime)
+void Session::handToSeeders(const SharedFile& file, const std::vector<SeedHandOff>& handOffs,
+    const std::string& name, const std::string& mime)
 {
-    if (file.torrentFile.empty() || file.torrentFile.size() > kMaxMediaBytes || seeders_.contains(chat)) {
-        return;
-    }
-    for (const auto& [peer, state] : seeders_) {
-        if (!isActiveSeeder(peer)) {
-            continue;
-        }
+    for (const SeedHandOff& handOff : handOffs) {
+        const std::string& peer = handOff.seeder;
         const std::string id = newMessageId();
         try {
             sendContent(peer, envelope(kTypeSeed, id,
-                {{"seed", seedRequestToJson(SeedRequest{file.torrentFile, file.ticket.peers})}}));
+                {{"seed", seedRequestToJson(SeedRequest{file.torrentFile, file.ticket.peers, handOff.keys.blob()})}}));
         } catch (const std::exception& error) {
             bazarish::log::warn("a file was not handed to the seeder {}: {}", bazarish::log::redact(peer),
                 error.what());
@@ -4422,11 +4428,7 @@ void Session::takeSeederState(IncomingMessage& message, const nlohmann::json& bo
 std::shared_ptr<bazarish::i2p::TorrentHost> Session::openSeedHost(const Bytes& keys)
 {
     bazarish::i2p::Router& router = i2pRouter();
-    if (!router.capabilities().torrents) {
-        throw LocalError(LocalFailure::eNoTorrents, "a seeder runs only with an I2P router that runs torrents");
-    }
-    bazarish::i2p::TorrentHostConfig config;
-    config.label = "Seeded files";
+    bazarish::i2p::TorrentHostConfig config = bazarish::i2p::publicTorrentShape("Seeded file");
     config.accountLabel = accountLabel();
     return router.openTorrents(config, bazarish::i2p::Keys::fromBlob(keys));
 }
@@ -4452,10 +4454,6 @@ TorrentShelf& Session::torrentShelf()
 {
     if (torrents_ == nullptr) {
         bazarish::i2p::Router& router = i2pRouter();
-        if (!router.capabilities().torrents) {
-            throw LocalError(LocalFailure::eNoTorrents,
-                "files over the message limit travel only with an I2P router that runs torrents");
-        }
         auto shelf = std::make_unique<TorrentShelf>(router, fileVault_, files_, accountLabel(),
             [registry = std::weak_ptr<TransferRegistry>(transfers_)](const TransferEvent& event) {
                 if (const std::shared_ptr<TransferRegistry> held = registry.lock()) {
@@ -4930,13 +4928,6 @@ std::vector<TorrentItem> Session::downloads()
                 item.leechers.push_back(peer);
             }
         }
-        const std::string infoHash = bazarish::i2p::torrentHashText(item.state.infoHash);
-        for (const auto& [peer, seeder] : seeders_) {
-            if (isActiveSeeder(peer) && std::any_of(seeder.files.begin(), seeder.files.end(),
-                    [&](const SeedFileState& file) { return file.infoHash == infoHash; })) {
-                seeds.insert(seeder.host);
-            }
-        }
         // A tracker counts this host too, once it announced itself.
         const bool whole = item.state.length > 0 && item.state.left == 0;
         const int othersSeeding = std::max(0, item.state.swarmSeeders - (whole ? 1 : 0));
@@ -4993,11 +4984,12 @@ void Session::shareDownload(const std::string& peerFingerprint, const std::strin
         throw LocalError(LocalFailure::eFileGone, "this download cannot be shared now");
     }
     const std::string sentId = e2eId.empty() ? newMessageId() : e2eId;
+    const std::vector<SeedHandOff> handOffs = seedHandOffs(*shared, peerFingerprint);
     nlohmann::json file{
         {"name", shared->name},
         {"size", shared->size},
         {"mime", shared->files.empty() ? guessMime(pathFromUtf8(shared->name)) : std::string(kFolderMime)},
-        {"torrent", torrentTicketToJson(withSeeders(shared->ticket, peerFingerprint))},
+        {"torrent", torrentTicketToJson(withSeeders(shared->ticket, handOffs))},
     };
     if (!shared->sha256.empty()) {
         file["sha256"] = shared->sha256;
@@ -5012,7 +5004,7 @@ void Session::shareDownload(const std::string& peerFingerprint, const std::strin
     nlohmann::json inner = envelope(kTypeFile, sentId, {{"file", file}});
     addReferences(inner, {}, forwarded, {});
     sendContent(peerFingerprint, std::move(inner), watch, /*establishOnFirstReply=*/true, userAct());
-    handToSeeders(*shared, peerFingerprint, shared->name, mime);
+    handToSeeders(*shared, handOffs, shared->name, mime);
 }
 
 std::optional<SharedFile> Session::offeredShare(const std::string& e2eId) const
@@ -8458,7 +8450,7 @@ void Session::loadStories()
         pending.mime = item.at("mime").get<std::string>();
         pending.infoHash = item.at("infoHash").get<std::string>();
         pending.body = item.at("body");
-        pending.askedSeeders = item.at("asked").get<std::set<std::string>>();
+        pending.askedSeeders = item.at("asked").get<std::map<std::string, std::string>>();
         pending.refusedBy = item.at("refused").get<std::set<std::string>>();
         pending.refusal = static_cast<StoryRefusal>(item.at("refusal").get<int>());
         if (pending.infoHash.empty() && pending.refusal == StoryRefusal::eNone) {
@@ -8689,11 +8681,12 @@ void Session::storyBuilt(const std::string& id, const SharedFile& file)
         if (pending.refusal != StoryRefusal::eNone || !isActiveSeeder(peer)) {
             continue;
         }
+        const bazarish::i2p::Keys keys = bazarish::i2p::Keys::generate();
         try {
             sendContent(peer, envelope(kTypeSeed, newMessageId(),
-                {{"seed", seedRequestToJson(SeedRequest{file.torrentFile, file.ticket.peers,
+                {{"seed", seedRequestToJson(SeedRequest{file.torrentFile, file.ticket.peers, keys.blob(),
                     pending.story.expiresAt})}}));
-            pending.askedSeeders.insert(peer);
+            pending.askedSeeders.emplace(peer, plainLeaseSetHost(keys.publicBase64()));
         } catch (const StorageError&) {
             throw;
         } catch (const std::exception& error) {
@@ -8721,11 +8714,11 @@ void Session::takeStorySeederState(const std::string& seeder, const SeederState&
                 continue;
             }
             const std::optional<StoryRefusal> refusal = storyRefusalOf(file.phase);
-            if (file.phase == SeedPhase::eSeeding && !state.host.empty()) {
-                seeded.emplace_back(id, state.host);
+            if (file.phase == SeedPhase::eSeeding) {
+                seeded.emplace_back(id, pending.askedSeeders.at(seeder));
             } else if (refusal.has_value()) {
                 pending.refusedBy.insert(seeder);
-                if (pending.refusedBy == pending.askedSeeders) {
+                if (pending.refusedBy.size() == pending.askedSeeders.size()) {
                     pending.refusal = *refusal;
                 }
                 changed = true;
@@ -8919,7 +8912,7 @@ void Session::deleteStory(const std::string& id)
 {
     const auto pending = pendingStories_.find(id);
     if (pending != pendingStories_.end()) {
-        for (const std::string& seeder : pending->second.askedSeeders) {
+        for (const auto& [seeder, host] : pending->second.askedSeeders) {
             stopSeeding(seeder, pending->second.infoHash);
         }
         pendingStories_.erase(pending);

@@ -81,6 +81,12 @@ private:
 
 std::string probe(const RouterAddress& router);
 
+// For a client that speaks to the bridge on a socket of its own.
+std::string helloLine();
+std::string streamConnectLine(const std::string& sessionId, const std::string& destination);
+// Throws Error unless line answers with expectedPrefix and names no failure.
+void checkReply(const std::string& line, const std::string& expectedPrefix);
+
 using Socket = std::intptr_t;
 
 class Stream {
@@ -98,6 +104,8 @@ public:
     void close();
     // From another thread: a read or write in progress returns at once.
     void interrupt();
+    // The socket passes to the caller, who closes it.
+    Socket release();
 
 private:
     std::mutex socketMutex_;
@@ -121,6 +129,7 @@ public:
     std::string routingHost() const;
 
     bool alive() const;
+    std::string id() const;
 
     std::unique_ptr<Stream> connect(
         const std::string& destination, std::chrono::seconds timeout);

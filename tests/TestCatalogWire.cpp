@@ -15,7 +15,6 @@ using namespace bazarish::catalog;
 namespace {
 
 constexpr std::size_t kHashBytes = 32;
-constexpr std::uint16_t kDhtPort = 7001;
 constexpr std::uint64_t kSeq = 4;
 constexpr std::uint64_t kAge = 1'900'000'000;
 
@@ -120,10 +119,9 @@ void checkRoundTrips()
     const SearchAnswer foundBack = decodeSearchAnswer(encodeSearchAnswer(found));
     CHECK(foundBack.results.size() == 1 && foundBack.results[0].age == kAge && foundBack.nodes == found.nodes);
 
-    const Hello hello = decodeHello(encodeHello(Hello{"a.b32.i2p#fp", i2p::DhtNode{"a.b32.i2p", kDhtPort}}));
-    CHECK(hello.address == "a.b32.i2p#fp" && hello.dht.has_value() && hello.dht->port == kDhtPort);
-    const HelloAnswer answer = decodeHelloAnswer(encodeHelloAnswer(HelloAnswer{{"b.b32.i2p#fp"}, std::nullopt}));
-    CHECK(answer.nodes.size() == 1 && !answer.dht.has_value());
+    CHECK(decodeHello(encodeHello(Hello{"a.b32.i2p#fp"})).address == "a.b32.i2p#fp");
+    const HelloAnswer answer = decodeHelloAnswer(encodeHelloAnswer(HelloAnswer{{"b.b32.i2p#fp"}}));
+    CHECK(answer.nodes == std::vector<std::string>({"b.b32.i2p#fp"}));
 }
 
 void checkQueryTerms()

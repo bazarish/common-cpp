@@ -45,8 +45,6 @@ CREATE INDEX IF NOT EXISTS listings_kept ON listings (weight, pow DESC, account 
 CREATE VIRTUAL TABLE IF NOT EXISTS words USING fts5 (name, about, tokenize = 'unicode61 remove_diacritics 2');
 CREATE TABLE IF NOT EXISTS peers (
     address TEXT PRIMARY KEY,
-    dht_host TEXT,
-    dht_port INTEGER,
     noted_at INTEGER NOT NULL,
     answered_at INTEGER NOT NULL DEFAULT 0,
     failures INTEGER NOT NULL DEFAULT 0,
@@ -468,15 +466,8 @@ void CatalogStore::notePeer(const Peer& peer, const std::uint64_t now)
     const std::lock_guard<std::mutex> lock(mutex_);
     sqlite3* const db = db_->handle.get();
     Statement upsert(db,
-        "INSERT INTO peers (address, dht_host, dht_port, noted_at) VALUES (?, ?, ?, ?) ON CONFLICT (address) DO UPDATE"
-        " SET dht_host = coalesce(excluded.dht_host, dht_host), dht_port = coalesce(excluded.dht_port, dht_port)");
-    upsert.bind(peer.address);
-    if (peer.dht.has_value()) {
-        upsert.bind(peer.dht->host).bind(static_cast<std::uint64_t>(peer.dht->port));
-    } else {
-        upsert.bindNull().bindNull();
-    }
-    upsert.bind(now).run();
+        "INSERT INTO peers (address, noted_at) VALUES (?, ?) ON CONFLICT (address) DO NOTHING");
+    upsert.bind(peer.address).bind(now).run();
     Statement(db,
         "DELETE FROM peers WHERE address NOT IN (SELECT address FROM peers ORDER BY failures, answered_at DESC,"
         " noted_at DESC LIMIT ?)")
@@ -517,15 +508,11 @@ std::vector<Peer> CatalogStore::peers(const std::size_t most, const std::uint64_
 {
     const std::lock_guard<std::mutex> lock(mutex_);
     Statement chosen(db_->handle.get(),
-        "SELECT address, dht_host, dht_port FROM peers WHERE bad_until <= ? ORDER BY random() LIMIT ?");
+        "SELECT address FROM peers WHERE bad_until <= ? ORDER BY random() LIMIT ?");
     chosen.bind(now).bind(static_cast<std::uint64_t>(most));
     std::vector<Peer> peers;
     while (chosen.row()) {
-        Peer peer{chosen.text(0), std::nullopt};
-        if (!chosen.isNull(1)) {
-            peer.dht = i2p::DhtNode{chosen.text(1), static_cast<std::uint16_t>(chosen.number(2))};
-        }
-        peers.push_back(std::move(peer));
+        peers.push_back(Peer{chosen.text(0)});
     }
     return peers;
 }

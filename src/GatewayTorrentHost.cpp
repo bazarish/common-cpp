@@ -64,7 +64,6 @@ std::uint32_t GatewayTorrentHost::open()
     }
     const std::uint32_t id = calls_.nextId();
     nlohmann::json body = {
-        {"dht", config_.dht},
         {"trackers", config_.trackers},
     };
     {
@@ -96,7 +95,6 @@ std::uint32_t GatewayTorrentHost::open()
         if (!keys_.has_value()) {
             keys_ = Keys::fromBlob(fromBase64(said.at("keys").get<std::string>()));
         }
-        dhtPort_ = said.value("dhtPort", std::uint16_t{0});
         ready_ = false;
         for (auto& [hash, held] : torrents_) {
             held.state.reset();
@@ -373,41 +371,6 @@ void GatewayTorrentHost::add(const TorrentAdd& torrent)
 void GatewayTorrentHost::connect(const TorrentHash& infoHash, const std::vector<std::string>& peers)
 {
     ask(gateway::FrameType::eTorrentConnect, {{"infohash", torrentHashText(infoHash)}, {"peers", peers}});
-}
-
-void GatewayTorrentHost::findPeers(const TorrentHash& infoHash, const DhtNode& node)
-{
-    ask(gateway::FrameType::eTorrentFindPeers,
-        {{"infohash", torrentHashText(infoHash)}, {"node", {{"host", node.host}, {"port", node.port}}}});
-}
-
-std::optional<DhtNode> GatewayTorrentHost::dhtNode() const
-{
-    const std::lock_guard<std::mutex> lock(mutex_);
-    if (!config_.dht || dhtPort_ == 0) {
-        return std::nullopt;
-    }
-    return DhtNode{host_, dhtPort_};
-}
-
-Bytes GatewayTorrentHost::dhtState() const
-{
-    return {};
-}
-
-void GatewayTorrentHost::addDhtPeer(const TorrentHash& infoHash, const std::string& peer)
-{
-    ask(gateway::FrameType::eTorrentDhtPeer, {{"infohash", torrentHashText(infoHash)}, {"peer", peer}});
-}
-
-void GatewayTorrentHost::pingDhtNode(const DhtNode&)
-{
-    throw std::logic_error("a gateway runs no DHT lookups for its client");
-}
-
-void GatewayTorrentHost::announceAndFind(const TorrentHash&, std::function<void(std::vector<std::string>)>)
-{
-    throw std::logic_error("a gateway runs no DHT lookups for its client");
 }
 
 std::string GatewayTorrentHost::host() const

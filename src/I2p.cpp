@@ -812,11 +812,6 @@ OpenedTorrents Router::openTorrents(const TorrentHostConfig& config)
     return impl_->transport->openPickedTorrents(config);
 }
 
-std::shared_ptr<TorrentHost> Router::openTorrentsOn(const TorrentHostConfig& config, const Endpoint& endpoint)
-{
-    return impl_->transport->openTorrentsOn(config, *endpoint.impl_->transport);
-}
-
 void Router::retagTorrents(const TorrentHost& host, std::string label, std::string accountLabel)
 {
     impl_->transport->retagTorrents(host, std::move(label), std::move(accountLabel));

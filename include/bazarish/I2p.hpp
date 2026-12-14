@@ -225,7 +225,6 @@ struct Capabilities {
     bool destinationDetail = false;
     // Router::refreshLeaseSet asks the netDb past the local cache and says what it found.
     bool leaseSetRefresh = false;
-    bool torrents = false;
 };
 
 inline constexpr int kDefaultSamControlPort = 7656;
@@ -497,12 +496,9 @@ public:
     Capabilities capabilities() const;
 
     std::shared_ptr<Endpoint> createEndpoint(const EndpointConfig& config);
-    // Refused unless capabilities().torrents.
     std::shared_ptr<TorrentHost> openTorrents(const TorrentHostConfig& config, const Keys& keys);
     // Under keys the transport picks: a gateway hands out a host it opened ahead.
     OpenedTorrents openTorrents(const TorrentHostConfig& config);
-    // Refused unless capabilities().torrents and endpoint is unblinded.
-    std::shared_ptr<TorrentHost> openTorrentsOn(const TorrentHostConfig& config, const Endpoint& endpoint);
     void retagTorrents(const TorrentHost& host, std::string label, std::string accountLabel);
     void retagEndpoint(const Endpoint& endpoint, std::string label, std::string accountLabel);
 

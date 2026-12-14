@@ -71,8 +71,6 @@ std::string_view frameTypeName(const FrameType type)
         case FrameType::eTorrentsStop: return "torrents-stop";
         case FrameType::eTorrentAdd: return "torrent-add";
         case FrameType::eTorrentConnect: return "torrent-connect";
-        case FrameType::eTorrentFindPeers: return "torrent-find-peers";
-        case FrameType::eTorrentDhtPeer: return "torrent-dht-peer";
         case FrameType::eTorrentRemove: return "torrent-remove";
         case FrameType::eTorrentStates: return "torrent-states";
         case FrameType::eStorageRead: return "storage-read";
@@ -115,8 +113,6 @@ std::optional<FrameType> frameTypeFromByte(const std::uint8_t value)
         case FrameType::eTorrentsStop:
         case FrameType::eTorrentAdd:
         case FrameType::eTorrentConnect:
-        case FrameType::eTorrentFindPeers:
-        case FrameType::eTorrentDhtPeer:
         case FrameType::eTorrentRemove:
         case FrameType::eTorrentStates:
         case FrameType::eStorageRead:

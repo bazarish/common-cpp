@@ -19,7 +19,6 @@ namespace {
 
 constexpr char kOctetStream[] = "application/octet-stream";
 constexpr char kLocalHost[] = "127.0.0.1";
-constexpr char kTorrentsLabel[] = "catalog";
 constexpr char kStartedEvent[] = "started";
 constexpr int kStatusBadRequest = 400;
 constexpr int kStatusUnavailable = 503;
@@ -162,7 +161,7 @@ void CatalogApi::mount(http::Server& inner)
             throw std::invalid_argument("a node is at a .b32.i2p host");
         }
         self_.heard(host);
-        const HelloAnswer answer{addressesOf(store_.peers(kNodesInAnswer, now_())), self_.dht()};
+        const HelloAnswer answer{addressesOf(store_.peers(kNodesInAnswer, now_()))};
         return binaryResponse(encodeHelloAnswer(answer));
     }));
 }
@@ -175,10 +174,7 @@ CatalogNode::CatalogNode(i2p::Router& router, CatalogStore& store, NodeConfig co
     , address_(peer::formatAddress(peer::Address{endpoint_->routingHost(), config_.key->identity.fingerprint()}))
     , raw_(rawAskOver(endpoint_))
     , api_(store, now_,
-          CatalogApi::Self{[this]() -> std::optional<i2p::DhtNode> {
-                               return torrents_ ? torrents_->dhtNode() : std::nullopt;
-                           },
-              [this](const std::string& host) { heard(host); }})
+          CatalogApi::Self{[this](const std::string& host) { heard(host); }})
     , inner_(http::Server::Options{})
     , face_(http::Server::Options{})
 {
@@ -186,12 +182,6 @@ CatalogNode::CatalogNode(i2p::Router& router, CatalogStore& store, NodeConfig co
     const std::shared_ptr<const peer::NodeKey> key = config_.key;
     peer::serve(face_, [key] { return key; }, inner_);
     front_.emplace(endpoint_, kLocalHost, face_.start());
-    if (router.capabilities().torrents) {
-        i2p::TorrentHostConfig torrents;
-        torrents.label = kTorrentsLabel;
-        torrents.dht = true;
-        torrents_ = router.openTorrentsOn(torrents, *endpoint_);
-    }
     worker_ = std::jthread([this](const std::stop_token& stop) { run(stop); });
 }
 
@@ -216,9 +206,6 @@ void CatalogNode::stop()
         worker_.request_stop();
         wake_.notify_all();
         worker_.join();
-    }
-    if (torrents_) {
-        torrents_->stop();
     }
     if (front_.has_value()) {
         front_->stop();
@@ -248,8 +235,7 @@ void CatalogNode::run(const std::stop_token& stop)
             return;
         }
     }
-    const std::optional<i2p::DhtNode> dht = torrents_ ? torrents_->dhtNode() : std::nullopt;
-    log::info("catalog: node {} is up, {}", address_, dht.has_value() ? "DHT on port " + std::to_string(dht->port) : "no DHT");
+    log::info("catalog: node {} is up", address_);
     for (const Peer& peer : store_.peers(kMaxPeers, now_())) {
         heard(peer::parseAddress(peer.address).host);
     }
@@ -297,13 +283,6 @@ void CatalogNode::announce(const bool first)
             log::info("catalog: tracker {}: {}", log::redact(tracker.host), error.what());
         }
     }
-    if (torrents_) {
-        torrents_->announceAndFind(catalogHash(), [this](const std::vector<std::string>& hosts) {
-            for (const std::string& host : hosts) {
-                heard(host);
-            }
-        });
-    }
 }
 
 std::optional<tunnel::Response> CatalogNode::ask(const std::string& address, const std::string& path, const Bytes& body)
@@ -331,19 +310,15 @@ void CatalogNode::probe(const std::string& host)
         log::info("catalog: {} shows no node card: {}", log::redact(host), error.what());
         return;
     }
-    const std::optional<i2p::DhtNode> ownDht = torrents_ ? torrents_->dhtNode() : std::nullopt;
-    const std::optional<tunnel::Response> answer = ask(address, kHelloPath, encodeHello(Hello{address_, ownDht}));
+    const std::optional<tunnel::Response> answer = ask(address, kHelloPath, encodeHello(Hello{address_}));
     if (!answer.has_value()) {
         return;
     }
     try {
         const HelloAnswer hello = decodeHelloAnswer(answer->body);
         const std::uint64_t now = now_();
-        store_.notePeer(Peer{address, hello.dht}, now);
+        store_.notePeer(Peer{address}, now);
         store_.peerAnswered(address, now);
-        if (hello.dht.has_value() && torrents_) {
-            torrents_->pingDhtNode(*hello.dht);
-        }
         for (const std::string& node : hello.nodes) {
             heard(peer::parseAddress(node).host);
         }
