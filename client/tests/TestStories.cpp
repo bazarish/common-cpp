@@ -63,13 +63,18 @@ void testRefusals()
     CHECK(!book.take(photo(kAnna, "fits", kStart), kStart).taken);
 }
 
+std::string numbered(const std::string& prefix, const std::size_t i)
+{
+    return prefix + std::to_string(i);
+}
+
 void testActiveCapEvictsOldest()
 {
     StoryBook book(kOwn);
     CHECK(book.take(photo(kBob, "b", kStart), kStart).taken);
     for (std::size_t i = 0; i < kMaxActiveStories; ++i) {
         const std::int64_t at = kStart + static_cast<std::int64_t>(i) * kMinuteMs;
-        CHECK(book.take(photo(kAnna, "a" + std::to_string(i), at, kMaxStoryLifeDays), at).taken);
+        CHECK(book.take(photo(kAnna, numbered("a", i), at, kMaxStoryLifeDays), at).taken);
     }
     const std::int64_t nextDay = kStart + kStoryDayMs + kMinuteMs;
     const StoryBook::Taken taken = book.take(photo(kAnna, "new", nextDay, kMaxStoryLifeDays), nextDay);
@@ -83,8 +88,8 @@ void testDailyCap()
 {
     StoryBook book(kOwn);
     for (std::size_t i = 0; i < kMaxStoriesPerDay; ++i) {
-        CHECK(book.take(photo(kAnna, "a" + std::to_string(i), kStart), kStart).taken);
-        CHECK(book.remove(kAnna, "a" + std::to_string(i)));
+        CHECK(book.take(photo(kAnna, numbered("a", i), kStart), kStart).taken);
+        CHECK(book.remove(kAnna, numbered("a", i)));
     }
     CHECK(!book.take(photo(kAnna, "over", kStart), kStart).taken);
     CHECK(book.take(photo(kBob, "other", kStart), kStart).taken);
@@ -109,7 +114,7 @@ void testOwnAndAudience()
     CHECK(book.addViewer("m", kBob));
     CHECK(!book.addViewer("m", kBob));
     for (std::size_t i = 1; i < kMaxActiveStories; ++i) {
-        Story more = photo(kOwn, "m" + std::to_string(i), kStart);
+        Story more = photo(kOwn, numbered("m", i), kStart);
         more.audience = only;
         book.addOwn(more);
     }

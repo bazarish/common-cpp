@@ -416,7 +416,10 @@ std::vector<Found> CatalogStore::search(
 {
     std::string match;
     for (const std::string& term : terms) {
-        match += (match.empty() ? "" : " ") + ftsPhrase(term);
+        if (!match.empty()) {
+            match += ' ';
+        }
+        match += ftsPhrase(term);
     }
     const std::lock_guard<std::mutex> lock(mutex_);
     Statement found(db_->handle.get(),
