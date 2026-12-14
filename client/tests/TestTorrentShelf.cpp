@@ -48,7 +48,6 @@ constexpr std::chrono::milliseconds kCopyRemovalPoll{50};
 constexpr std::chrono::seconds kDataCheckReach{90};
 // Past a plain fetch's few minutes of seeding and short of the sender's hour.
 constexpr std::int64_t kAfterFetchSeedReach = 30 * 60 * 1000;
-constexpr std::uint16_t kDhtPort = 6881;
 constexpr std::size_t kB32Chars = 52;
 constexpr std::size_t kInfoHashHexChars = 2 * i2p::kInfoHashBytes;
 constexpr char kTrackerB32[] = "http://w7tpbzncbcocrqtwwm3nezhnnsw4ozadvi2hmvzdhrqzfxfum7wa.b32.i2p/a";
@@ -295,14 +294,6 @@ try {
         CHECK_THROWS(torrentTicketFromJson(bad));
         bad = torrentTicketToJson(shared.ticket);
         bad["infohash"] = std::string(40, 'g');
-        CHECK_THROWS(torrentTicketFromJson(bad));
-        bad = torrentTicketToJson(shared.ticket);
-        bad["peers"] = nlohmann::json::array();
-        bad["dht"] = {{"host", shared.ticket.peers.front()}, {"port", kDhtPort}};
-        const TorrentTicket grouped = torrentTicketFromJson(bad);
-        CHECK(grouped.peers.empty() && grouped.dht && grouped.dht->port == kDhtPort);
-        CHECK(torrentTicketFromJson(torrentTicketToJson(grouped)).dht->host == shared.ticket.peers.front());
-        bad["dht"]["port"] = 0;
         CHECK_THROWS(torrentTicketFromJson(bad));
     }
 
@@ -886,14 +877,12 @@ try {
         chatFetched[0]["done"] = true;
         chatFetched[0]["fileId"] = "t4";
         chatFetched[0]["ticket"]["peers"] = {source};
-        chatFetched[0]["ticket"]["dht"] = {{"host", source}, {"port", kDhtPort}};
         Saved passedSaved;
         TorrentShelf passing(router, vaultIn(dir.path() / "r"), localFiles(), "r", events.sink(), passedSaved.sink(), seen.sink(), asked.sink());
         passing.restore(chatFetched.dump());
         CHECK(testutil::waitFor([&]() { return passing.pass("t4").has_value(); }));
         const SharedFile passedOn = *passing.pass("t4");
         CHECK(passedOn.ticket.peers.size() == 1 && passedOn.ticket.peers.front() != source);
-        CHECK(!passedOn.ticket.dht.has_value());
 
         const std::filesystem::path weird = dir.path() / "weird";
         std::filesystem::create_directories(weird);

@@ -59,7 +59,6 @@ constexpr std::chrono::seconds kDataCheckEvery{60};
 // The weakest nice value Linux gives.
 constexpr int kBackgroundNice = 19;
 #endif
-constexpr std::uint16_t kNoPort = 0;
 constexpr std::size_t kInfoHashHexChars = 2 * bazarish::i2p::kInfoHashBytes;
 constexpr std::size_t kKeyHexChars = 2 * kTorrentKeyBytes;
 constexpr std::size_t kMaxTicketPeers = 8;
@@ -467,19 +466,6 @@ DataLoss dataLossOf(const int stored)
     throw std::runtime_error("a saved torrent names a data loss there is none of");
 }
 
-nlohmann::json dhtNodeToJson(const bazarish::i2p::DhtNode& node)
-{
-    return {{"host", node.host}, {"port", node.port}};
-}
-
-bazarish::i2p::DhtNode dhtNodeFromJson(const nlohmann::json& json)
-{
-    bazarish::i2p::DhtNode node{json.at("host").get<std::string>(), json.at("port").get<std::uint16_t>()};
-    if (!isPlainB32(node.host) || node.port == kNoPort) {
-        throw std::invalid_argument("a DHT node is a plain b32 and a port");
-    }
-    return node;
-}
 
 std::shared_ptr<const TorrentCipher> cipherOf(const std::string& key)
 {
@@ -544,9 +530,6 @@ nlohmann::json torrentTicketToJson(const TorrentTicket& ticket)
     if (!ticket.key.empty()) {
         json["key"] = ticket.key;
     }
-    if (ticket.dht.has_value()) {
-        json["dht"] = dhtNodeToJson(*ticket.dht);
-    }
     return json;
 }
 
@@ -556,16 +539,13 @@ TorrentTicket torrentTicketFromJson(const nlohmann::json& json)
     ticket.infoHash = json.at("infohash").get<std::string>();
     ticket.key = json.value("key", std::string());
     ticket.peers = json.at("peers").get<std::vector<std::string>>();
-    if (json.contains("dht")) {
-        ticket.dht = dhtNodeFromJson(json.at("dht"));
-    }
     if (!isHex(ticket.infoHash, kInfoHashHexChars)
         || (!ticket.key.empty() && !isHex(ticket.key, kKeyHexChars))) {
         throw std::invalid_argument("a torrent's info hash or key is malformed");
     }
-    if ((ticket.peers.empty() && !ticket.dht.has_value()) || ticket.peers.size() > kMaxTicketPeers
+    if (ticket.peers.empty() || ticket.peers.size() > kMaxTicketPeers
         || !std::all_of(ticket.peers.begin(), ticket.peers.end(), isPlainB32)) {
-        throw std::invalid_argument("a torrent names a DHT node or one to eight plain b32 peers");
+        throw std::invalid_argument("a torrent names one to eight plain b32 peers");
     }
     return ticket;
 }
@@ -775,9 +755,6 @@ void TorrentShelf::restore(const std::string& saved)
         entry->ticket.infoHash = ticket.at("infohash").get<std::string>();
         entry->ticket.key = ticket.value("key", std::string());
         entry->ticket.peers = ticket.at("peers").get<std::vector<std::string>>();
-        if (ticket.contains("dht")) {
-            entry->ticket.dht = dhtNodeFromJson(ticket.at("dht"));
-        }
         entry->name = item.at("name").get<std::string>();
         entry->sha256 = item.at("sha256").get<std::string>();
         entry->size = item.at("size").get<std::uint64_t>();
@@ -1120,7 +1097,6 @@ std::optional<SharedFile> TorrentShelf::pass(const std::string& id)
     SharedFile shared;
     shared.ticket = entry->ticket;
     shared.ticket.peers = {entry->host->host()};
-    shared.ticket.dht.reset();
     shared.name = entry->name.empty() ? entry->state.name : entry->name;
     shared.sha256 = entry->sha256;
     shared.size = size;
@@ -1842,9 +1818,6 @@ bool TorrentShelf::settle(const std::shared_ptr<Entry>& entry, const std::int64_
         const bazarish::i2p::TorrentHash infoHash = bazarish::i2p::torrentHashFromText(entry->ticket.infoHash);
         if (!entry->ticket.peers.empty()) {
             entry->host->connect(infoHash, entry->ticket.peers);
-        }
-        if (entry->ticket.dht.has_value()) {
-            entry->host->findPeers(infoHash, *entry->ticket.dht);
         }
         entry->dialedAtMs = nowMs;
     }

@@ -427,8 +427,6 @@ constexpr char kTorrentsRow[] = "torrents";
 constexpr char kOfferedFilesRow[] = "offered-files";
 constexpr char kSeedersRow[] = "seeders";
 constexpr char kStoriesRow[] = "stories";
-constexpr char kGroupDhtKeysRow[] = "group-dht-keys";
-constexpr char kGroupDhtStateRow[] = "group-dht-state";
 
 std::string guessMime(const fs::path& path)
 {
@@ -4419,29 +4417,6 @@ void Session::takeSeederState(IncomingMessage& message, const nlohmann::json& bo
     seeders_[message.fromFingerprint] = std::move(kept);
     persistSeeders();
     sendContent(message.fromFingerprint, envelope(kTypeSeederAck, newMessageId(), {{"ref", message.e2eId}}));
-}
-
-std::shared_ptr<bazarish::i2p::TorrentHost> Session::openGroupDht()
-{
-    bazarish::i2p::Router& router = i2pRouter();
-    if (!router.capabilities().torrents) {
-        throw LocalError(LocalFailure::eNoTorrents,
-            "a group takes files over the message limit only with an I2P router that runs torrents");
-    }
-    if (!db_->has(kGroupDhtKeysRow)) {
-        db_->putText(kGroupDhtKeysRow, toBase64(bazarish::i2p::Keys::generate().blob()));
-    }
-    bazarish::i2p::TorrentHostConfig config;
-    config.label = "Group files";
-    config.accountLabel = accountLabel();
-    config.dht = true;
-    config.dhtState = db_->get(kGroupDhtStateRow).value_or(Bytes());
-    const std::shared_ptr<bazarish::i2p::TorrentHost> host
-        = router.openTorrents(config, bazarish::i2p::Keys::fromBlob(fromBase64(db_->text(kGroupDhtKeysRow))));
-    if (config.dhtState.empty()) {
-        db_->put(kGroupDhtStateRow, host->dhtState());
-    }
-    return host;
 }
 
 std::shared_ptr<bazarish::i2p::TorrentHost> Session::openSeedHost(const Bytes& keys)

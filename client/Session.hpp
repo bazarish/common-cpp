@@ -872,8 +872,6 @@ public:
 
     // Asks peer to seed the torrent of infoHash; a group host passes it to the author.
     void askToSeed(const std::string& peerFingerprint, const std::string& infoHash);
-    // A group host's DHT node for the files posted in the group, at the same b32 after a restart.
-    std::shared_ptr<bazarish::i2p::TorrentHost> openGroupDht();
     std::shared_ptr<bazarish::i2p::TorrentHost> openSeedHost(const Bytes& keys);
 
     void sendMedia(const std::string& peerFingerprint, const std::string& location, SourceCopy copy, const std::string& type,

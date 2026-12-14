@@ -33,8 +33,6 @@ struct TorrentTicket {
     std::string infoHash;
     std::string key;
     std::vector<std::string> peers;
-    // A group host's node, where the peers of a file posted in the group are found.
-    std::optional<bazarish::i2p::DhtNode> dht;
 };
 
 nlohmann::json torrentTicketToJson(const TorrentTicket& ticket);
