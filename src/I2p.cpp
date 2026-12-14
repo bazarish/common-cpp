@@ -531,6 +531,11 @@ bool Stream::answered() const
     return impl_->transport->answered();
 }
 
+void Stream::whenAnswered(std::function<void()> handler)
+{
+    impl_->transport->whenAnswered(std::move(handler));
+}
+
 struct Endpoint::Impl {
     std::shared_ptr<backend::EndpointBackend> transport;
 };

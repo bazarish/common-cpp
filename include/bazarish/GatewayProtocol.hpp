@@ -80,6 +80,7 @@ enum class FrameType : std::uint8_t {
     eStreamCredit = 0x24,
     eStreamClose = 0x25,
     eStreamReset = 0x26,
+    eStreamAnswered = 0x27,
     eRawSend = 0x30,
     eRawRecv = 0x31,
     eTorrentsOpen = 0x40,

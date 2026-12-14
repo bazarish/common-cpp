@@ -403,12 +403,12 @@ struct Dialing {
     std::shared_ptr<i2pd::stream::Stream> stream;
 };
 
-void noteAnswered(std::atomic<bool>& answered, const std::weak_ptr<i2pd::stream::Stream>& stream,
+void noteAnswered(backend::AnswerSignal& answered, const std::weak_ptr<i2pd::stream::Stream>& stream,
     const std::size_t received)
 {
     const std::shared_ptr<i2pd::stream::Stream> live = stream.lock();
     if (received > 0 || (live && live->IsEstablished())) {
-        answered.store(true);
+        answered.mark();
     }
 }
 
@@ -442,7 +442,8 @@ public:
     void writeAll(ByteView data) override;
     std::size_t pendingBytes() const override;
     void close() override;
-    bool answered() const override { return peerAnswered->load(); }
+    bool answered() const override { return peerAnswered->answered(); }
+    void whenAnswered(std::function<void()> handler) override { peerAnswered->whenAnswered(std::move(handler)); }
     void tellRenewedLeaseSet(const std::shared_ptr<i2pd::stream::Stream>& live);
 
     // A held stream keeps its reference to this; an endpoint's stop releases it otherwise.
@@ -456,7 +457,7 @@ public:
     std::atomic<bool> closed{false};
     std::atomic<int> readTimeoutSeconds{0};
     // Set on i2pd's thread, which alone reads the stream's state.
-    const std::shared_ptr<std::atomic<bool>> peerAnswered = std::make_shared<std::atomic<bool>>(false);
+    const std::shared_ptr<backend::AnswerSignal> peerAnswered = std::make_shared<backend::AnswerSignal>();
     struct Told {
         std::mutex mutex;
         std::shared_ptr<const i2pd::data::LocalLeaseSet> leaseSet;

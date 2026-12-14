@@ -64,6 +64,7 @@ std::string_view frameTypeName(const FrameType type)
         case FrameType::eStreamCredit: return "stream-credit";
         case FrameType::eStreamClose: return "stream-close";
         case FrameType::eStreamReset: return "stream-reset";
+        case FrameType::eStreamAnswered: return "stream-answered";
         case FrameType::eRawSend: return "raw-send";
         case FrameType::eRawRecv: return "raw-recv";
         case FrameType::eTorrentsOpen: return "torrents-open";
@@ -107,6 +108,7 @@ std::optional<FrameType> frameTypeFromByte(const std::uint8_t value)
         case FrameType::eStreamCredit:
         case FrameType::eStreamClose:
         case FrameType::eStreamReset:
+        case FrameType::eStreamAnswered:
         case FrameType::eRawSend:
         case FrameType::eRawRecv:
         case FrameType::eTorrentsOpen:

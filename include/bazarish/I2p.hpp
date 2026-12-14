@@ -115,6 +115,8 @@ public:
     void close();
     // The far end has answered on this stream.
     bool answered() const;
+    // Runs once the far end answers, at once if it has; on whichever thread learns it.
+    void whenAnswered(std::function<void()> handler);
 
 private:
     Stream();

@@ -71,7 +71,7 @@ public:
     {
         const std::size_t got = stream_->readSome(buffer);
         if (got > 0) {
-            answered_.store(true);
+            answered_.mark();
         }
         return got;
     }
@@ -79,11 +79,12 @@ public:
     std::size_t pendingBytes() const override { return stream_->pendingBytes(); }
     // close() would free the descriptor under a read blocked on it without waking that read.
     void close() override { stream_->interrupt(); }
-    bool answered() const override { return answered_.load(); }
+    bool answered() const override { return answered_.answered(); }
+    void whenAnswered(std::function<void()> handler) override { answered_.whenAnswered(std::move(handler)); }
 
 private:
     std::shared_ptr<sam::Stream> stream_;
-    std::atomic<bool> answered_{false};
+    backend::AnswerSignal answered_;
 };
 
 class SamEndpoint final : public backend::EndpointBackend {

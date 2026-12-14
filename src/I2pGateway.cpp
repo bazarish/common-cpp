@@ -317,6 +317,9 @@ public:
     void creditedBy(std::uint64_t total);
     std::uint64_t received() const { return book_.received(); }
     std::uint64_t consumed() const { return book_.consumedTotal(); }
+    void farSideAnswered() { answered_.mark(); }
+    bool answered() const { return answered_.answered(); }
+    void whenAnswered(std::function<void()> handler) { answered_.whenAnswered(std::move(handler)); }
     std::vector<Bytes> replayFrames(std::uint64_t peerReceived);
     void farSideFinished();
     void reset();
@@ -328,6 +331,7 @@ private:
     std::uint32_t id_;
     std::uint32_t endpoint_;
     gateway::StreamBook book_;
+    AnswerSignal answered_;
     std::chrono::seconds readTimeout_{0};
     std::mutex sendMutex_;
     mutable std::mutex mutex_;
@@ -353,7 +357,8 @@ public:
     void writeAll(const ByteView data) override { state_->writeAll(data); }
     std::size_t pendingBytes() const override { return state_->pendingBytes(); }
     void close() override { state_->close(); }
-    bool answered() const override { return state_->received() > 0; }
+    bool answered() const override { return state_->answered(); }
+    void whenAnswered(std::function<void()> handler) override { state_->whenAnswered(std::move(handler)); }
     void reset() { state_->reset(); }
 
 private:
@@ -595,6 +600,9 @@ GatewayStream::~GatewayStream()
 void StreamState::arrived(const Bytes& data)
 {
     book_.tookIn(data.size());
+    if (!data.empty()) {
+        answered_.mark();
+    }
     {
         const std::lock_guard<std::mutex> lock(mutex_);
         inbox_.insert(inbox_.end(), data.begin(), data.end());
@@ -2242,6 +2250,7 @@ void GatewayRouter::dispatch(const Frame& frame)
         case FrameType::eStreamCredit:
         case FrameType::eStreamClose:
         case FrameType::eStreamReset:
+        case FrameType::eStreamAnswered:
             deliver(frame);
             return;
         case FrameType::eTorrentStates: {
@@ -2307,6 +2316,9 @@ void GatewayRouter::deliver(const Frame& frame)
             return;
         case FrameType::eStreamReset:
             stream->reset();
+            return;
+        case FrameType::eStreamAnswered:
+            stream->farSideAnswered();
             return;
         default:
             return;

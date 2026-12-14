@@ -23,6 +23,48 @@
 
 namespace bazarish::i2p::backend {
 
+class AnswerSignal {
+public:
+    void mark()
+    {
+        std::function<void()> handler;
+        {
+            const std::lock_guard<std::mutex> lock(mutex_);
+            if (answered_) {
+                return;
+            }
+            answered_ = true;
+            handler.swap(handler_);
+        }
+        if (handler) {
+            handler();
+        }
+    }
+
+    bool answered() const
+    {
+        const std::lock_guard<std::mutex> lock(mutex_);
+        return answered_;
+    }
+
+    void whenAnswered(std::function<void()> handler)
+    {
+        {
+            const std::lock_guard<std::mutex> lock(mutex_);
+            if (!answered_) {
+                handler_ = std::move(handler);
+                return;
+            }
+        }
+        handler();
+    }
+
+private:
+    mutable std::mutex mutex_;
+    bool answered_ = false;
+    std::function<void()> handler_;
+};
+
 // A running destination can be renamed.
 class DestTag {
 public:
@@ -90,6 +132,7 @@ public:
     virtual std::size_t pendingBytes() const = 0;
     virtual void close() = 0;
     virtual bool answered() const = 0;
+    virtual void whenAnswered(std::function<void()> handler) = 0;
 };
 
 class EndpointBackend {
