@@ -15,6 +15,8 @@ struct GatewayAddress {
 
     static std::optional<GatewayAddress> parse(const std::string& text);
     std::string toString() const;
+    // "https://host" or "http://[v6]:port": the address without its path.
+    std::string origin() const;
     // A Bazarish link of kind "gateway".
     static std::optional<GatewayAddress> fromLink(const std::string& link);
     std::string link() const;

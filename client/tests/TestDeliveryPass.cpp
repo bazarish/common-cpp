@@ -2795,20 +2795,24 @@ try {
             CHECK(!alice->sendReceipts());
 
             const auto syncedHosts = [&](const nlohmann::json& hosts, const std::int64_t sentAt) {
-                fromAnotherDevice(notice("device.bot-hosts", {{"hosts", hosts}, {"sentAt", sentAt}}));
+                fromAnotherDevice(notice("device.servers", {{"servers", hosts}, {"sentAt", sentAt}}));
                 for (const IncomingMessage& message : alice->sync()) {
-                    if (message.contentType == "device.bot-hosts") {
+                    if (message.contentType == "device.servers") {
                         return message.text;
                     }
                 }
                 return std::string("not surfaced");
             };
             const nlohmann::json hosts = nlohmann::json::array(
-                {{{"host", std::string(kB33LabelChars, 'm') + ".b32.i2p"}, {"name", "Home"}}});
+                {{{"host", std::string(kB33LabelChars, 'm') + ".b32.i2p"}, {"name", "Home"}, {"kind", "gateway"}}});
             const std::int64_t hostsAt = stamp();
             CHECK(syncedHosts(hosts, hostsAt) == hosts.dump());
             CHECK(syncedHosts(nlohmann::json::array(), hostsAt - 1).empty());
-            CHECK(syncedHosts(nlohmann::json::array({{{"host", "x.i2p"}, {"name", "Bad"}}}), stamp()).empty());
+            CHECK(syncedHosts(nlohmann::json::array({{{"host", "x.i2p"}, {"name", "Bad"}, {"kind", "bot"}}}), stamp()).empty());
+            CHECK(syncedHosts(nlohmann::json::array({{{"host", std::string(kB33LabelChars, 'm') + ".b32.i2p"},
+                                  {"name", "Odd"}, {"kind", "relay"}}}),
+                      stamp())
+                      .empty());
             alice->setSendReceipts(true);
 
             fromAnotherDevice(notice("device.contact-prefs",

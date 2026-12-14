@@ -33,7 +33,7 @@ namespace bazarish::client {
 constexpr int kReplySeconds = 90;
 constexpr char kContactLookupLabel[] = "Contact lookup";
 constexpr char kSignInLabel[] = "Sign-in";
-constexpr char kBotHostLabel[] = "Bot host";
+constexpr char kServerLabel[] = "Own server";
 constexpr char kRegistryLabel[] = "Alias registry";
 constexpr char kRegistrySealedPath[] = "/api/sealed";
 constexpr std::size_t kMaxRegistryAnswerBytes = 1024 * 1024;
@@ -171,7 +171,7 @@ std::shared_ptr<bazarish::i2p::Endpoint> openSiteLink(bazarish::i2p::Router& rou
     bazarish::i2p::EndpointConfig config;
     config.privacy = privacy;
     config.published = false;
-    config.label = kBotHostLabel;
+    config.label = kServerLabel;
     config.accountLabel = accountLabel;
     config.target = host;
     sayStage(FetchStage::eBuildingDest);

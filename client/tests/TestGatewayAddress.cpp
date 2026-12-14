@@ -31,6 +31,7 @@ try {
     CHECK(full->tls);
     CHECK(full->fingerprint == kFingerprint);
     CHECK(full->toString() == "https://gate.example:8443/f3a9c2e1b7d4#" + kFingerprint);
+    CHECK(full->origin() == "https://gate.example:8443");
 
     const std::optional<GatewayAddress> standard = parsed("https://gate.example/secret");
     CHECK(standard.has_value() && standard->port == 443);
@@ -44,6 +45,7 @@ try {
     const std::optional<GatewayAddress> six = parsed("http://[2001:db8::5]:8080/secret");
     CHECK(six.has_value() && six->host == "2001:db8::5" && six->port == 8080);
     CHECK(six->toString() == "http://[2001:db8::5]:8080/secret#" + kFingerprint);
+    CHECK(six->origin() == "http://[2001:db8::5]:8080");
     const std::optional<GatewayAddress> sixPlain = parsed("https://[::1]/secret");
     CHECK(sixPlain.has_value() && sixPlain->host == "::1" && sixPlain->port == 443);
 

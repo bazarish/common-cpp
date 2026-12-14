@@ -18,13 +18,14 @@ namespace bazarish::client {
 
 namespace {
 
-constexpr std::size_t kMaxBotHostAnswerBytes = 256 * 1024 * 1024;
+constexpr std::size_t kMaxServerAnswerBytes = 256 * 1024 * 1024;
 
 }  // namespace
 
-LoginSigner::LoginSigner(Identity identity, std::string accountLabel)
+LoginSigner::LoginSigner(Identity identity, std::string accountLabel, std::filesystem::path i2pDataDir)
     : identity_(std::move(identity))
     , accountLabel_(std::move(accountLabel))
+    , i2pDataDir_(std::move(i2pDataDir))
 {
 }
 
@@ -99,14 +100,17 @@ std::optional<std::string> LoginSigner::fetch(
     return service::withLoginKey(challenge, *key);
 }
 
-std::optional<SiteReply> LoginSigner::askBotHost(const std::string& host, const std::string& method,
+std::optional<SiteReply> LoginSigner::askServer(const std::string& host, const std::string& method,
     const std::string& target, const std::string& contentType, const std::string& body) const
 {
-    bazarish::i2p::Router& router = readySharedI2pRouter();
+    if (bootstrapI2pRouter(i2pDataDir_) == I2pBootstrap::eEmpty) {
+        throw LinkError(LinkFailure::eI2pUnreachable, "no reseed answered: this device has no network database");
+    }
+    bazarish::i2p::Router& router = sharedI2pRouter(i2pDataDir_);
     std::shared_ptr<bazarish::i2p::Endpoint> link;
     {
         const std::lock_guard<std::mutex> lock(linksMutex_);
-        std::shared_ptr<bazarish::i2p::Endpoint>& held = botHostLinks_[host];
+        std::shared_ptr<bazarish::i2p::Endpoint>& held = serverLinks_[host];
         if (!held || held->lost()) {
             held = openSiteLink(router, tunnelPrivacy(), accountLabel_, host);
         }
@@ -117,7 +121,7 @@ std::optional<SiteReply> LoginSigner::askBotHost(const std::string& host, const 
     if (!contentType.empty()) {
         headers["Content-Type"] = contentType;
     }
-    return askSiteOverI2p(*link, host, method, target, headers, body, kMaxBotHostAnswerBytes);
+    return askSiteOverI2p(*link, host, method, target, headers, body, kMaxServerAnswerBytes);
 }
 
 }  // namespace bazarish::client

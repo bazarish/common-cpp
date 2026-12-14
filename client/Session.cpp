@@ -64,14 +64,20 @@ constexpr std::chrono::milliseconds kSlowStretch{200};
 
 namespace {
 
-void checkBotHosts(const nlohmann::json& hosts)
+constexpr std::string_view kServerKinds[] = {"bot", "gateway", "server"};
+
+void checkServers(const nlohmann::json& servers)
 {
-    if (!hosts.is_array()) {
-        throw std::invalid_argument("bot hosts are a list");
+    if (!servers.is_array()) {
+        throw std::invalid_argument("own servers are a list");
     }
-    for (const nlohmann::json& entry : hosts) {
+    for (const nlohmann::json& entry : servers) {
         validateB33I2pHost(entry.at("host").get<std::string>());
         static_cast<void>(entry.at("name").get<std::string>());
+        const std::string kind = entry.at("kind").get<std::string>();
+        if (std::find(std::begin(kServerKinds), std::end(kServerKinds), kind) == std::end(kServerKinds)) {
+            throw std::invalid_argument("an own server of an unknown kind: " + kind);
+        }
     }
 }
 
@@ -2835,7 +2841,8 @@ std::string Session::signLogin(const std::string& challenge) const
 std::shared_ptr<LoginSigner> Session::loginSigner() const
 {
     requirePrimary("sign in to a site");
-    return std::make_shared<LoginSigner>(Identity::fromPrivatePem(root_->privatePem()), accountLabel());
+    return std::make_shared<LoginSigner>(
+        Identity::fromPrivatePem(root_->privatePem()), accountLabel(), i2pDirFor(accountPath_));
 }
 
 Bytes Session::issueCatalogListing(const catalog::ListingParts& parts) const
@@ -5879,16 +5886,16 @@ std::vector<IncomingMessage> Session::takeIn(
                             }
                             message.text = name_;
                         }
-                    } else if (type == kTypeDeviceBotHosts) {
+                    } else if (type == kTypeDeviceServers) {
                         message.contentType = type;
                         if (message.fromFingerprint == fingerprint() && isPrimary()
                             && newerState(type, message.sentAt)) {
                             try {
-                                const nlohmann::json hosts = body.at("hosts");
-                                checkBotHosts(hosts);
-                                message.text = hosts.dump();
+                                const nlohmann::json servers = body.at("servers");
+                                checkServers(servers);
+                                message.text = servers.dump();
                             } catch (const std::exception& error) {
-                                log::info("a device's bot hosts were not taken: {}", error.what());
+                                log::info("a device's own servers were not taken: {}", error.what());
                             }
                         }
                     } else if (type == "device.account-prefs") {
@@ -7671,14 +7678,14 @@ void Session::presenceStoppedTyping(const std::string& peerFingerprint)
     }
 }
 
-void Session::syncBotHosts(const nlohmann::json& hosts)
+void Session::syncServers(const nlohmann::json& servers)
 {
-    requirePrimary("manage a bot host");
-    checkBotHosts(hosts);
-    static_cast<void>(newerState(kTypeDeviceBotHosts, nowMillis()));
+    requirePrimary("manage an own server");
+    checkServers(servers);
+    static_cast<void>(newerState(kTypeDeviceServers, nowMillis()));
     sendSelf({
-        {"type", kTypeDeviceBotHosts},
-        {"hosts", hosts},
+        {"type", kTypeDeviceServers},
+        {"servers", servers},
     });
 }
 

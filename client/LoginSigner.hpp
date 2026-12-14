@@ -7,6 +7,7 @@
 #include "FederationFetch.hpp"
 
 #include <atomic>
+#include <filesystem>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -19,7 +20,7 @@ std::string signLoginChallenge(const Identity& identity, const std::string& chal
 
 class LoginSigner {
 public:
-    LoginSigner(Identity identity, std::string accountLabel);
+    LoginSigner(Identity identity, std::string accountLabel, std::filesystem::path i2pDataDir);
 
     std::string sign(const std::string& challenge) const;
 
@@ -30,14 +31,15 @@ public:
     std::optional<std::string> fetch(
         const std::string& link, const std::atomic<bool>& cancelled) const;
 
-    std::optional<SiteReply> askBotHost(const std::string& host, const std::string& method,
+    std::optional<SiteReply> askServer(const std::string& host, const std::string& method,
         const std::string& target, const std::string& contentType, const std::string& body) const;
 
 private:
     Identity identity_;
     std::string accountLabel_;
+    std::filesystem::path i2pDataDir_;
     mutable std::mutex linksMutex_;
-    mutable std::map<std::string, std::shared_ptr<bazarish::i2p::Endpoint>> botHostLinks_;
+    mutable std::map<std::string, std::shared_ptr<bazarish::i2p::Endpoint>> serverLinks_;
 };
 
 }  // namespace bazarish::client

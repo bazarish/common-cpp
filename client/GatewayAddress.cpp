@@ -42,13 +42,7 @@ bool isIpv6(const std::string& host)
 
 std::string baseOf(const GatewayAddress& address)
 {
-    std::string text = address.tls ? kSecure : kPlain;
-    text += isIpv6(address.host) ? "[" + address.host + "]" : address.host;
-    if (address.port != standardPort(address.tls)) {
-        text += ':';
-        text += std::to_string(address.port);
-    }
-    return text + address.path;
+    return address.origin() + address.path;
 }
 
 std::optional<int> portOf(const std::string& number)
@@ -136,6 +130,17 @@ std::optional<GatewayAddress> GatewayAddress::parse(const std::string& text)
     }
     address.host = authority;
     return address;
+}
+
+std::string GatewayAddress::origin() const
+{
+    std::string text = tls ? kSecure : kPlain;
+    text += isIpv6(host) ? "[" + host + "]" : host;
+    if (port != standardPort(tls)) {
+        text += ':';
+        text += std::to_string(port);
+    }
+    return text;
 }
 
 std::string GatewayAddress::toString() const

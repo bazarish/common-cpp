@@ -596,7 +596,7 @@ public:
 
     std::shared_ptr<LoginSigner> loginSigner() const;
     // Hands the bot hosts this device manages, [{host, name}], to the account's other primary devices.
-    void syncBotHosts(const nlohmann::json& hosts);
+    void syncServers(const nlohmann::json& servers);
     Bytes issueCatalogListing(const catalog::ListingParts& parts) const;
     Bytes catalogKeyId() const;
 
