@@ -439,15 +439,6 @@ bool TranscriptStore::open(const fs::path& file, const std::string& passphrase)
             return failed();
         }
     }
-    // Remove after 2026-12-10, once the test profiles have taken the contactable column.
-    Query columns(db_);
-    if (!columns.exec("SELECT 1 FROM pragma_table_info('group_members') WHERE name = 'contactable'")) {
-        return failed();
-    }
-    if (!columns.next()
-        && !query.exec("ALTER TABLE group_members ADD COLUMN contactable INTEGER NOT NULL DEFAULT 0")) {
-        return failed();
-    }
     return true;
 }
 
