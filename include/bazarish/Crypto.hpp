@@ -120,14 +120,18 @@ public:
     static Identity generate();
     // Two PEM blocks: Ed25519 first, ML-DSA second.
     static Identity fromPrivatePem(const std::string& pem);
+    static Identity fromPrivatePem(const SecretBytes& pem);
     Identity(Key classical, Key pq);
 
     const Key& classical() const;
     const Key& pq() const;
     std::string privatePem() const;
+    SecretBytes privatePemSecret() const;
     std::string fingerprint() const;
 
 private:
+    static Identity fromPemBuffer(ByteView pem);
+
     Key classical_;
     Key pq_;
 };

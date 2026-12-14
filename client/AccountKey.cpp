@@ -21,6 +21,7 @@
 #include <mutex>
 #include <optional>
 #include <stdexcept>
+#include <string_view>
 #include <system_error>
 
 namespace bazarish::client::accountkey {
@@ -51,6 +52,8 @@ constexpr char kBackupMagic[4] = {'B', 'Z', 'E', '1'};
 constexpr std::size_t kBackupHeaderBytes
     = sizeof kBackupMagic + 2 * sizeof(std::uint32_t) + kSaltBytes + kNonceBytes;
 
+constexpr char kVerifierLabel[] = "bazarish-account-key";
+
 constexpr const char* kPendingSuffix = "-rekey";
 constexpr const char* kJournalSuffix = "-journal";
 
@@ -64,7 +67,7 @@ struct Sidecar {
 };
 
 struct Cached {
-    Bytes verifier;
+    SecretBytes verifier;
     SecretBytes key;
 };
 std::mutex g_cacheMutex;
@@ -85,15 +88,24 @@ std::shared_ptr<std::mutex> pathLock(const fs::path& databaseFile)
     return mutex;
 }
 
-Bytes verifierOf(const std::string& passphrase)
+SecretBytes secretBytesOf(const std::string& text)
 {
-    const std::string labelled = std::string("bazarish-account-key") + '\0' + passphrase;
-    return sha256(Bytes(labelled.begin(), labelled.end()));
+    SecretBytes bytes;
+    bytes.append(viewOf(text));
+    return bytes;
 }
 
-std::string secretOf(const std::string& passphrase)
+SecretBytes verifierOf(const std::string& passphrase)
 {
-    return passphrase.empty() ? std::string(kOpenSecret) : passphrase;
+    Sha256 digest;
+    digest.update(viewOf(std::string_view(kVerifierLabel, sizeof kVerifierLabel)));
+    digest.update(viewOf(passphrase));
+    return SecretBytes(digest.digest());
+}
+
+SecretBytes secretOf(const std::string& passphrase)
+{
+    return passphrase.empty() ? secretBytesOf(kOpenSecret) : secretBytesOf(passphrase);
 }
 
 void fill(const ByteBuffer out)
@@ -114,8 +126,7 @@ void requireBearableCost(const std::uint32_t memoryKiB, const std::uint32_t pass
 
 Bytes wrappingKey(const std::string& passphrase, const Sidecar& sidecar)
 {
-    const std::string secret = secretOf(passphrase);
-    return argon2id(Bytes(secret.begin(), secret.end()),
+    return argon2id(secretOf(passphrase).bytes(),
         Bytes(sidecar.salt.begin(), sidecar.salt.end()), {sidecar.memoryKiB, sidecar.passes, kLanes},
         kKeyBytes);
 }
@@ -329,14 +340,14 @@ fs::path sidecarFor(const fs::path& databaseFile)
 
 SecretBytes keyFor(const fs::path& databaseFile, const std::string& passphrase)
 {
-    const Bytes verifier = verifierOf(passphrase);
+    const SecretBytes verifier = verifierOf(passphrase);
     const std::shared_ptr<std::mutex> forThisFile = pathLock(databaseFile);
     const std::lock_guard<std::mutex> making(*forThisFile);
     {
         const std::lock_guard<std::mutex> lock(g_cacheMutex);
         const auto found = g_cache.find(databaseFile);
         if (found != g_cache.end() && found->second.verifier.size() == verifier.size()
-            && CRYPTO_memcmp(found->second.verifier.data(), verifier.data(), verifier.size())
+            && CRYPTO_memcmp(found->second.verifier.bytes().data(), verifier.bytes().data(), verifier.size())
                 == 0) {
             return found->second.key;
         }
@@ -402,8 +413,8 @@ Bytes sealBackup(const Bytes& plain, const std::string& passphrase)
     appendWord(header, kPasses);
     header.insert(header.end(), salt.begin(), salt.end());
     header.insert(header.end(), nonce.begin(), nonce.end());
-    const SecretBytes key(argon2id(
-        Bytes(passphrase.begin(), passphrase.end()), salt, {kMemoryKiB, kPasses, kLanes}, kKeyBytes));
+    const SecretBytes key(
+        argon2id(secretBytesOf(passphrase).bytes(), salt, {kMemoryKiB, kPasses, kLanes}, kKeyBytes));
     Bytes sealed = header;
     const Bytes body = aeadSeal(key.bytes(), nonce, plain, header);
     sealed.insert(sealed.end(), body.begin(), body.end());
@@ -423,7 +434,7 @@ SecretBytes openBackup(const Bytes& sealed, const std::string& passphrase)
         + sizeof memoryKiB + sizeof passes);
     const auto nonceAt = saltAt + static_cast<std::ptrdiff_t>(kSaltBytes);
     const auto bodyAt = nonceAt + static_cast<std::ptrdiff_t>(kNonceBytes);
-    const SecretBytes key(argon2id(Bytes(passphrase.begin(), passphrase.end()),
+    const SecretBytes key(argon2id(secretBytesOf(passphrase).bytes(),
         Bytes(saltAt, nonceAt), {memoryKiB, passes, kLanes}, kKeyBytes));
     std::optional<SecretBytes> plain = aeadOpen(
         key.bytes(), Bytes(nonceAt, bodyAt), Bytes(bodyAt, sealed.end()), Bytes(sealed.begin(), bodyAt));

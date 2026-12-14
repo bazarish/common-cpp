@@ -13,11 +13,11 @@ namespace bazarish {
 
 std::string encodePairLink(const PairLink& link)
 {
-    std::string query = "v=1&dest=" + link.dest;
+    std::string query = "v=1&dest=" + percentEncode(link.dest);
     for (const std::string& reseed : link.reseeds) {
-        query += "&reseed=" + reseed;
+        query += "&reseed=" + percentEncode(reseed);
     }
-    query += "&key=" + linkKeyText(link.key.bytes());
+    query += "&key=" + percentEncode(linkKeyText(link.key.bytes()));
     return webLink(std::string(kPairKind) + query);
 }
 
@@ -38,7 +38,11 @@ PairLink parsePairLink(const std::string& uri)
     if (!fields.has_value()) {
         throw std::invalid_argument("malformed pair link query");
     }
-    for (const auto& [key, value] : *fields) {
+    for (const auto& [key, written] : *fields) {
+        const std::string value = percentDecode(written);
+        if ((key == "v" && haveVersion) || (key == "dest" && haveDest) || (key == "key" && haveKey)) {
+            throw std::invalid_argument("a pair link names " + key + " twice");
+        }
         if (key == "v") {
             version = value;
             haveVersion = true;

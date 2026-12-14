@@ -4,6 +4,7 @@
 #include "bazarish/Bytes.hpp"
 #include "bazarish/Crypto.hpp"
 #include "bazarish/HttpServer.hpp"
+#include "bazarish/SecretBytes.hpp"
 #include "bazarish/Tunnel.hpp"
 
 #include <cstddef>
@@ -44,8 +45,8 @@ struct NodeKey {
 };
 
 NodeKey makeNodeKey();
-std::string nodeKeyPem(const NodeKey& key);
-NodeKey nodeKeyFromPem(const std::string& pem);
+SecretBytes nodeKeyPem(const NodeKey& key);
+NodeKey nodeKeyFromPem(const SecretBytes& pem);
 
 Bytes issueCard(const NodeKey& key);
 Key cardSealingKey(const Bytes& card, const std::string& fingerprint);
@@ -54,8 +55,8 @@ std::string cardFingerprint(const Bytes& card);
 
 enum class Padding { eNone, eBuckets };
 
-Bytes frame(const Bytes& message, Padding padding);
-Bytes unframe(const Bytes& framed);
+SecretBytes frame(const SecretBytes& message, Padding padding);
+SecretBytes unframe(const SecretBytes& framed);
 
 struct SealedRequest {
     Bytes frame;

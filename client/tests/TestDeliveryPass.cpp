@@ -1147,22 +1147,16 @@ try {
                 {{"Help", {}, "help"}},
             };
             alice->sendInteractive(bob->fingerprint(), "pick one", keyboard);
-            std::string received;
+            std::optional<std::string> received;
             CHECK(testutil::waitFor([&]() {
                 for (const IncomingMessage& item : bob->sync()) {
                     if (item.contentType == "text" && item.text == "pick one") {
                         received = item.keyboardJson;
                     }
                 }
-                return !received.empty();
+                return received.has_value();
             }));
-            CHECK(!received.empty());
-            const nlohmann::json rows = nlohmann::json::parse(received);
-            CHECK(rows.is_array() && rows.size() == 2);
-            CHECK(rows.at(0).size() == 2);
-            CHECK(rows.at(0).at(0).at("text") == "Ping");
-            CHECK(rows.at(0).at(0).at("data") == "ping");
-            CHECK(rows.at(1).at(0).at("command") == "help");
+            CHECK(received.has_value() && received->empty());
         }
 
         {
@@ -3122,6 +3116,95 @@ try {
                 const DeviceCredential pamIdentity = deviceOf(scratch / "bz-presence-pam");
                 offer(pamIdentity, presenceScheduleJson(presenceScheduleFrom(otherSeed, today)), *robot);
                 CHECK(robot->contactPresence(pam->fingerprint()).empty());
+
+                const auto deliverAs = [&](const DeviceCredential& from, nlohmann::json inner, Session& to) {
+                    signAuthorship(inner, from, /*withCert=*/false);
+                    {
+                        const std::lock_guard<std::mutex> lock(m.mu);
+                        m.mailbox[to.fingerprint()].push_back({toHex(randomBytes(kMessageIdBytes)), "content",
+                            sealToEpoch(padToLadder(nlohmann::json::to_cbor(nlohmann::json::array({inner}))),
+                                to.ownEpochs().front())});
+                    }
+                    return to.sync();
+                };
+                const auto innerFrom = [](const DeviceCredential& from, const std::string& type,
+                                           const std::string& id, nlohmann::json payload) {
+                    nlohmann::json inner = {{"v", 1}, {"type", type}, {"id", id}, {"from", from.account()},
+                        {"sentAt", nowMillis()}};
+                    inner.update(std::move(payload));
+                    return inner;
+                };
+                const auto textOf = [](const std::vector<IncomingMessage>& items, const std::string& text) {
+                    std::optional<IncomingMessage> found;
+                    for (const IncomingMessage& item : items) {
+                        if (item.contentType == "text" && item.text == text) {
+                            found = item;
+                        }
+                    }
+                    return found;
+                };
+                const auto freshId = []() { return toHex(randomBytes(kMessageIdBytes)); };
+
+                const nlohmann::json pingRow = nlohmann::json::array({{{"text", "Ping"}, {"data", "ping"}}});
+                const nlohmann::json keys = nlohmann::json::array({pingRow});
+                const std::optional<IncomingMessage> fromBot = textOf(deliverAs(robotIdentity,
+                    innerFrom(robotIdentity, "text", freshId(), {{"text", "bot keys"}, {"keyboard", keys}}), *pam),
+                    "bot keys");
+                CHECK(fromBot.has_value() && nlohmann::json::parse(fromBot->keyboardJson) == keys);
+
+                const std::optional<IncomingMessage> fromUser = textOf(deliverAs(quinIdentity,
+                    innerFrom(quinIdentity, "text", freshId(), {{"text", "user keys"}, {"keyboard", keys}}), *pam),
+                    "user keys");
+                CHECK(fromUser.has_value() && fromUser->keyboardJson.empty());
+
+                constexpr std::int64_t kHugeRow = 100000000;
+                const std::optional<IncomingMessage> notRows = textOf(deliverAs(robotIdentity,
+                    innerFrom(robotIdentity, "text", freshId(),
+                        {{"text", "not rows"}, {"keyboard", nlohmann::json::array({kHugeRow})}}), *pam),
+                    "not rows");
+                CHECK(notRows.has_value() && notRows->keyboardJson.empty());
+
+                constexpr std::size_t kFarTooManyRows = 1000;
+                const std::optional<IncomingMessage> tooMany = textOf(deliverAs(robotIdentity,
+                    innerFrom(robotIdentity, "text", freshId(),
+                        {{"text", "too many"}, {"keyboard", nlohmann::json(std::vector<nlohmann::json>(
+                                                               kFarTooManyRows, pingRow))}}), *pam),
+                    "too many");
+                CHECK(tooMany.has_value() && tooMany->keyboardJson.empty());
+
+                CHECK(!textOf(deliverAs(quinIdentity, innerFrom(quinIdentity, "text", {}, {{"text", "no id"}}), *pam),
+                    "no id").has_value());
+                CHECK(!textOf(deliverAs(quinIdentity, innerFrom(quinIdentity, "text",
+                    std::string(kMaxMessageIdBytes + 1, 'a'), {{"text", "long id"}}), *pam), "long id").has_value());
+
+                constexpr std::size_t kPhotoBytes = 64;
+                const Bytes photo(kPhotoBytes, 'p');
+                const nlohmann::json photoBody = {{"name", "p.jpg"}, {"mime", "image/jpeg"}, {"size", photo.size()},
+                    {"data", nlohmann::json::binary(photo)}};
+                const std::string botPhotoId = freshId();
+                (void)deliverAs(
+                    robotIdentity, innerFrom(robotIdentity, "image", botPhotoId, {{"image", photoBody}}), *pam);
+                CHECK(pam->picture(botPhotoId) == photo);
+                const auto storyFrom = [&](const std::string& id) {
+                    return innerFrom(quinIdentity, kTypeStory, id,
+                        {{"expiresAt", nowMillis() + kStoryDayMs}, {"image", photoBody}});
+                };
+                const auto quinStory = [&](const std::string& id) {
+                    for (const Session::StoryItem& item : pam->stories()) {
+                        if (item.story.author == quin->fingerprint() && item.story.id == id) {
+                            return true;
+                        }
+                    }
+                    return false;
+                };
+                const std::string ownStoryId = freshId();
+                (void)deliverAs(quinIdentity, storyFrom(ownStoryId), *pam);
+                CHECK(quinStory(ownStoryId));
+                (void)deliverAs(quinIdentity, storyFrom(botPhotoId), *pam);
+                CHECK(!quinStory(botPhotoId));
+                (void)deliverAs(quinIdentity,
+                    innerFrom(quinIdentity, "delete", freshId(), {{"ref", botPhotoId}}), *pam);
+                CHECK(pam->picture(botPhotoId) == photo);
 
                 const auto storedContact = [&](const std::string& account, const std::string& peer) {
                     return nlohmann::json::parse(

@@ -54,6 +54,16 @@ try {
     CHECK_THROWS(parsePairLink("bazarish://pair?v=1&dest=" + b33 + "&broken" + keyText));
     CHECK_THROWS(parsePairLink("bazarish://pair?"));
 
+    const std::string queriedSeed = "https://seed.example.org/s?a=1&dest=" + b33;
+    const PairLink queried = parsePairLink(encodePairLink(PairLink{b33, {queriedSeed}, SecretBytes(key)}));
+    CHECK(queried.dest == b33);
+    CHECK(queried.reseeds.size() == 1);
+    CHECK(queried.reseeds[0] == queriedSeed);
+
+    CHECK_THROWS(parsePairLink("bazarish://pair?v=1&dest=" + b33 + "&dest=" + b33 + keyText));
+    CHECK_THROWS(parsePairLink("bazarish://pair?v=1&v=1&dest=" + b33 + keyText));
+    CHECK_THROWS(parsePairLink("bazarish://pair?v=1&dest=" + b33 + keyText + keyText));
+
     const PairLink ignored = parsePairLink("bazarish://pair?v=1&dest=" + b33 + "&x=y" + keyText);
     CHECK(ignored.dest == b33);
     CHECK(ignored.reseeds.empty());

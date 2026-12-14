@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <memory>
+#include <string_view>
 #include <utility>
 
 namespace bazarish::peer {
@@ -37,28 +38,30 @@ Bytes kidOf(const Key& key)
     return Bytes(digest.begin(), digest.begin() + kKidBytes);
 }
 
-Bytes cbor(const nlohmann::json& value)
-{
-    const std::vector<std::uint8_t> encoded = nlohmann::json::to_cbor(value);
-    return Bytes(encoded.begin(), encoded.end());
-}
-
 Bytes binaryOf(const nlohmann::json& value)
 {
     const auto& held = value.get_binary();
     return Bytes(held.begin(), held.end());
 }
 
-std::size_t endOfPemBlocks(const std::string& pem, const int blocks)
+SecretBytes secretSlice(const SecretBytes& whole, const std::size_t from, const std::size_t to)
+{
+    SecretBytes part(to - from);
+    std::copy(whole.bytes().begin() + static_cast<std::ptrdiff_t>(from),
+        whole.bytes().begin() + static_cast<std::ptrdiff_t>(to), part.data());
+    return part;
+}
+
+std::size_t endOfPemBlocks(const std::string_view pem, const int blocks)
 {
     std::size_t at = 0;
     for (int i = 0; i < blocks; ++i) {
         const std::size_t end = pem.find(kPemEnd, at);
-        if (end == std::string::npos) {
+        if (end == std::string_view::npos) {
             throw std::runtime_error("peer: the node key has too few PEM blocks");
         }
         const std::size_t close = pem.find(kPemDashes, end + std::char_traits<char>::length(kPemEnd));
-        if (close == std::string::npos) {
+        if (close == std::string_view::npos) {
             throw std::runtime_error("peer: a PEM block of the node key does not end");
         }
         at = close + std::char_traits<char>::length(kPemDashes);
@@ -102,15 +105,19 @@ NodeKey makeNodeKey()
     return NodeKey{Identity::generate(), Key::generateSealing()};
 }
 
-std::string nodeKeyPem(const NodeKey& key)
+SecretBytes nodeKeyPem(const NodeKey& key)
 {
-    return key.identity.privatePem() + key.sealing.privatePem();
+    SecretBytes pem = key.identity.privatePemSecret();
+    pem.append(key.sealing.privatePemSecret().bytes());
+    return pem;
 }
 
-NodeKey nodeKeyFromPem(const std::string& pem)
+NodeKey nodeKeyFromPem(const SecretBytes& pem)
 {
-    const std::size_t split = endOfPemBlocks(pem, kIdentityPemBlocks);
-    NodeKey key{Identity::fromPrivatePem(pem.substr(0, split)), Key::fromPrivatePem(pem.substr(split))};
+    const std::string_view text(reinterpret_cast<const char*>(pem.bytes().data()), pem.size());
+    const std::size_t split = endOfPemBlocks(text, kIdentityPemBlocks);
+    NodeKey key{Identity::fromPrivatePem(secretSlice(pem, 0, split)),
+        Key::fromPrivatePem(secretSlice(pem, split, pem.size()))};
     if (!hybrid::isSealingKey(key.sealing)) {
         throw std::runtime_error("peer: the node key's second half is not a sealing key");
     }
@@ -147,52 +154,54 @@ Key cardSealingKey(const Bytes& card, const std::string& fingerprint)
     return sealing;
 }
 
-Bytes frame(const Bytes& message, const Padding padding)
+SecretBytes frame(const SecretBytes& message, const Padding padding)
 {
     if (message.size() > kMaxMessageBytes) {
         throw std::invalid_argument("peer: a message larger than the channel carries");
     }
     const std::size_t needed = kLengthBytes + message.size();
-    Bytes framed(padding == Padding::eBuckets ? bucketFor(needed) : needed, 0);
+    SecretBytes framed(padding == Padding::eBuckets ? bucketFor(needed) : needed);
     for (std::size_t i = 0; i < kLengthBytes; ++i) {
-        framed[i] = static_cast<std::uint8_t>(message.size() >> (kByteBits * (kLengthBytes - 1 - i)));
+        framed.data()[i] = static_cast<std::uint8_t>(message.size() >> (kByteBits * (kLengthBytes - 1 - i)));
     }
-    std::copy(message.begin(), message.end(), framed.begin() + kLengthBytes);
+    std::copy(message.bytes().begin(), message.bytes().end(), framed.data() + kLengthBytes);
     return framed;
 }
 
-Bytes unframe(const Bytes& framed)
+SecretBytes unframe(const SecretBytes& framed)
 {
-    if (framed.size() < kLengthBytes) {
+    const Bytes& held = framed.bytes();
+    if (held.size() < kLengthBytes) {
         throw std::invalid_argument("peer: a message shorter than its length");
     }
     std::size_t length = 0;
     for (std::size_t i = 0; i < kLengthBytes; ++i) {
-        length = (length << kByteBits) | framed[i];
+        length = (length << kByteBits) | held[i];
     }
-    if (length > framed.size() - kLengthBytes) {
+    if (length > held.size() - kLengthBytes) {
         throw std::invalid_argument("peer: a message longer than its frame");
     }
-    const auto end = framed.begin() + static_cast<std::ptrdiff_t>(kLengthBytes + length);
-    if (std::any_of(end, framed.end(), [](std::uint8_t byte) { return byte != 0; })) {
+    const auto end = held.begin() + static_cast<std::ptrdiff_t>(kLengthBytes + length);
+    if (std::any_of(end, held.end(), [](std::uint8_t byte) { return byte != 0; })) {
         throw std::invalid_argument("peer: padding that is not zeros");
     }
-    return Bytes(framed.begin() + kLengthBytes, end);
+    return secretSlice(framed, kLengthBytes, kLengthBytes + length);
 }
 
 SealedRequest sealRequest(const tunnel::Request& request, const Key& nodeSealing, const Padding padding)
 {
     Key reply = Key::generateSealing();
     const SecretBytes inner = tunnel::encodeRequest(request);
-    const Bytes message = cbor(nlohmann::json::array({nlohmann::json::binary(Bytes(inner.bytes())),
+    const SecretJson message(nlohmann::json::array({nlohmann::json::binary(inner.bytes()),
         nlohmann::json::binary(reply.publicDer()), padding == Padding::eBuckets}));
-    return SealedRequest{hybrid::seal(frame(message, padding), nodeSealing, kidOf(nodeSealing)), std::move(reply)};
+    const SecretBytes encoded(nlohmann::json::to_cbor(message.value));
+    return SealedRequest{
+        hybrid::seal(frame(encoded, padding).bytes(), nodeSealing, kidOf(nodeSealing)), std::move(reply)};
 }
 
 tunnel::Response openAnswer(const Bytes& frame, const Key& reply)
 {
-    const SecretBytes opened = hybrid::unseal(frame, reply);
-    return tunnel::decodeResponse(SecretBytes(unframe(Bytes(opened.bytes()))));
+    return tunnel::decodeResponse(unframe(hybrid::unseal(frame, reply)));
 }
 
 OpenedRequest openRequest(const Bytes& frame, const Key& nodeSealing)
@@ -200,8 +209,8 @@ OpenedRequest openRequest(const Bytes& frame, const Key& nodeSealing)
     if (hybrid::sealedKid(frame) != kidOf(nodeSealing)) {
         throw std::runtime_error("peer: a request sealed to another key");
     }
-    const SecretBytes opened = hybrid::unseal(frame, nodeSealing);
-    const nlohmann::json message = parseCbor(unframe(Bytes(opened.bytes())));
+    const SecretJson held(parseCbor(unframe(hybrid::unseal(frame, nodeSealing)).bytes()));
+    const nlohmann::json& message = held.value;
     if (!message.is_array() || message.size() != kRequestFields || !message[0].is_binary() || !message[1].is_binary()
         || !message[2].is_boolean()) {
         throw std::runtime_error("peer: a request of another shape");
@@ -216,8 +225,7 @@ OpenedRequest openRequest(const Bytes& frame, const Key& nodeSealing)
 
 Bytes sealAnswer(const tunnel::Response& response, const Key& reply, const Padding padding)
 {
-    const SecretBytes inner = tunnel::encodeResponse(response);
-    return hybrid::seal(frame(Bytes(inner.bytes()), padding), reply, kidOf(reply));
+    return hybrid::seal(frame(tunnel::encodeResponse(response), padding).bytes(), reply, kidOf(reply));
 }
 
 Client::Client(const Padding padding) : padding_(padding)
@@ -242,7 +250,7 @@ std::optional<Key> Client::sealingOf(const Address& address, const RawAsk& raw)
         keys_.insert_or_assign(formatAddress(address), sealing.publicDer());
         return sealing;
     } catch (const std::exception& error) {
-        log::warn("peer {}: {}, refused", address.host, error.what());
+        log::warn("peer {}: {}, refused", log::redact(address.host), error.what());
         return std::nullopt;
     }
 }
@@ -261,7 +269,7 @@ std::optional<tunnel::Response> Client::ask(const Address& address, const tunnel
     try {
         return openAnswer(*answer, sealed.reply);
     } catch (const std::exception& error) {
-        log::warn("peer {}: an answer that does not open: {}", address.host, error.what());
+        log::warn("peer {}: an answer that does not open: {}", log::redact(address.host), error.what());
         return std::nullopt;
     }
 }

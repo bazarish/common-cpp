@@ -70,7 +70,7 @@ struct DelegationCertificate {
 
     static Bytes issue(const Identity& rootIdentity, const Identity& delegatedIdentity,
         std::int64_t issuedAt, std::int64_t notAfter);
-    static DelegationCertificate verify(const Bytes& der);
+    static DelegationCertificate verify(const Bytes& der, std::int64_t now);
 
     std::string delegatedFingerprint() const;
 };

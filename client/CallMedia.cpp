@@ -35,6 +35,8 @@ constexpr std::size_t kDriftSlack = 1;
 constexpr double kQuietRms = 0.01;
 
 constexpr int kReceivePollMs = 200;
+constexpr int kKeepAliveMs = 500;
+constexpr int kIdlePollMs = 20;
 
 constexpr std::size_t kHeardFlagOffset = 2;
 
@@ -216,9 +218,6 @@ void CallMedia::sealAndSend(
     }
     packetsSent_.fetch_add(1, std::memory_order_relaxed);
 }
-
-constexpr int kKeepAliveMs = 500;
-constexpr int kIdlePollMs = 20;
 
 void CallMedia::audioCaptureLoop()
 {

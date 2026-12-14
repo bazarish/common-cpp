@@ -622,12 +622,12 @@ std::vector<Bytes> RegistryWallet::pickExact(const std::uint64_t valueUsd)
 
 std::vector<Bytes> RegistryWallet::pay(const std::uint64_t valueUsd)
 {
+    if (balanceUsd() < valueUsd) {
+        throw RegistryRefused("FUNDS", "the wallet holds less than the price", {{"priceUsd", valueUsd}});
+    }
     std::vector<Bytes> exact = pickExact(valueUsd);
     if (!exact.empty()) {
         return exact;
-    }
-    if (balanceUsd() < valueUsd) {
-        throw RegistryRefused("FUNDS", "the wallet holds less than the price", {{"priceUsd", valueUsd}});
     }
     std::vector<std::pair<std::uint64_t, Bytes>> held;
     for (const json& token : state_.at("tokens")) {
@@ -961,6 +961,10 @@ std::uint64_t RegistryWallet::exchangeIn(const std::vector<std::pair<Bytes, std:
             if (refused.code() != "SPENT" || !refused.detail().is_object() || !refused.detail().contains("index")) {
                 throw;
             }
+            const json& index = refused.detail().at("index");
+            if (!index.is_number_unsigned() || index.get<std::uint64_t>() >= inputs.size()) {
+                throw RegistryRefused("REFUSED", "the registry named a spent token outside the exchange", nullptr);
+            }
         }
     }
 }
@@ -987,17 +991,27 @@ std::uint64_t RegistryWallet::take(const Bytes& handed)
         if (!blindrsa::verify(blindrsa::PublicKey::fromDer(key->spki), prepared, bytesOf(one.at("sig")))) {
             throw RegistryRefused("REFUSED", "a token's signature does not hold", nullptr);
         }
-        const auto kept = std::find_if(state_["tokens"].begin(), state_["tokens"].end(),
+        const bool repeated = std::any_of(incoming.begin(), incoming.end(),
+            [&prepared](const std::pair<Bytes, std::uint64_t>& seen) { return seen.first == prepared; });
+        const auto kept = std::find_if(state_.at("tokens").begin(), state_.at("tokens").end(),
             [&prepared](const json& token) { return bytesOf(token.at("prepared")) == prepared; });
-        if (kept == state_["tokens"].end()) {
-            state_["tokens"].push_back({{"keyId", one.at("keyId")}, {"prepared", one.at("prepared")},
-                {"sig", one.at("sig")}, {"value", key->valueUsd}, {"state", kHeld}});
-        } else if (kept->at("state") == kGiven) {
-            (*kept)["state"] = kHeld;
-        } else {
+        if (repeated || (kept != state_.at("tokens").end() && kept->at("state") != kGiven)) {
             throw RegistryRefused("REFUSED", "these tokens are already in this wallet", nullptr);
         }
         incoming.emplace_back(prepared, key->valueUsd);
+    }
+    const json& handedTokens = parsed.at("tokens");
+    for (std::size_t i = 0; i < incoming.size(); ++i) {
+        const Bytes& prepared = incoming[i].first;
+        const auto kept = std::find_if(state_["tokens"].begin(), state_["tokens"].end(),
+            [&prepared](const json& token) { return bytesOf(token.at("prepared")) == prepared; });
+        if (kept == state_["tokens"].end()) {
+            const json& one = handedTokens[i];
+            state_["tokens"].push_back({{"keyId", one.at("keyId")}, {"prepared", one.at("prepared")},
+                {"sig", one.at("sig")}, {"value", incoming[i].second}, {"state", kHeld}});
+        } else {
+            (*kept)["state"] = kHeld;
+        }
     }
     save();
     const std::uint64_t taken = exchangeIn(incoming);

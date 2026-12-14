@@ -19,10 +19,11 @@ constexpr int kStretchWindowMs = 30;
 constexpr int kStretchSearchMs = 5;
 constexpr int kStretchMatchMs = 5;
 constexpr double kPi = 3.14159265358979323846;
+constexpr int kMsPerSecond = 1000;
 
 int samplesOf(const int milliseconds)
 {
-    return kCallSampleRate / 1000 * milliseconds;
+    return kCallSampleRate / kMsPerSecond * milliseconds;
 }
 
 }  // namespace
@@ -91,6 +92,7 @@ namespace {
 constexpr std::size_t kFrameLengthBytes = 2;
 constexpr unsigned kByteBits = 8;
 constexpr std::size_t kMaxFrameBytes = 0xFFFF;
+constexpr std::size_t kLowByteMask = 0xFF;
 
 }  // namespace
 
@@ -102,7 +104,7 @@ Bytes packOpusFrames(const std::vector<Bytes>& frames)
             throw std::runtime_error("an Opus frame of an impossible size");
         }
         packed.push_back(static_cast<unsigned char>(frame.size() >> kByteBits));
-        packed.push_back(static_cast<unsigned char>(frame.size() & 0xFF));
+        packed.push_back(static_cast<unsigned char>(frame.size() & kLowByteMask));
         packed.insert(packed.end(), frame.begin(), frame.end());
     }
     return packed;

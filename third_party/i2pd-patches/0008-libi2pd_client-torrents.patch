@@ -566,10 +566,10 @@ index 3bb608e..8c026d5 100644
  			size_t m_ReceiveBufferOffset, m_NextMsgLength;
 diff --git a/libi2pd_client/TorrentsNetwork.cpp b/libi2pd_client/TorrentsNetwork.cpp
 new file mode 100644
-index 0000000..033d1f6
+index 0000000..3017fd5
 --- /dev/null
 +++ b/libi2pd_client/TorrentsNetwork.cpp
-@@ -0,0 +1,100 @@
+@@ -0,0 +1,111 @@
 +/*
 +* Copyright (c) 2026, The PurpleI2P Project
 +*
@@ -580,6 +580,7 @@ index 0000000..033d1f6
 +
 +#ifndef NO_TORRENTS
 +
++#include "Log.h"
 +#include "TorrentsNetwork.h"
 +
 +namespace i2p
@@ -648,18 +649,28 @@ index 0000000..033d1f6
 +
 +			void AcceptStreams (StreamHandler acceptor) override
 +			{
-+				if (m_LocalDestination->IsAcceptingStreams ()) return; // the default acceptor is someone else's
++				if (m_LocalDestination->IsAcceptingStreams ())
++				{
++					LogPrint (eLogError, "Torrents: Destination ", m_LocalDestination->GetIdentHash ().ToBase32 (), " accepts streams for another service, torrents take no peers there");
++					return;
++				}
++				m_IsAccepting = true;
 +				m_LocalDestination->AcceptStreams ([acceptor = std::move (acceptor)](std::shared_ptr<i2p::stream::Stream> stream)
 +					{
 +						if (stream) acceptor (std::make_shared<DestinationTorrentsStream>(stream));
 +					});
 +			}
 +
-+			void StopAcceptingStreams () override { m_LocalDestination->StopAcceptingStreams (); }
++			void StopAcceptingStreams () override
++			{
++				if (m_IsAccepting) m_LocalDestination->StopAcceptingStreams ();
++				m_IsAccepting = false;
++			}
 +
 +		private:
 +
 +			std::shared_ptr<i2p::client::ClientDestination> m_LocalDestination;
++			bool m_IsAccepting = false;
 +	};
 +
 +	std::shared_ptr<TorrentsNetwork> CreateDestinationTorrentsNetwork (std::shared_ptr<i2p::client::ClientDestination> localDestination)
@@ -672,10 +683,10 @@ index 0000000..033d1f6
 +#endif // NO_TORRENTS
 diff --git a/libi2pd_client/TorrentsNetwork.h b/libi2pd_client/TorrentsNetwork.h
 new file mode 100644
-index 0000000..fcae320
+index 0000000..5f1924d
 --- /dev/null
 +++ b/libi2pd_client/TorrentsNetwork.h
-@@ -0,0 +1,166 @@
+@@ -0,0 +1,160 @@
 +/*
 +* Copyright (c) 2026, The PurpleI2P Project
 +*
@@ -705,7 +716,6 @@ index 0000000..fcae320
 +{
 +namespace torrents
 +{
-+	// a connection to a peer or a tracker, whatever carries it
 +	class TorrentsStream
 +	{
 +		public:
@@ -721,16 +731,13 @@ index 0000000..fcae320
 +			virtual bool IsIncoming () const = 0;
 +			// timeout in seconds; the handler is not called before minSize bytes or the timeout, if it can wait
 +			virtual void AsyncReceive (boost::asio::mutable_buffer buffer, Handler handler, int timeout = 0, size_t minSize = 0) = 0;
-+			// what has been received and not read yet
 +			virtual size_t ReadSome (uint8_t * buf, size_t len) = 0;
 +			virtual void AsyncSend (const uint8_t * buf, size_t len, Handler handler) = 0;
-+			// the buffer's handler runs once it is sent
 +			virtual void Send (std::shared_ptr<i2p::stream::SendBuffer> buffer) = 0;
 +			virtual void Close () = 0;
 +			virtual void AsyncClose () = 0;
 +	};
 +
-+	// where the torrents reach and are reached from
 +	class TorrentsNetwork
 +	{
 +		public:
@@ -742,7 +749,6 @@ index 0000000..fcae320
 +			virtual boost::asio::io_context& GetService () = 0;
 +			virtual std::shared_ptr<const i2p::data::IdentityEx> GetIdentity () const = 0;
 +			const i2p::data::IdentHash& GetIdentHash () const { return GetIdentity ()->GetIdentHash (); };
-+			// nullptr on failure
 +			virtual void CreateStream (StreamHandler complete, std::shared_ptr<const i2p::client::Address> address, uint16_t port) = 0;
 +			virtual void AcceptStreams (StreamHandler acceptor) = 0;
 +			virtual void StopAcceptingStreams () = 0;
@@ -752,7 +758,6 @@ index 0000000..fcae320
 +
 +	std::shared_ptr<TorrentsNetwork> CreateDestinationTorrentsNetwork (std::shared_ptr<i2p::client::ClientDestination> localDestination);
 +
-+	// a TorrentsStream for boost::beast
 +	class TorrentsAsyncStream
 +	{
 +		public:

@@ -7,6 +7,7 @@
 
 #include <cstdint>
 #include <cstdio>
+#include <limits>
 #include <map>
 #include <string>
 
@@ -61,6 +62,14 @@ void testRefusals()
     CHECK(book.take(video(kAnna, "fits", kStart, kMaxStoryVideoBytes), kStart).taken);
     CHECK(!book.take(video(kAnna, "big", kStart, kMaxStoryVideoBytes + 1), kStart).taken);
     CHECK(!book.take(photo(kAnna, "fits", kStart), kStart).taken);
+    Story farAhead = photo(kAnna, "far", kStart);
+    farAhead.sentAt = std::numeric_limits<std::int64_t>::max();
+    farAhead.expiresAt = std::numeric_limits<std::int64_t>::max();
+    CHECK(!book.take(farAhead, kStart).taken);
+    Story beforeEpoch = photo(kAnna, "before", kStart);
+    beforeEpoch.sentAt = -1;
+    CHECK(!book.take(beforeEpoch, 0).taken);
+    CHECK(!book.find(kAnna, "far").has_value() && !book.find(kAnna, "before").has_value());
 }
 
 std::string numbered(const std::string& prefix, const std::size_t i)

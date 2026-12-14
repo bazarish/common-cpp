@@ -45,12 +45,12 @@ bool isI2pFacadeAddress(const std::string& address)
 
 std::string encodeServerDescriptor(const ServerDescriptor& descriptor)
 {
-    std::string query = "v=1&fp=" + descriptor.fingerprint;
+    std::string query = "v=1&fp=" + percentEncode(descriptor.fingerprint);
     for (const std::string& facade : descriptor.facades) {
-        query += "&facade=" + facade;
+        query += "&facade=" + percentEncode(facade);
     }
     for (const std::string& reseed : descriptor.reseeds) {
-        query += "&reseed=" + reseed;
+        query += "&reseed=" + percentEncode(reseed);
     }
     return webLink(std::string(kServerKind) + query);
 }
@@ -71,7 +71,11 @@ ServerDescriptor parseServerDescriptor(const std::string& uri)
     if (!fields.has_value()) {
         throw std::invalid_argument("malformed server descriptor query");
     }
-    for (const auto& [key, value] : *fields) {
+    for (const auto& [key, written] : *fields) {
+        const std::string value = percentDecode(written);
+        if ((key == "v" && haveVersion) || (key == "fp" && haveFingerprint)) {
+            throw std::invalid_argument("a server descriptor names " + key + " twice");
+        }
         if (key == "v") {
             version = value;
             haveVersion = true;

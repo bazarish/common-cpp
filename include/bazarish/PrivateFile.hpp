@@ -2,6 +2,7 @@
 #pragma once
 
 #include "bazarish/Bytes.hpp"
+#include "bazarish/SecretBytes.hpp"
 
 #include <filesystem>
 #include <string>
@@ -19,6 +20,7 @@ void writeFileAtomic(
     const std::filesystem::path& path, std::string_view bytes, std::filesystem::perms perms);
 
 void writePrivateFile(const std::filesystem::path& path, const std::string& text);
+void writePrivateFile(const std::filesystem::path& path, const SecretBytes& bytes);
 
 void syncDirectory(const std::filesystem::path& directory);
 

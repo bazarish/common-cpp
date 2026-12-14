@@ -202,4 +202,10 @@ void writePrivateFile(const fs::path& path, const std::string& text)
     writeFileAtomic(path, text, kOwnerOnly);
 }
 
+void writePrivateFile(const fs::path& path, const SecretBytes& bytes)
+{
+    const std::string_view text(reinterpret_cast<const char*>(bytes.bytes().data()), bytes.size());
+    writeFileAtomic(path, text, kOwnerOnly);
+}
+
 }  // namespace bazarish

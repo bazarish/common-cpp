@@ -258,7 +258,18 @@ try {
             {"delegatedClassical", toBase64(sealing.publicDer())},
             {"delegatedPq", toBase64(sealing.publicDer())}, {"issuedAt", kNow},
             {"notAfter", kNow + kThreeDays}};
-        CHECK_THROWS(DelegationCertificate::verify(hybrid::signJson(untaggedDelegation, user)));
+        CHECK_THROWS(DelegationCertificate::verify(hybrid::signJson(untaggedDelegation, user), kNow));
+    }
+
+    {
+        const Identity delegated = Identity::generate();
+        const Bytes delegationDer = DelegationCertificate::issue(user, delegated, kNow, kNow + kThreeDays);
+        const DelegationCertificate delegation = DelegationCertificate::verify(delegationDer, kNow);
+        CHECK(delegation.root == user.fingerprint());
+        CHECK(delegation.delegatedFingerprint() == delegated.fingerprint());
+        CHECK(DelegationCertificate::verify(delegationDer, kNow + kThreeDays).notAfter == kNow + kThreeDays);
+        CHECK_THROWS(DelegationCertificate::verify(delegationDer, kNow - 1));
+        CHECK_THROWS(DelegationCertificate::verify(delegationDer, kNow + kThreeDays + 1));
     }
 
     const nlohmann::json futureBody = {

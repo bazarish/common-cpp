@@ -236,7 +236,8 @@ public:
                 throw std::invalid_argument("the torrent is not one file to lay out");
             }
         }
-        const auto [added, id] = tunnel_->AddTorrent(torrent);
+        const auto [added, id] = onService<std::pair<std::shared_ptr<i2pd::torrents::Torrent>, int>>(
+            *tunnel_, [tunnel = tunnel_, torrent]() { return tunnel->AddTorrent(torrent); });
         if (added == nullptr || id == 0) {
             throw std::runtime_error("the torrent engine refused the torrent");
         }
@@ -437,12 +438,12 @@ std::shared_ptr<TorrentHost> makeEmbeddedTorrentHost(std::shared_ptr<i2pd::clien
     const TorrentHostConfig& config, std::shared_ptr<const void> lanes)
 {
     dest->Start();
-    // i2pd stops a destination on its own thread; the objects live until that work is done.
+    // i2pd stops a destination on its own thread; the objects live until that work is done, the lanes only with the host.
     auto close = [dest, lanes](std::shared_ptr<const void> engine) {
-        boost::asio::post(dest->GetService(), [dest, lanes, engine]() {
+        boost::asio::post(dest->GetService(), [dest, engine]() {
             const std::shared_ptr<i2pd::stream::StreamingDestination> streaming = dest->GetStreamingDestination();
             dest->Stop();
-            boost::asio::post(dest->GetService(), [dest, streaming, lanes, engine]() {});
+            boost::asio::post(dest->GetService(), [dest, streaming, engine]() {});
         });
     };
     return makeNetworkTorrentHost(i2pd::torrents::CreateDestinationTorrentsNetwork(dest), config,

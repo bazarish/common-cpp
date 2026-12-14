@@ -153,7 +153,6 @@ enum class RelayKind {
     ePin,
 };
 
-// A post, or an edit, delete or reaction; `ref` names the post the last three are about.
 // Messages.md, Albums: the text a picture or a file carries and the message it is part of.
 struct MediaExtras {
     std::string text;
@@ -1432,6 +1431,7 @@ private:
     bool takeStoryReaction(const IncomingMessage& message);
     void keepStoryPoster(Story& story);
     void dropStoryMedia(const std::string& id);
+    bool mediaIdTaken(const std::string& id);
     void fetchStoryVideo(const Story& story);
     // Shared with the torrents' thread, which besides this only saves the torrents row and wakes the courier.
     struct TransferRegistry {

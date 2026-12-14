@@ -439,7 +439,7 @@ DeviceCredential::DeviceCredential(Identity signing, Bytes certDer)
 
 DeviceCredential DeviceCredential::copy() const
 {
-    return DeviceCredential(Identity::fromPrivatePem(signing_.privatePem()), certDer_);
+    return DeviceCredential(Identity::fromPrivatePem(signing_.privatePemSecret()), certDer_);
 }
 
 const Identity& DeviceCredential::signing() const

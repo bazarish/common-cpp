@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <stdexcept>
+#include <utility>
 
 namespace {
 
@@ -19,7 +20,7 @@ constexpr std::size_t kSeqBytes = 8;
 constexpr std::size_t kLengthBytes = 4;
 
 struct BoxKey {
-    Bytes key;
+    SecretBytes key;
     Bytes nonce;
 };
 
@@ -31,15 +32,11 @@ BoxKey boxKey(const SecretBytes& secret, const Bytes& salt, const char* const in
     const SecretBytes both(bazarish::hkdfSha256(
         secret.bytes(), salt, info, bazarish::kAeadKeyBytes + bazarish::kAeadNonceBytes));
     const auto split = both.bytes().begin() + static_cast<std::ptrdiff_t>(bazarish::kAeadKeyBytes);
-    return BoxKey{Bytes(both.bytes().begin(), split), Bytes(split, both.bytes().end())};
+    SecretBytes key(bazarish::kAeadKeyBytes);
+    std::copy(both.bytes().begin(), split, key.data());
+    return BoxKey{std::move(key), Bytes(split, both.bytes().end())};
 }
 
-void wipe(BoxKey& key)
-{
-    std::fill(key.key.begin(), key.key.end(), 0);
-}
-
-// A big-endian length, the payload, zeros up to exactly `size`.
 SecretBytes padExact(const Bytes& payload, const std::size_t size)
 {
     if (payload.size() + kLengthBytes > size) {
@@ -78,10 +75,9 @@ SealedBox seal(const SecretBytes& secret, const char* const info, const Bytes& a
     const Bytes& payload, const std::size_t padBytes)
 {
     Bytes salt = bazarish::randomBytes(bazarish::registry::kBoxSaltBytes);
-    BoxKey key = boxKey(secret, salt, info);
+    const BoxKey key = boxKey(secret, salt, info);
     const SecretBytes padded = padExact(payload, padBytes);
-    Bytes ct = bazarish::aeadSeal(key.key, key.nonce, padded.bytes(), associated);
-    wipe(key);
+    Bytes ct = bazarish::aeadSeal(key.key.bytes(), key.nonce, padded.bytes(), associated);
     return SealedBox{std::move(salt), std::move(ct)};
 }
 
@@ -92,9 +88,8 @@ std::optional<SecretBytes> open(const SecretBytes& secret, const char* const inf
         || box.ct.size() != padBytes + bazarish::kAeadTagBytes) {
         return std::nullopt;
     }
-    BoxKey key = boxKey(secret, box.salt, info);
-    const std::optional<SecretBytes> padded = bazarish::aeadOpen(key.key, key.nonce, box.ct, associated);
-    wipe(key);
+    const BoxKey key = boxKey(secret, box.salt, info);
+    const std::optional<SecretBytes> padded = bazarish::aeadOpen(key.key.bytes(), key.nonce, box.ct, associated);
     if (!padded.has_value()) {
         return std::nullopt;
     }

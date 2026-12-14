@@ -11,6 +11,7 @@
 #include "bazarish/Trackers.hpp"
 
 #include <algorithm>
+#include <bitset>
 #include <stdexcept>
 
 namespace bazarish::catalog {
@@ -34,6 +35,7 @@ constexpr std::chrono::seconds kReadTimeout{120};
 constexpr std::size_t kMaxAnswerBytes = 16 * 1024 * 1024;
 constexpr std::size_t kMaxTrackerAnswerBytes = 64 * 1024;
 constexpr int kStatusOk = 200;
+constexpr std::size_t kMaxBencodeDepth = 32;
 
 json floorJson(const Floor& floor)
 {
@@ -95,7 +97,7 @@ public:
                 && peek() != 'l' && peek() != 'i') {
                 return string();
             }
-            skip();
+            skip(1);
         }
         return std::nullopt;
     }
@@ -149,8 +151,11 @@ private:
         return value;
     }
 
-    void skip()
+    void skip(const std::size_t depth)
     {
+        if (depth > kMaxBencodeDepth) {
+            throw std::invalid_argument("bencode: nested too deep");
+        }
         const char c = peek();
         if (c == 'i') {
             ++at_;
@@ -164,7 +169,7 @@ private:
                 if (c == 'd') {
                     (void)string();
                 }
-                skip();
+                skip(depth + 1);
             }
             ++at_;
         } else {
@@ -238,12 +243,21 @@ Bytes encodeIdsRequest(const std::vector<std::size_t>& buckets)
 std::vector<std::size_t> decodeIdsRequest(const Bytes& bytes)
 {
     const json value = registry::parseCanonicalCbor(bytes);
+    const json& list = arrayOf(requireMap(value, {"buckets"}), "buckets");
+    if (list.size() > kBuckets) {
+        throw std::invalid_argument("an ids request names at most 256 buckets");
+    }
+    std::bitset<kBuckets> seen;
     std::vector<std::size_t> buckets;
-    for (const json& item : arrayOf(requireMap(value, {"buckets"}), "buckets")) {
+    for (const json& item : list) {
         const std::uint64_t bucket = item.get<std::uint64_t>();
         if (bucket >= kBuckets) {
             throw std::invalid_argument("a bucket is 0 to 255");
         }
+        if (seen.test(static_cast<std::size_t>(bucket))) {
+            throw std::invalid_argument("an ids request names a bucket twice");
+        }
+        seen.set(static_cast<std::size_t>(bucket));
         buckets.push_back(static_cast<std::size_t>(bucket));
     }
     return buckets;

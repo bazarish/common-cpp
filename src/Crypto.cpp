@@ -694,6 +694,16 @@ Identity Identity::generate()
 
 Identity Identity::fromPrivatePem(const std::string& pem)
 {
+    return fromPemBuffer(viewOf(pem));
+}
+
+Identity Identity::fromPrivatePem(const SecretBytes& pem)
+{
+    return fromPemBuffer(pem.bytes());
+}
+
+Identity Identity::fromPemBuffer(const ByteView pem)
+{
     const BioPtr bio(BIO_new_mem_buf(pem.data(), static_cast<int>(pem.size())));
     if (bio == nullptr) {
         throw std::runtime_error("BIO_new_mem_buf failed");
@@ -724,6 +734,13 @@ const Key& Identity::pq() const
 std::string Identity::privatePem() const
 {
     return classical_.privatePem() + pq_.privatePem();
+}
+
+SecretBytes Identity::privatePemSecret() const
+{
+    SecretBytes pem = classical_.privatePemSecret();
+    pem.append(pq_.privatePemSecret().bytes());
+    return pem;
 }
 
 std::string Identity::fingerprint() const

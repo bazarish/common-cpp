@@ -37,10 +37,10 @@ public:
     SamTorrentLane(const SamTorrentLane&) = delete;
     SamTorrentLane& operator=(const SamTorrentLane&) = delete;
 
-    boost::asio::io_context& service() { return service_; }
+    boost::asio::io_context& service() { return *service_; }
 
 private:
-    boost::asio::io_context service_;
+    const std::shared_ptr<boost::asio::io_context> service_;
     boost::asio::executor_work_guard<boost::asio::io_context::executor_type> work_;
     std::thread thread_;
 };

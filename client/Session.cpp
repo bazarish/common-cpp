@@ -422,6 +422,39 @@ nlohmann::json keyboardToJson(const InlineKeyboard& keyboard)
     return rows;
 }
 
+constexpr std::size_t kMaxKeyboardRows = 16;
+constexpr std::size_t kMaxKeyboardRowButtons = 8;
+constexpr std::size_t kMaxKeyboardTextBytes = 256;
+constexpr std::size_t kMaxKeyboardActionBytes = 256;
+
+bool keyboardWithinLimits(const nlohmann::json& rows)
+{
+    if (!rows.is_array() || rows.size() > kMaxKeyboardRows) {
+        return false;
+    }
+    const auto shortString = [](const nlohmann::json& button, const char* field, const std::size_t limit) {
+        const auto found = button.find(field);
+        return found != button.end() && found->is_string()
+            && found->get_ref<const std::string&>().size() <= limit;
+    };
+    const auto validButton = [&](const nlohmann::json& button) {
+        if (!button.is_object() || !shortString(button, "text", kMaxKeyboardTextBytes)) {
+            return false;
+        }
+        return button.contains("data") ? shortString(button, "data", kMaxKeyboardActionBytes)
+                                       : shortString(button, "command", kMaxKeyboardActionBytes);
+    };
+    return std::all_of(rows.begin(), rows.end(), [&](const nlohmann::json& row) {
+        return row.is_array() && row.size() <= kMaxKeyboardRowButtons
+            && std::all_of(row.begin(), row.end(), validButton);
+    });
+}
+
+bool speaksAsBot(const AccountKind kind)
+{
+    return kind == AccountKind::eBot || kind == AccountKind::eChat;
+}
+
 constexpr std::size_t kHashChunkBytes = 64 * 1024;
 constexpr int kPublishWaitSeconds = 180;
 constexpr char kTorrentsRow[] = "torrents";
@@ -4383,6 +4416,8 @@ void Session::handToSeeders(const SharedFile& file, const std::vector<SeedHandOf
         try {
             sendContent(peer, envelope(kTypeSeed, id,
                 {{"seed", seedRequestToJson(SeedRequest{file.torrentFile, file.ticket.peers, handOff.keys.blob()})}}));
+        } catch (const StorageError&) {
+            throw;
         } catch (const std::exception& error) {
             bazarish::log::warn("a file was not handed to the seeder {}: {}", bazarish::log::redact(peer),
                 error.what());
@@ -4419,6 +4454,10 @@ void Session::takeSeederState(IncomingMessage& message, const nlohmann::json& bo
         if (file.phase == SeedPhase::eSeeding) {
             kept.files.push_back(file);
         }
+    }
+    if (kept.files.size() > kMaxSeederFiles) {
+        kept.files.erase(kept.files.begin(),
+            kept.files.end() - static_cast<std::vector<SeedFileState>::difference_type>(kMaxSeederFiles));
     }
     seeders_[message.fromFingerprint] = std::move(kept);
     persistSeeders();
@@ -5455,6 +5494,10 @@ std::vector<IncomingMessage> Session::takeIn(
                     }
                     message.fromFingerprint = body.at("from").get<std::string>();
                     message.e2eId = body.value("id", std::string());
+                    if (message.e2eId.empty() || message.e2eId.size() > kMaxMessageIdBytes) {
+                        throw std::runtime_error("a message is named by an id of 1 to "
+                            + std::to_string(kMaxMessageIdBytes) + " bytes");
+                    }
                     message.sentAt = body.value("sentAt", static_cast<std::int64_t>(0));
                     message.forwarded = body.value("forwarded", false);
                     std::string type = body.value("type", std::string("text"));
@@ -5598,6 +5641,10 @@ std::vector<IncomingMessage> Session::takeIn(
                                     bazarish::log::warn("a poster of {} bytes is over {} and is not kept",
                                         poster.size(), kMaxPosterBytes);
                                 }
+                            }
+                            const auto held = offeredFiles_.find(message.e2eId);
+                            if (held != offeredFiles_.end() && held->second.peer != message.fromFingerprint) {
+                                throw std::runtime_error("a file offer takes the id of another contact's file");
                             }
                             message.fileOfferJson = file.dump();
                             offered = OfferedFile{message.fromFingerprint, torrentTicketFromJson(file.at("torrent")),
@@ -6011,7 +6058,14 @@ std::vector<IncomingMessage> Session::takeIn(
                     }
 
                     if (body.contains("keyboard")) {
-                        message.keyboardJson = body.at("keyboard").dump();
+                        const bool fromBot = message.sentByUs ? speaksAsBot(kind())
+                                                              : (known && speaksAsBot(sender->second.kind));
+                        if (fromBot && keyboardWithinLimits(body.at("keyboard"))) {
+                            message.keyboardJson = body.at("keyboard").dump();
+                        } else {
+                            bazarish::log::info("sync: a keyboard from {} dropped",
+                                bazarish::log::redact(message.fromFingerprint));
+                        }
                     }
                     if (body.contains("menuId")) {
                         message.menuId = botMenuIdFromJson(body.at("menuId"));
@@ -8657,9 +8711,15 @@ std::string Session::publishVideoStory(const std::string& location, const Source
     const SecretBytes key(randomBytes(kTorrentKeyBytes));
     pendingStories_[id] = std::move(pending);
     persistStories();
-    torrentShelf().shareStored(
-        id, {}, [this, location, copy] { return openSource(location, copy); }, name, key, fileVault_->fileFor(id), true,
-        TorrentReach::ePeersOnly);
+    try {
+        torrentShelf().shareStored(id, {}, [this, location, copy] { return openSource(location, copy); }, name, key,
+            fileVault_->fileFor(id), true, TorrentReach::ePeersOnly);
+    } catch (...) {
+        pendingStories_.erase(id);
+        dropStoryMedia(id);
+        persistStories();
+        throw;
+    }
     return id;
 }
 
@@ -8763,6 +8823,11 @@ void Session::takeStory(IncomingMessage& message, const nlohmann::json& body)
     if (contact == contacts_.end() || contact->second.kind != AccountKind::eUser) {
         return;
     }
+    if (mediaIdTaken(message.e2eId)) {
+        bazarish::log::warn("a story from {} names an id this account already holds media under; refused",
+            bazarish::log::redact(message.fromFingerprint));
+        return;
+    }
     Story story = storyFromBody(body, message.e2eId, message.fromFingerprint, message.sentAt);
     Bytes photo;
     if (story.kind == StoryKind::eImage) {
@@ -8830,6 +8895,22 @@ void Session::keepStoryPoster(Story& story)
     if (!raw.empty() && raw.size() <= kMaxPosterBytes) {
         putPoster(story.id, Bytes(raw.begin(), raw.end()));
     }
+}
+
+bool Session::mediaIdTaken(const std::string& id)
+{
+    if (db_->has(pictureKey(id)) || db_->has(voiceKey(id)) || db_->has(kFileKeyPrefix + id)
+        || db_->has(kPosterKeyPrefix + id)) {
+        return true;
+    }
+    if (offeredFiles_.contains(id) || pendingStories_.contains(id) || hasStoredMedia(fileVault_->fileFor(id))) {
+        return true;
+    }
+    if (torrents_ != nullptr && torrents_->listed(id)) {
+        return true;
+    }
+    const std::vector<Story> held = storyBook().all();
+    return std::any_of(held.begin(), held.end(), [&](const Story& story) { return story.id == id; });
 }
 
 void Session::dropStoryMedia(const std::string& id)

@@ -9,6 +9,7 @@
 #include <bazarish/Bytes.hpp>
 #include <bazarish/I2p.hpp>
 #include <bazarish/I2pTorrents.hpp>
+#include <bazarish/SecretBytes.hpp>
 
 #include <nlohmann/json.hpp>
 
@@ -31,7 +32,7 @@ namespace bazarish::client {
 // A torrent as one account tells another of it; a plain torrent has no key.
 struct TorrentTicket {
     std::string infoHash;
-    std::string key;
+    SecretBytes key;
     std::vector<std::string> peers;
 };
 

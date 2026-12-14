@@ -1,4 +1,5 @@
 // Bazarish project (c) 2026
+#include "bazarish/Percent.hpp"
 #include "bazarish/ServerDescriptor.hpp"
 
 #include "TestUtil.hpp"
@@ -25,7 +26,7 @@ try {
         == parseServerDescriptor(uri).fingerprint);
     CHECK(uri.find("fp=" + fp) != std::string::npos);
     CHECK(uri.find("facade=" + i2pA) != std::string::npos);
-    CHECK(uri.find("reseed=https://relay.example.org:8443/s/9f3c") != std::string::npos);
+    CHECK(uri.find("reseed=" + percentEncode("https://relay.example.org:8443/s/9f3c")) != std::string::npos);
 
     const ServerDescriptor parsed = parseServerDescriptor(uri);
     CHECK(parsed.fingerprint == fp);
@@ -42,6 +43,16 @@ try {
     CHECK_THROWS(parseServerDescriptor("bazarish://server?v=1&fp=" + fp + "&reseed=" + i2pA));
     CHECK_THROWS(parseServerDescriptor(
         "bazarish://server?v=1&fp=" + fp + "&reseed=http://192.168.0.66:8419"));
+
+    const std::string queriedSeed = "https://seed.example.org/s?a=1&fp=" + fp + "&facade=" + i2pA;
+    const ServerDescriptor queried
+        = parseServerDescriptor(encodeServerDescriptor(ServerDescriptor{fp, {}, {queriedSeed}}));
+    CHECK(queried.facades.empty());
+    CHECK(queried.reseeds.size() == 1);
+    CHECK(queried.reseeds[0] == queriedSeed);
+
+    CHECK_THROWS(parseServerDescriptor("bazarish://server?v=1&fp=" + fp + "&fp=" + fp));
+    CHECK_THROWS(parseServerDescriptor("bazarish://server?v=1&v=1&fp=" + fp));
 
     const ServerDescriptor noFacades = parseServerDescriptor("bazarish://server?v=1&fp=" + fp);
     CHECK(noFacades.fingerprint == fp);

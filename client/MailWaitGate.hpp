@@ -195,8 +195,7 @@ public:
         }
     }
 
-    // After a failed ask: returns once the next ask has a cause. A lookup asked by hand on the
-    // same way to the facade meanwhile stands for the next lookup of its own.
+    // After a failed ask: returns once the next ask has a cause; a lookup asked by hand meanwhile counts as its own.
     MailWaitCause awaitCause(const FacadeLookups& facade)
     {
         {

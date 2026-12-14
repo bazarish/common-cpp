@@ -21,6 +21,7 @@
 #include <functional>
 #include <fstream>
 #include <iterator>
+#include <limits>
 #include <map>
 #include <mutex>
 #include <optional>
@@ -660,6 +661,34 @@ try {
         CHECK(itemOf(plainShelf, "s1")->endless && itemOf(plainShelf, "s1")->seedUntilMs == 0);
         CHECK(seen.told("s1") && !events.saw("s1", TransferStage::eEncrypting));
 
+        {
+            const nlohmann::json listedNow = nlohmann::json::parse(saved.text());
+            const auto seeded = std::find_if(listedNow.begin(), listedNow.end(),
+                [](const nlohmann::json& entry) { return entry.at("fileId") == "s1"; });
+            CHECK(seeded != listedNow.end());
+            nlohmann::json shorterPlain = nlohmann::json::array({*seeded});
+            shorterPlain[0].erase("keys");
+            shorterPlain[0]["kind"] = "fetch";
+            shorterPlain[0]["fileId"] = "p11";
+            shorterPlain[0]["path"] = (dir.path() / "plain-shorter.bin").string();
+            shorterPlain[0]["done"] = false;
+            shorterPlain[0]["forever"] = false;
+            shorterPlain[0]["size"] = kFileBytes / 2;
+            Recorder shorterEvents;
+            Saved shorterSaved;
+            SharedSeen none;
+            TorrentShelf checking(router, vaultIn(dir.path() / "q"), localFiles(), "q", shorterEvents.sink(),
+                shorterSaved.sink(), none.sink(), asked.sink());
+            checking.restore(shorterPlain.dump());
+            CHECK(testutil::waitFor([&]() {
+                const std::optional<TorrentItem> item = itemOf(checking, "p11");
+                return item && item->state.phase == i2p::TorrentPhase::eFailed;
+            }));
+            CHECK(shorterSaved.text().find("not as long") != std::string::npos);
+            CHECK(!std::filesystem::exists(dir.path() / "plain-shorter.bin.part"));
+        }
+        std::printf("TestTorrentShelf: a plain torrent longer than its file's size is refused\n");
+
         const BuiltTorrent built = buildTorrent(file, {}, "report.bin");
         CHECK(bazarish::i2p::torrentHashText(built.infoHash) == passed.ticket.infoHash);
         CHECK(refusedAsListed([&]() { plainShelf.addTorrentFile("t1", built.content, dir.path() / "elsewhere"); }));
@@ -770,7 +799,7 @@ try {
                 CHECK(fetchedItem.state.files.size() == albumFiles.size());
                 CHECK(fetchedItem.state.files.back().length == kFileBytes);
                 const std::optional<SharedFile> passed = checking.pass("g9");
-                CHECK(passed && passed->ticket.key == fetched[0]["ticket"]["key"].get<std::string>());
+                CHECK(passed && toHex(passed->ticket.key.bytes()) == fetched[0]["ticket"]["key"].get<std::string>());
                 CHECK(passed->ticket.infoHash == fetched[0]["ticket"]["infohash"].get<std::string>());
             }
         }
@@ -922,6 +951,9 @@ try {
         CHECK_THROWS(folderFilesFromJson(listed({{"a.bin", 1}, {"A.BIN", 1}})));
         CHECK_THROWS(folderFilesFromJson(listed({{"a", 1}, {"a/b.bin", 1}})));
         CHECK_THROWS(folderFilesFromJson(listed({{"a/b.bin", 1}, {"a", 1}})));
+        constexpr std::uint64_t kLargestSize = std::numeric_limits<std::uint64_t>::max();
+        CHECK(folderSize(folderFilesFromJson(listed({{"a.bin", kLargestSize - 1}, {"b.bin", 1}}))) == kLargestSize);
+        CHECK_THROWS(folderFilesFromJson(listed({{"a.bin", kLargestSize}, {"b.bin", 1}})));
     }
 
     {

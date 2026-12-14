@@ -188,7 +188,7 @@ Bytes DelegationCertificate::issue(const Identity& rootIdentity,
     return hybrid::signJson(body, rootIdentity);
 }
 
-DelegationCertificate DelegationCertificate::verify(const Bytes& der)
+DelegationCertificate DelegationCertificate::verify(const Bytes& der, const std::int64_t now)
 {
     const VerifiedJson verified = verifyTagged(der, kDelegationCertificateType);
     DelegationCertificate cert;
@@ -199,6 +199,9 @@ DelegationCertificate DelegationCertificate::verify(const Bytes& der)
     cert.issuedAt = verified.body.at("issuedAt").get<std::int64_t>();
     cert.notAfter = verified.body.at("notAfter").get<std::int64_t>();
     requireSigner(verified, cert.root);
+    if (now < cert.issuedAt || now > cert.notAfter) {
+        throw std::runtime_error("a delegation certificate is not valid at this time");
+    }
     return cert;
 }
 

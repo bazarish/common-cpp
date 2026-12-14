@@ -2,6 +2,7 @@
 #include "Mp4Faststart.hpp"
 
 #include <array>
+#include <cstddef>
 #include <limits>
 #include <string_view>
 
@@ -9,8 +10,7 @@ namespace bazarish::client {
 
 namespace {
 
-// ISO/IEC 14496-12: a box is a 32-bit size and a four-character type; size 1 puts a 64-bit size after the type,
-// size 0 runs to the end of the file.
+// ISO/IEC 14496-12: 32-bit size and four-character type; size 1 puts a 64-bit size after, 0 runs to the end.
 constexpr std::uint64_t kHeaderBytes = 8;
 constexpr std::uint64_t kLargeHeaderBytes = 16;
 constexpr std::uint32_t kLargeSizeMark = 1;
@@ -21,6 +21,8 @@ constexpr std::size_t kCountBytes = 4;
 constexpr std::size_t kStcoEntryBytes = 4;
 constexpr std::size_t kCo64EntryBytes = 8;
 constexpr std::uint64_t kMaxMovieBytes = 64ULL * 1024 * 1024;
+// ISO/IEC 14496-12: trak, mdia, minf and stbl nest one in another below moov.
+constexpr std::size_t kMaxBoxDepth = 4;
 
 struct Box {
     std::string type;
@@ -65,8 +67,8 @@ std::optional<std::vector<Box>> topLevelBoxes(std::istream& in, const std::uint6
     return boxes;
 }
 
-bool shiftChunkOffsets(
-    Bytes& movie, const std::size_t from, const std::size_t to, const std::uint64_t shift, const std::uint64_t before)
+bool shiftChunkOffsets(Bytes& movie, const std::size_t from, const std::size_t to, const std::uint64_t shift,
+    const std::uint64_t before, const std::size_t depth)
 {
     const ByteBuffer whole(movie);
     std::size_t at = from;
@@ -87,7 +89,7 @@ bool shiftChunkOffsets(
         const std::size_t body = at + header;
         const std::size_t end = at + static_cast<std::size_t>(size);
         if (type == "trak" || type == "mdia" || type == "minf" || type == "stbl") {
-            if (!shiftChunkOffsets(movie, body, end, shift, before)) {
+            if (depth == kMaxBoxDepth || !shiftChunkOffsets(movie, body, end, shift, before, depth + 1)) {
                 return false;
             }
         } else if (type == "stco" || type == "co64") {
@@ -160,7 +162,7 @@ std::optional<std::vector<Mp4Part>> mp4FaststartParts(std::istream& in, const st
     Bytes moov(static_cast<std::size_t>(movie.size));
     in.seekg(static_cast<std::streamoff>(movie.offset));
     in.read(reinterpret_cast<char*>(moov.data()), static_cast<std::streamsize>(moov.size()));
-    if (!in || !shiftChunkOffsets(moov, static_cast<std::size_t>(movie.header), moov.size(), movie.size, movie.offset)) {
+    if (!in || !shiftChunkOffsets(moov, static_cast<std::size_t>(movie.header), moov.size(), movie.size, movie.offset, 0)) {
         return std::nullopt;
     }
     std::vector<Mp4Part> parts;

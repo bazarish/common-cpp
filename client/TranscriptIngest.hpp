@@ -26,6 +26,11 @@ public:
 };
 
 inline constexpr char kSeedEncryptedField[] = "encrypted";
+inline constexpr std::int64_t kMaxGroupMembers = 100000;
+inline constexpr std::int64_t kMaxMemberListParts
+    = (kMaxGroupMembers + static_cast<std::int64_t>(kMaxMemberNamesPerLetter) - 1)
+    / static_cast<std::int64_t>(kMaxMemberNamesPerLetter);
+inline constexpr std::size_t kMaxReactionEmojiPerPost = 64;
 
 class IngestListener {
 public:
@@ -83,6 +88,7 @@ private:
     std::int64_t appendNote(const IncomingMessage& message, const std::string& text, bool placed);
     std::int64_t orderFloor(const IncomingMessage& message) const;
     std::int64_t localIdOf(const IncomingMessage& message) const;
+    bool knowsMessage(const std::string& peer, const std::string& ref) const;
 
     TranscriptStore& store_;
     const OwnFingerprintFn own_;

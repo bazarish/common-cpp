@@ -443,14 +443,18 @@ bazarish::i2p::RouterConfig routerConfigFor(const std::filesystem::path& dataDir
     }
     config.socksProxyHost = i2pSocksProxyHost();
     config.socksProxyPort = i2pSocksProxyPort();
-    if (usingGatewayTransport()) {
+    std::optional<GatewayAddress> gateway;
+    {
         const std::lock_guard<std::mutex> lock(proxyMutex());
+        gateway = g_gateway;
+    }
+    if (gateway.has_value()) {
         config.backend = bazarish::i2p::Backend::eGateway;
-        config.gatewayHost = g_gateway->host;
-        config.gatewayPort = g_gateway->port;
-        config.gatewayPath = g_gateway->path;
-        config.gatewayFingerprint = g_gateway->fingerprint;
-        config.gatewayTls = g_gateway->tls;
+        config.gatewayHost = gateway->host;
+        config.gatewayPort = gateway->port;
+        config.gatewayPath = gateway->path;
+        config.gatewayFingerprint = gateway->fingerprint;
+        config.gatewayTls = gateway->tls;
         return config;
     }
     if (usingSamTransport()) {

@@ -255,6 +255,10 @@ bool TranscriptIngest::takeIn(const IncomingMessage& message)
         return markOutgoingRead(peer, localId);
     }
     if (type == kTypeReaction) {
+        if (!knowsMessage(peer, message.refId)) {
+            log::info("a reaction from {} to a message not held is dropped", log::redact(peer));
+            return true;
+        }
         const std::string reactor = message.sentByUs ? own_() : peer;
         if (!store_.setReaction(peer, message.refId, reactor, message.text)) {
             return false;
@@ -537,14 +541,30 @@ bool TranscriptIngest::applyGroupReactions(const std::string& peer, const std::s
             if (!entry.is_object()) {
                 continue;
             }
-            std::map<std::string, std::int64_t> counts;
-            const nlohmann::json given = entry.value("counts", nlohmann::json::object());
-            for (auto it = given.begin(); given.is_object() && it != given.end(); ++it) {
-                if (it.value().is_number_integer()) {
-                    counts[it.key()] = it.value().get<std::int64_t>();
-                }
-            }
             const std::string ref = entry.value("ref", std::string());
+            if (!knowsMessage(peer, ref)) {
+                log::info("reaction counts from {} for a post not held are dropped", log::redact(peer));
+                continue;
+            }
+            const nlohmann::json given = entry.value("counts", nlohmann::json::object());
+            if (given.is_object() && given.size() > kMaxReactionEmojiPerPost) {
+                log::warn("reaction counts from {} name too many emoji; dropped", log::redact(peer));
+                continue;
+            }
+            std::map<std::string, std::int64_t> counts;
+            bool inBounds = true;
+            for (auto it = given.begin(); given.is_object() && it != given.end(); ++it) {
+                if (!it.value().is_number_integer()) {
+                    continue;
+                }
+                const std::int64_t count = it.value().get<std::int64_t>();
+                inBounds = inBounds && count >= 0 && count <= kMaxGroupMembers;
+                counts[it.key()] = count;
+            }
+            if (!inBounds) {
+                log::warn("reaction counts from {} are out of bounds; dropped", log::redact(peer));
+                continue;
+            }
             const std::map<std::string, std::int64_t> before
                 = store_.groupReactionCounts(peer, ref);
             if (!store_.setGroupReactionCounts(peer, ref, counts)) {
@@ -558,6 +578,11 @@ bool TranscriptIngest::applyGroupReactions(const std::string& peer, const std::s
     }
     listener_.groupReactionsChanged(peer);
     return true;
+}
+
+bool TranscriptIngest::knowsMessage(const std::string& peer, const std::string& ref) const
+{
+    return !ref.empty() && (store_.idForKey(peer, ref, false) != 0 || store_.idForKey(peer, ref, true) != 0);
 }
 
 bool TranscriptIngest::mentionsMe(
@@ -622,6 +647,11 @@ bool TranscriptIngest::applyMemberList(const std::string& peer, const MemberList
         listener_.memberListChanged(peer);
         return true;
     }
+    if (letter.parts > kMaxMemberListParts || letter.total > kMaxGroupMembers) {
+        log::warn("a member list from {} is larger than a group can be; dropped", log::redact(peer));
+        listParts_.erase(peer);
+        return true;
+    }
     if (letter.part == 1) {
         ListParts fresh;
         fresh.parts = letter.parts;
@@ -640,6 +670,12 @@ bool TranscriptIngest::applyMemberList(const std::string& peer, const MemberList
     parts.names.insert(parts.names.end(), letter.names.begin(), letter.names.end());
     parts.contactable.insert(
         parts.contactable.end(), letter.contactable.begin(), letter.contactable.end());
+    if (static_cast<std::int64_t>(parts.names.size()) > parts.total) {
+        log::info("a member list from {} carries more names than its total; asked again", log::redact(peer));
+        listParts_.erase(held);
+        askMemberList(peer);
+        return true;
+    }
     if (!letter.you.empty()) {
         parts.you = letter.you;
     }

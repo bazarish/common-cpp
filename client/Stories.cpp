@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <iterator>
+#include <limits>
 #include <stdexcept>
 #include <utility>
 
@@ -14,6 +15,7 @@ constexpr char kModeExcept[] = "except";
 constexpr char kModeOnly[] = "only";
 constexpr char kKindImage[] = "image";
 constexpr char kKindVideo[] = "video";
+constexpr std::int64_t kMaxStoryLifeMs = kMaxStoryLifeDays * kStoryDayMs;
 
 std::string kindName(const StoryKind kind)
 {
@@ -165,7 +167,10 @@ StoryBook::Taken StoryBook::take(Story story, const std::int64_t nowMs)
     if (story.author == own_ || find(story.author, story.id).has_value()) {
         return result;
     }
-    story.expiresAt = std::min(story.expiresAt, story.sentAt + kMaxStoryLifeDays * kStoryDayMs);
+    if (story.sentAt < 0 || story.sentAt > std::numeric_limits<std::int64_t>::max() - kMaxStoryLifeMs) {
+        return result;
+    }
+    story.expiresAt = std::min(story.expiresAt, story.sentAt + kMaxStoryLifeMs);
     if (story.expiresAt <= nowMs) {
         return result;
     }

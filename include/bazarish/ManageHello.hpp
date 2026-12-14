@@ -3,8 +3,7 @@
 
 namespace bazarish {
 
-// A management address answers GET kManageHelloPath unsigned with {"kind": ..., "version": ...}, so the
-// app learns from the server itself what it is connecting to.
+// Answered unsigned: {"kind": ..., "version": ...}.
 inline constexpr char kManageHelloPath[] = "/hello";
 inline constexpr char kManageKindBot[] = "bot";
 inline constexpr char kManageKindGateway[] = "gateway";

@@ -144,15 +144,7 @@ private:
         }
         const std::uint64_t round = ++receiveRound_;
         timedOut_ = false;
-        receiveTimer_.expires_after(std::chrono::seconds(std::max(timeout, 0)));
-        receiveTimer_.async_wait([self = shared_from_this(), round](const boost::system::error_code& ec) {
-            if (ec || round != self->receiveRound_) {
-                return;
-            }
-            self->timedOut_ = true;
-            boost::system::error_code ignored;
-            (void)self->socket_.cancel(ignored);
-        });
+        armReceiveTimer(round, timeout);
         boost::asio::async_read(socket_, buffer, boost::asio::transfer_at_least(std::min(std::max<std::size_t>(minSize, 1), buffer.size())),
             [self = shared_from_this(), handler = std::move(handler)](
                 const boost::system::error_code& ec, const std::size_t received) mutable {
@@ -170,6 +162,24 @@ private:
                     handler(ec, 0);
                 }
             });
+    }
+
+    // A cancel aborts a write too, so the receive waits on while a write is under way.
+    void armReceiveTimer(const std::uint64_t round, const int timeout)
+    {
+        receiveTimer_.expires_after(std::chrono::seconds(std::max(timeout, 0)));
+        receiveTimer_.async_wait([self = shared_from_this(), round, timeout](const boost::system::error_code& ec) {
+            if (ec || round != self->receiveRound_) {
+                return;
+            }
+            if (!self->sending_.empty()) {
+                self->armReceiveTimer(round, timeout);
+                return;
+            }
+            self->timedOut_ = true;
+            boost::system::error_code ignored;
+            (void)self->socket_.cancel(ignored);
+        });
     }
 
     void sendFront()
@@ -362,9 +372,10 @@ public:
         acceptor_ = nullptr;
     }
 
-    // The source must have stopped, or this waits for its next accept to time out.
+    // The source stops first: a waiting accept returns once it has.
     void join()
     {
+        StopAcceptingStreams();
         if (accepting_.joinable()) {
             accepting_.join();
         }
@@ -391,11 +402,16 @@ private:
             if (stream == nullptr) {
                 continue;
             }
-            const i2pd::data::IdentHash remote = identHashOf(peer);
-            const sam::Socket taken = stream->release();
-            boost::asio::post(lane_->service(), [this, taken, remote]() {
-                Tcp::socket socket(lane_->service());
-                socket.assign(Tcp::v4(), static_cast<Tcp::socket::native_handle_type>(taken));
+            std::optional<i2pd::data::IdentHash> remote;
+            try {
+                remote = identHashOf(peer);
+            } catch (const std::invalid_argument& error) {
+                bazarish::log::warn("torrents: an incoming stream dropped: {}", error.what());
+                continue;
+            }
+            auto socket = std::make_shared<Tcp::socket>(lane_->service());
+            socket->assign(Tcp::v4(), static_cast<Tcp::socket::native_handle_type>(stream->release()));
+            boost::asio::post(lane_->service(), [this, socket, remote]() {
                 StreamHandler acceptor;
                 {
                     const std::lock_guard<std::mutex> lock(acceptorMutex_);
@@ -404,7 +420,8 @@ private:
                 if (acceptor == nullptr) {
                     return;
                 }
-                acceptor(std::make_shared<SamTorrentsStream>(std::move(socket), lane_->service(), remote, true, std::string()));
+                acceptor(
+                    std::make_shared<SamTorrentsStream>(std::move(*socket), lane_->service(), remote, true, std::string()));
             });
         }
     }
@@ -421,16 +438,18 @@ private:
 }  // namespace
 
 SamTorrentLane::SamTorrentLane()
-    : work_(boost::asio::make_work_guard(service_))
-    , thread_([this]() { service_.run(); })
+    : service_(std::make_shared<boost::asio::io_context>())
+    , work_(boost::asio::make_work_guard(*service_))
+    , thread_([service = service_]() { service->run(); })
 {
 }
 
 SamTorrentLane::~SamTorrentLane()
 {
     work_.reset();
-    service_.stop();
+    service_->stop();
     if (thread_.get_id() == std::this_thread::get_id()) {
+        // ownership: allowed - the thread holds its io_context, so a lane released by its own handler ends safely
         thread_.detach();
     } else {
         thread_.join();

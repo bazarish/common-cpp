@@ -20,6 +20,7 @@
 #include <exception>
 #include <filesystem>
 #include <fstream>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -379,6 +380,20 @@ void checkGroupIngest(const fs::path& file)
     counting.groupReactionsJson = R"([{"ref":"mine","counts":{"😀":1}}])";
     CHECK(ingest.takeIn(counting));
     CHECK(listener.counted.size() == 2);
+    const std::map<std::string, std::int64_t> heldCounts = store.groupReactionCounts(kHost, "mine");
+    counting.e2eId = "counts-5";
+    counting.groupReactionsJson = R"([{"ref":"never-posted","counts":{"😀":1}}])";
+    CHECK(ingest.takeIn(counting));
+    CHECK(store.groupReactionCounts(kHost, "never-posted").empty());
+    counting.e2eId = "counts-6";
+    counting.groupReactionsJson = R"([{"ref":"mine","counts":{"😀":-1}}])";
+    CHECK(ingest.takeIn(counting));
+    counting.e2eId = "counts-7";
+    counting.groupReactionsJson
+        = nlohmann::json::array({{{"ref", "mine"}, {"counts", {{"😀", kMaxGroupMembers + 1}}}}}).dump();
+    CHECK(ingest.takeIn(counting));
+    CHECK(store.groupReactionCounts(kHost, "mine") == heldCounts);
+    CHECK(listener.counted.size() == 2);
 
     CHECK(ingest.takeIn(listLetter("drop-1", change(MemberListOp::eRemoved, {"Bob"}, 2))));
     CHECK(store.memberListState(kHost) == MemberListState::eUnknown);
@@ -389,6 +404,12 @@ void checkGroupIngest(const fs::path& file)
     CHECK(store.memberListState(kHost) == MemberListState::eHeld);
     CHECK(ingest.takeIn(listLetter("full-5", fullPart(1, 1, 3, {"Anna", "Me"}, "Me"))));
     CHECK(listener.asked.size() == 4);
+    CHECK(ingest.takeIn(listLetter("full-6", fullPart(1, kMaxMemberListParts + 1, 2, {"Anna", "Me"}, "Me"))));
+    CHECK(ingest.takeIn(listLetter("full-7", fullPart(1, 1, kMaxGroupMembers + 1, {"Anna", "Me"}, "Me"))));
+    CHECK(listener.asked.size() == 4);
+    CHECK(ingest.takeIn(listLetter("full-8", fullPart(1, 2, 1, {"Anna", "Me"}, "Me"))));
+    CHECK(listener.asked.size() == 5);
+    CHECK(store.groupMembers(kHost) == (std::vector<std::string>{"Anna", "Me"}));
 
     MemberListLetter none;
     none.op = MemberListOp::eNone;
@@ -396,7 +417,7 @@ void checkGroupIngest(const fs::path& file)
     CHECK(store.memberListState(kHost) == MemberListState::eNone);
     CHECK(store.groupMembers(kHost).empty());
     CHECK(ingest.takeIn(fromHost(kTypeGroupState, "state-3")));
-    CHECK(listener.asked.size() == 4);
+    CHECK(listener.asked.size() == 5);
     store.close();
 }
 

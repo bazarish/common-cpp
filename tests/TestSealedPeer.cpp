@@ -82,22 +82,22 @@ try {
     {
         using peer::Padding;
         for (const std::size_t size : {std::size_t{0}, std::size_t{100}, kLargeBody}) {
-            const Bytes message = randomBytes(size);
+            const SecretBytes message(randomBytes(size));
             CHECK(peer::unframe(peer::frame(message, Padding::eBuckets)) == message);
             CHECK(peer::unframe(peer::frame(message, Padding::eNone)) == message);
             CHECK(peer::frame(message, Padding::eNone).size() == message.size() + kLengthBytes);
         }
-        CHECK(peer::frame(randomBytes(100), Padding::eBuckets).size() == peer::kBuckets[0]);
-        CHECK(peer::frame(randomBytes(kLargeBody), Padding::eBuckets).size() == peer::kBuckets[3]);
-        const Bytes huge = randomBytes(kHugeBody);
-        const Bytes hugeFramed = peer::frame(huge, Padding::eBuckets);
+        CHECK(peer::frame(SecretBytes(randomBytes(100)), Padding::eBuckets).size() == peer::kBuckets[0]);
+        CHECK(peer::frame(SecretBytes(randomBytes(kLargeBody)), Padding::eBuckets).size() == peer::kBuckets[3]);
+        const SecretBytes huge(randomBytes(kHugeBody));
+        const SecretBytes hugeFramed = peer::frame(huge, Padding::eBuckets);
         CHECK(hugeFramed.size() == 3 * std::end(peer::kBuckets)[-1]);
         CHECK(peer::unframe(hugeFramed) == huge);
-        Bytes tampered = peer::frame(randomBytes(10), Padding::eBuckets);
-        tampered.back() = 1;
+        SecretBytes tampered = peer::frame(SecretBytes(randomBytes(10)), Padding::eBuckets);
+        tampered.data()[tampered.size() - 1] = 1;
         CHECK_THROWS(peer::unframe(tampered));
-        CHECK_THROWS(peer::unframe(Bytes{0, 0, 1}));
-        CHECK_THROWS(peer::unframe(Bytes{0, 0, 0, 9, 1}));
+        CHECK_THROWS(peer::unframe(SecretBytes(Bytes{0, 0, 1})));
+        CHECK_THROWS(peer::unframe(SecretBytes(Bytes{0, 0, 0, 9, 1})));
     }
 
     {

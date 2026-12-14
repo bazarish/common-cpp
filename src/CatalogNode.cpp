@@ -109,15 +109,18 @@ NodeConfig loadOrMakeNodeKeys(const std::filesystem::path& file)
 {
     if (!std::filesystem::exists(file)) {
         NodeConfig made{std::make_shared<const peer::NodeKey>(peer::makeNodeKey()), i2p::Keys::generate(), {}};
-        const std::vector<std::uint8_t> encoded = nlohmann::json::to_cbor(
-            {{kNodeField, peer::nodeKeyPem(*made.key)}, {kDestinationField, registry::binary(made.destination.blob())}});
-        writePrivateFile(file, std::string(encoded.begin(), encoded.end()));
+        const SecretBytes pem = peer::nodeKeyPem(*made.key);
+        const SecretJson document(nlohmann::json{{kNodeField, std::string(pem.bytes().begin(), pem.bytes().end())},
+            {kDestinationField, registry::binary(made.destination.blob())}});
+        writePrivateFile(file, SecretBytes(nlohmann::json::to_cbor(document.value)));
         return made;
     }
-    const nlohmann::json held = parseCbor(readFileBytes(file));
-    const auto& blob = held.at(kDestinationField).get_binary();
+    const SecretBytes stored(readFileBytes(file));
+    const SecretJson held(parseCbor(stored.bytes()));
+    const std::string& pem = held.value.at(kNodeField).get_ref<const std::string&>();
+    const auto& blob = held.value.at(kDestinationField).get_binary();
     return NodeConfig{
-        std::make_shared<const peer::NodeKey>(peer::nodeKeyFromPem(held.at(kNodeField).get<std::string>())),
+        std::make_shared<const peer::NodeKey>(peer::nodeKeyFromPem(SecretBytes(Bytes(pem.begin(), pem.end())))),
         i2p::Keys::fromBlob(Bytes(blob.begin(), blob.end())), {}};
 }
 

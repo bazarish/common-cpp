@@ -69,7 +69,7 @@ struct DeviceCertificate {
     // SPKI DER.
     Bytes signingClassicalDer;
     Bytes signingPqDer;
-    // SHA-256 of the sealing key: contacts are not given the key itself.
+    // keyDigest of the sealing key: contacts are not given the key itself.
     Bytes sealingDigest;
     DeviceRole role = DeviceRole::eSecondary;
     std::int64_t issuedAt = 0;
