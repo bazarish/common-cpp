@@ -134,7 +134,6 @@ public:
     std::unique_ptr<Stream> connect(
         const std::string& destination, std::chrono::seconds timeout);
 
-    void listen();
     std::unique_ptr<Stream> accept(
         std::string& peerDestination, std::chrono::milliseconds timeout);
     // Wakes a waiting accept, which returns null from then on.

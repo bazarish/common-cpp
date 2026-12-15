@@ -21,6 +21,7 @@
 #include <optional>
 #include <string>
 #include <csignal>
+#include <deque>
 #include <future>
 #include <thread>
 #include <vector>
@@ -171,33 +172,26 @@ public:
             ::shutdown(fd, SHUT_RDWR);
         }
         live_.clear();
+        for (const int fd : acceptors_) {
+            ::close(fd);
+        }
+        acceptors_.clear();
     }
 
-    // A forwarded stream that closes before it names its peer.
+    // An incoming stream that closes before it names its peer.
     void deliverBroken()
     {
-        ::close(forwardedSocket());
+        const std::lock_guard<std::mutex> lock(mutex_);
+        pending_.emplace_back(std::nullopt);
+        handOverLocked();
     }
 
+    // Held back, as i2pd holds it, until an acceptor takes it.
     void deliverIncoming(const std::string& peer, const std::string& payload)
     {
-        const int fd = forwardedSocket();
-        writeAll(fd, peer + "\n" + payload);
-        ::close(fd);
-    }
-
-    int forwardedSocket()
-    {
-        const std::uint16_t port = forwardPort_;
-        CHECK(port != 0);
-        const int fd = ::socket(AF_INET, SOCK_STREAM, 0);
-        CHECK(fd >= 0);
-        sockaddr_in addr{};
-        addr.sin_family = AF_INET;
-        addr.sin_port = htons(port);
-        addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-        CHECK(::connect(fd, reinterpret_cast<const sockaddr*>(&addr), sizeof(addr)) == 0);
-        return fd;
+        const std::lock_guard<std::mutex> lock(mutex_);
+        pending_.emplace_back(peer + "\n" + payload);
+        handOverLocked();
     }
 
     std::string takeDatagram()
@@ -341,9 +335,12 @@ private:
                 writeAll(fd, "SESSION STATUS RESULT=OK DESTINATION=" + kPrivateKeys + "\n");
             } else if (line.starts_with("NAMING LOOKUP")) {
                 writeAll(fd, "NAMING REPLY RESULT=OK NAME=ME VALUE=" + kDestination + "\n");
-            } else if (line.starts_with("STREAM FORWARD")) {
-                forwardPort_ = static_cast<std::uint16_t>(std::stoi(valueOf(line, "PORT")));
+            } else if (line.starts_with("STREAM ACCEPT")) {
                 writeAll(fd, "STREAM STATUS RESULT=OK\n");
+                const std::lock_guard<std::mutex> lock(mutex_);
+                acceptors_.push_back(fd);
+                handOverLocked();
+                return;
             } else if (line.starts_with("STREAM CONNECT")) {
                 std::string status;
                 {
@@ -364,6 +361,20 @@ private:
         ::close(fd);
     }
 
+    void handOverLocked()
+    {
+        while (!acceptors_.empty() && !pending_.empty()) {
+            const int fd = acceptors_.front();
+            acceptors_.pop_front();
+            const std::optional<std::string> incoming = pending_.front();
+            pending_.pop_front();
+            if (incoming.has_value()) {
+                writeAll(fd, *incoming);
+            }
+            ::close(fd);
+        }
+    }
+
     void echo(const int fd)
     {
         std::string buffer(1024, '\0');
@@ -380,7 +391,6 @@ private:
     int udp_ = -1;
     std::uint16_t controlPort_ = 0;
     std::uint16_t udpPort_ = 0;
-    std::atomic<std::uint16_t> forwardPort_{0};
     std::atomic<std::uint16_t> clientUdpPort_{0};
     std::atomic<bool> stopping_{false};
     std::atomic<int> held_{0};
@@ -390,6 +400,8 @@ private:
     mutable std::mutex mutex_;
     std::vector<std::thread> workers_;
     std::vector<int> live_;
+    std::deque<int> acceptors_;
+    std::deque<std::optional<std::string>> pending_;
     std::vector<std::string> commands_;
     std::string streamStatus_ = "STREAM STATUS RESULT=OK\n";
 };
@@ -521,18 +533,22 @@ void testRefusalCarriesItsCode()
     CHECK(badKey == sam::Result::eInvalidKey);
 }
 
-void testForwardedAccept()
+std::size_t countCommands(const FakeRouter& router, const std::string& prefix)
+{
+    std::size_t count = 0;
+    for (const std::string& line : router.commands()) {
+        count += line.starts_with(prefix) ? 1 : 0;
+    }
+    return count;
+}
+
+void testAcceptOverTheBridge()
 {
     FakeRouter router;
     sam::Session session(router.address(), streamConfig(), kReady);
-    session.listen();
-
-    const std::string forward = router.waitForCommand("STREAM FORWARD");
-    CHECK(contains(forward, "HOST=127.0.0.1"));
-    CHECK(contains(forward, "SILENT=false"));
 
     const std::string payload = "hello from the other side";
-    router.deliverIncoming(kDestination, payload);
+    router.deliverIncoming(kDestination + " FROM_PORT=0 TO_PORT=0", payload);
 
     std::string peer;
     const std::unique_ptr<sam::Stream> stream = session.accept(peer, kAcceptWait);
@@ -542,8 +558,14 @@ void testForwardedAccept()
     readFully(*stream, bazarish::bufferOf(body));
     CHECK(body == payload);
 
+    const std::string accept = router.waitForCommand("STREAM ACCEPT");
+    CHECK(valueOf(accept, "ID") == session.id());
+    CHECK(contains(accept, "SILENT=false"));
+
     std::string nobody;
     CHECK(session.accept(nobody, std::chrono::milliseconds(100)) == nullptr);
+    CHECK(session.accept(nobody, std::chrono::milliseconds(100)) == nullptr);
+    CHECK(countCommands(router, "STREAM ACCEPT") == 2);
 
     std::atomic<int> taken{0};
     const auto wait = [&session, &taken]() {
@@ -558,6 +580,7 @@ void testForwardedAccept()
     first.join();
     second.join();
     CHECK(taken.load() == 1);
+    CHECK(countCommands(router, "STREAM FORWARD") == 0);
 }
 
 void testRawDatagrams()
@@ -626,7 +649,6 @@ void testSessionIsLostWhenTheRouterDropsIt()
 {
     FakeRouter router;
     sam::Session session(router.address(), streamConfig(), kReady);
-    session.listen();
     CHECK(router.waitForCommand("SESSION CREATE", 1) != "");
 
     router.dropConnections();
@@ -740,17 +762,17 @@ void testEndpointAcceptOutlivesADroppedSession()
     const std::shared_ptr<i2p::Endpoint> endpoint = over.createEndpoint(wanted);
     CHECK(waitUntil([&endpoint]() { return endpoint->ready(); }));
     Taker taker(*endpoint);
-    CHECK(router.waitForCommand("STREAM FORWARD") != "");
+    CHECK(router.waitForCommand("STREAM ACCEPT") != "");
 
     router.dropConnections();
-    CHECK(router.waitForCommand("STREAM FORWARD", 2) != "");
+    CHECK(router.waitForCommand("STREAM ACCEPT", 2) != "");
     router.deliverIncoming(kDestination, "after the drop");
 
     CHECK(waitUntil([&taker]() { return taker.taken.load() == 1; }));
     CHECK(!taker.threw.load());
 }
 
-void testEndpointAcceptSkipsABrokenForward()
+void testEndpointAcceptSkipsABrokenStream()
 {
     FakeRouter router;
     i2p::Router over(samAt(router));
@@ -760,7 +782,7 @@ void testEndpointAcceptSkipsABrokenForward()
     const std::shared_ptr<i2p::Endpoint> endpoint = over.createEndpoint(wanted);
     CHECK(waitUntil([&endpoint]() { return endpoint->ready(); }));
     Taker taker(*endpoint);
-    CHECK(router.waitForCommand("STREAM FORWARD") != "");
+    CHECK(router.waitForCommand("STREAM ACCEPT") != "");
 
     router.deliverBroken();
     router.deliverIncoming(kDestination, "after the broken one");
@@ -1026,7 +1048,7 @@ try {
     testPlainSessionCreate();
     testConnectAndEcho();
     testRefusalCarriesItsCode();
-    testForwardedAccept();
+    testAcceptOverTheBridge();
     testRawDatagrams();
     testLeaseSetReaders();
     testSessionIsLostWhenTheRouterDropsIt();
@@ -1034,7 +1056,7 @@ try {
     testEndpointWaitsOutARouterRestart();
     testEndpointWaitsOutARouterThatDropsTheCreate();
     testEndpointAcceptOutlivesADroppedSession();
-    testEndpointAcceptSkipsABrokenForward();
+    testEndpointAcceptSkipsABrokenStream();
     testNoRouterCarriesItsCode();
     testEndpointTellsADestinationThatNeverCameUp();
     testStopWakesAHeldRead();

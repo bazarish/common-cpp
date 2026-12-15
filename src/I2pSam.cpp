@@ -200,7 +200,7 @@ public:
         return std::make_unique<SamStream>(std::move(stream));
     }
 
-    // Only a destination that never came up refuses: a forwarded stream that broke is that
+    // Only a destination that never came up refuses: an incoming stream that broke is that
     // stream's, and a session the router dropped is built again with the same keys.
     std::unique_ptr<sam::Stream> acceptStream(std::string& peerBase64, const std::chrono::seconds timeout)
     {
@@ -215,7 +215,6 @@ public:
         }
         std::unique_ptr<sam::Stream> stream;
         try {
-            session->listen();
             stream = session->accept(
                 peerBase64, std::chrono::duration_cast<std::chrono::milliseconds>(timeout));
         } catch (const sam::Error& error) {

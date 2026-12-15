@@ -20,7 +20,7 @@
 
 #include <algorithm>
 #include <atomic>
-#include <cerrno>
+#include <condition_variable>
 #include <cstring>
 #include <map>
 #include <mutex>
@@ -51,8 +51,6 @@ constexpr int kControlIoTimeoutSeconds = 240;
 constexpr std::size_t kMaxDatagramBytes = 32768;
 
 constexpr int kWatchPollMs = 1000;
-
-constexpr int kListenBacklog = 16;
 
 constexpr int kMillisecondsPerSecond = 1000;
 
@@ -93,11 +91,6 @@ void setBlocking(const Socket socket, const bool blocking)
     if (::ioctlsocket(static_cast<SOCKET>(socket), FIONBIO, &nonBlocking) != 0) {
         throw Error(Result::eI2pError, "SAM: could not set the socket's blocking mode");
     }
-}
-
-bool nothingToTake()
-{
-    return ::WSAGetLastError() == WSAEWOULDBLOCK;
 }
 
 void closeSocket(const Socket socket) { ::closesocket(static_cast<SOCKET>(socket)); }
@@ -178,11 +171,6 @@ void setBlocking(const Socket socket, const bool blocking)
             != 0) {
         throw Error(Result::eI2pError, "SAM: could not set the socket's blocking mode");
     }
-}
-
-bool nothingToTake()
-{
-    return errno == EAGAIN || errno == EWOULDBLOCK;
 }
 
 std::ptrdiff_t socketRead(const Socket socket, void* const buffer, const std::size_t size)
@@ -328,32 +316,6 @@ Socket openLocalUdpSocket(std::uint16_t& boundPort, const sockaddr_in& bridge)
         throw Error(Result::eI2pError, "SAM: could not tie the datagram socket to the router");
     }
     // Several threads may wait on one session: whoever loses the race must not block in recv.
-    setBlocking(fd.get(), false);
-    return fd.release();
-}
-
-Socket openLocalListener(std::uint16_t& boundPort)
-{
-    ensureSockets();
-    Held fd(::socket(AF_INET, SOCK_STREAM, 0));
-    if (!fd.valid()) {
-        throw Error(Result::eI2pError, "SAM: no listening socket");
-    }
-    quietenSignals(fd.get());
-    sockaddr_in addr{};
-    addr.sin_family = AF_INET;
-    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    if (::bind(native(fd.get()), reinterpret_cast<const sockaddr*>(&addr), sizeof(addr)) != 0
-        || ::listen(native(fd.get()), kListenBacklog) != 0) {
-        throw Error(Result::eI2pError, "SAM: could not listen for forwarded streams");
-    }
-    sockaddr_in bound{};
-    socklen_t length = sizeof(bound);
-    if (::getsockname(native(fd.get()), reinterpret_cast<sockaddr*>(&bound), &length) != 0) {
-        throw Error(Result::eI2pError, "SAM: could not read the listening port");
-    }
-    boundPort = ntohs(bound.sin_port);
-    // Several threads may wait on one session: whoever loses the race must not block in accept.
     setBlocking(fd.get(), false);
     return fd.release();
 }
@@ -747,16 +709,17 @@ struct Session::Impl {
     std::string privateKeys;
 
     mutable std::mutex mutex;
-    mutable std::mutex listenMutex;
     Held control;
-    Held forward;
-    Held listener;
     Held datagrams;
-    std::uint16_t listenPort = 0;
     std::uint16_t datagramPort = 0;
-    std::atomic<bool> listening{false};
-    std::atomic<bool> acceptStopped{false};
     std::atomic<bool> alive{false};
+
+    // One acceptor at a time: i2pd closes queued ones that wait past a few seconds.
+    std::mutex acceptMutex;
+    std::condition_variable acceptTurn;
+    Held acceptor;
+    bool acceptTaken = false;
+    bool acceptStopped = false;
 
     std::atomic<bool> stopping{false};
     std::function<void()> dropped;
@@ -787,16 +750,33 @@ struct Session::Impl {
         alive = true;
     }
 
-    void startForwarding()
+    Socket armAcceptor() const
     {
-        Held forwarder(openControlSocket(router.host, router.controlPort));
-        (void)handshake(forwarder.get());
-        (void)commandSocket(forwarder.get(),
-            "STREAM FORWARD ID=" + id + " PORT=" + std::to_string(listenPort) + " HOST="
-                + kDefaultHost + " SILENT=false\n",
-            "STREAM STATUS");
-        const std::lock_guard<std::mutex> lock(mutex);
-        forward.reset(forwarder.release());
+        Held armed(openControlSocket(router.host, router.controlPort));
+        (void)handshake(armed.get());
+        (void)commandSocket(armed.get(), "STREAM ACCEPT ID=" + id + " SILENT=false\n", "STREAM STATUS");
+        return armed.release();
+    }
+
+    void releaseTurn()
+    {
+        {
+            const std::lock_guard<std::mutex> lock(acceptMutex);
+            acceptTaken = false;
+        }
+        acceptTurn.notify_one();
+    }
+
+    void dropAcceptor()
+    {
+        const std::lock_guard<std::mutex> lock(acceptMutex);
+        acceptor.reset();
+    }
+
+    bool acceptIsStopped()
+    {
+        const std::lock_guard<std::mutex> lock(acceptMutex);
+        return acceptStopped;
     }
 
     void watchLoop()
@@ -896,56 +876,80 @@ std::unique_ptr<Stream> Session::connect(
     return std::make_unique<Stream>(stream.release());
 }
 
-void Session::listen()
-{
-    const std::lock_guard<std::mutex> lock(impl_->listenMutex);
-    if (impl_->listening) {
-        return;
-    }
-    impl_->listener.reset(openLocalListener(impl_->listenPort));
-    impl_->startForwarding();
-    impl_->listening = true;
-}
-
 void Session::stopAccepting()
 {
-    const std::lock_guard<std::mutex> lock(impl_->listenMutex);
-    impl_->acceptStopped = true;
-    if (impl_->listening) {
-        interruptSocket(impl_->listener.get());
+    {
+        const std::lock_guard<std::mutex> lock(impl_->acceptMutex);
+        impl_->acceptStopped = true;
+        if (impl_->acceptor.valid()) {
+            interruptSocket(impl_->acceptor.get());
+        }
     }
+    impl_->acceptTurn.notify_all();
 }
 
 std::unique_ptr<Stream> Session::accept(
     std::string& peerDestination, const std::chrono::milliseconds timeout)
 {
-    if (!impl_->listening) {
-        throw Error(Result::eI2pError, "SAM: accept before listen");
-    }
     if (!impl_->alive) {
         throw Error(Result::eInvalidId, "SAM: the session is down");
     }
-    if (impl_->acceptStopped) {
-        return nullptr;
-    }
-    if (!waitReadable(impl_->listener.get(), static_cast<int>(timeout.count())) || impl_->acceptStopped) {
-        return nullptr;
-    }
-    Held incoming(::accept(native(impl_->listener.get()), nullptr, nullptr));
-    if (!incoming.valid()) {
-        if (nothingToTake()) {
+    const auto deadline = std::chrono::steady_clock::now() + timeout;
+    {
+        std::unique_lock<std::mutex> lock(impl_->acceptMutex);
+        const bool turn = impl_->acceptTurn.wait_until(lock, deadline,
+            [this]() { return !impl_->acceptTaken || impl_->acceptStopped; });
+        if (!turn || impl_->acceptStopped) {
             return nullptr;
         }
-        throw Error(Result::eI2pError, "SAM: could not take a forwarded stream");
+        impl_->acceptTaken = true;
     }
-    setBlocking(incoming.get(), true);
-    // An accepted socket does not inherit this from the one that listened.
-    quietenSignals(incoming.get());
-    setSocketTimeouts(incoming.get(), kControlIoTimeoutSeconds);
-    const std::string peerLine = readLineSocket(incoming.get());
+    struct Turn {
+        Impl& impl;
+        ~Turn() { impl.releaseTurn(); }
+    } const turn{*impl_};
+
+    Socket waiting = kInvalidSocket;
+    {
+        const std::lock_guard<std::mutex> lock(impl_->acceptMutex);
+        waiting = impl_->acceptor.get();
+    }
+    if (waiting == kInvalidSocket) {
+        Held armed(impl_->armAcceptor());
+        const std::lock_guard<std::mutex> lock(impl_->acceptMutex);
+        if (impl_->acceptStopped) {
+            return nullptr;
+        }
+        impl_->acceptor.reset(armed.release());
+        waiting = impl_->acceptor.get();
+    }
+    const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(
+        deadline - std::chrono::steady_clock::now());
+    if (!waitReadable(waiting, static_cast<int>(std::max<std::int64_t>(left.count(), 0)))
+        || impl_->acceptIsStopped()) {
+        return nullptr;
+    }
+    std::string peerLine;
+    try {
+        peerLine = readLineSocket(waiting);
+    } catch (const Error&) {
+        impl_->dropAcceptor();
+        if (impl_->acceptIsStopped()) {
+            return nullptr;
+        }
+        throw;
+    }
+    Held taken;
+    {
+        const std::lock_guard<std::mutex> lock(impl_->acceptMutex);
+        taken.reset(impl_->acceptor.release());
+    }
     peerDestination = peerLine.substr(0, peerLine.find(' '));
-    setSocketTimeouts(incoming.get(), 0);
-    return std::make_unique<Stream>(incoming.release());
+    if (peerDestination.empty()) {
+        throw Error(Result::eI2pError, "SAM: an accepted stream named no peer");
+    }
+    setSocketTimeouts(taken.get(), 0);
+    return std::make_unique<Stream>(taken.release());
 }
 
 void Session::sendDatagram(const std::string& destination, const ByteView data)
