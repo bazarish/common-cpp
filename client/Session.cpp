@@ -2018,7 +2018,9 @@ void Session::registerEveryPass()
     std::vector<Bytes> handles;
     for (const auto& [peerFingerprint, contact] : contacts_) {
         if (!isBlocked(peerFingerprint) && !isSavedChat(peerFingerprint)) {
-            handles.push_back(deliveryPassHandle(passIdFor(peerFingerprint)));
+            const Bytes pass = passIdFor(peerFingerprint);
+            handles.push_back(deliveryPassHandle(pass));
+            handles.push_back(legacyDeliveryPassHandle(pass));
         }
     }
     for (std::size_t from = 0; from < handles.size(); from += kMaxPassesPerRequest) {
@@ -2956,9 +2958,13 @@ void Session::clearConnectionLog()
 std::string Session::registerPassFor(const std::string& peerFingerprint)
 {
     const Bytes pass = passIdFor(peerFingerprint);
-    const std::string handle = toBase64(deliveryPassHandle(pass));
-    client_->registerPasses({fromBase64(handle)});
-    if (pendingPassRevokes_.erase(handle) > 0) {
+    const std::vector<Bytes> handles = {deliveryPassHandle(pass), legacyDeliveryPassHandle(pass)};
+    client_->registerPasses(handles);
+    std::size_t dropped = 0;
+    for (const Bytes& handle : handles) {
+        dropped += pendingPassRevokes_.erase(toBase64(handle));
+    }
+    if (dropped > 0) {
         persistPendingRevokes();
     }
     return toBase64(pass);
@@ -2966,14 +2972,21 @@ std::string Session::registerPassFor(const std::string& peerFingerprint)
 
 void Session::revokePassFor(const std::string& peerFingerprint)
 {
-    const std::string handle = toBase64(deliveryPassHandle(passIdFor(peerFingerprint)));
+    const Bytes pass = passIdFor(peerFingerprint);
+    const std::vector<Bytes> handles = {deliveryPassHandle(pass), legacyDeliveryPassHandle(pass)};
     try {
-        client_->revokePasses({fromBase64(handle)});
-        if (pendingPassRevokes_.erase(handle) > 0) {
+        client_->revokePasses(handles);
+        std::size_t dropped = 0;
+        for (const Bytes& handle : handles) {
+            dropped += pendingPassRevokes_.erase(toBase64(handle));
+        }
+        if (dropped > 0) {
             persistPendingRevokes();
         }
     } catch (const std::exception& error) {
-        pendingPassRevokes_.insert(handle);
+        for (const Bytes& handle : handles) {
+            pendingPassRevokes_.insert(toBase64(handle));
+        }
         persistPendingRevokes();
         bazarish::log::warn("a revoked delivery pass was not dropped yet: {}", error.what());
     }

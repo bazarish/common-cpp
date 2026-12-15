@@ -39,14 +39,14 @@ try {
         Bytes{'{', ' ', '}'}));
 
     for (const char* const name : {auth::kHeaderKeys, auth::kHeaderTimestamp,
-             auth::kHeaderSignatureClassical, auth::kHeaderSignaturePq}) {
+             auth::kHeaderSignatureClassicalNext, auth::kHeaderSignaturePqNext}) {
         auth::Headers broken = headers;
         broken.erase(name);
         CHECK_THROWS(auth::verifyRequest(broken, kNow, "POST", "/v1/messaging/tokens", body));
     }
     {
         auth::Headers broken = headers;
-        std::string& sig = broken[auth::kHeaderSignaturePq];
+        std::string& sig = broken[auth::kHeaderSignaturePqNext];
         sig[0] = sig[0] == 'A' ? 'B' : 'A';
         CHECK_THROWS(auth::verifyRequest(broken, kNow, "POST", "/v1/messaging/tokens", body));
     }
@@ -80,6 +80,16 @@ try {
             auth::verifyRequest(renonced, kNow, "POST", "/v1/messaging/ack", body, cache));
         CHECK_THROWS(auth::verifyRequest(first, kNow + auth::kAuthFreshnessWindowSeconds + 1,
             "POST", "/v1/messaging/ack", body, cache));
+
+        auth::Headers oldOnly = auth::signRequest(identity, kNow, "POST", "/v1/messaging/ack", body);
+        oldOnly.erase(auth::kHeaderSignatureClassicalNext);
+        oldOnly.erase(auth::kHeaderSignaturePqNext);
+        CHECK(auth::verifyRequest(oldOnly, kNow, "POST", "/v1/messaging/ack", body, cache)
+            == identity.fingerprint());
+
+        auth::Headers spoiledNext = auth::signRequest(identity, kNow, "POST", "/v1/messaging/ack", body);
+        spoiledNext[auth::kHeaderSignatureClassicalNext] = spoiledNext.at(auth::kHeaderSignatureClassical);
+        CHECK_THROWS(auth::verifyRequest(spoiledNext, kNow, "POST", "/v1/messaging/ack", body, cache));
     }
 
     {
@@ -121,14 +131,29 @@ try {
 
     {
         const SecretBytes secret(randomBytes(32));
-        const std::string sessionId = toHex(sha256(secret.bytes())).substr(0, 32);
-        const SecretBytes key = auth::deriveSessionKey(secret, sessionId);
-        const std::string material = toHex(secret.bytes()) + "|" + sessionId + "|bazarish session v1";
-        CHECK(key.bytes() == sha256(Bytes(material.begin(), material.end())));
+        constexpr auth::HashEra kEra = auth::HashEra::eKeyDigest;
+        const std::string sessionId = auth::sessionIdOf(secret, kEra);
+        CHECK(sessionId == toHex(keyDigest(secret.bytes())).substr(0, auth::kSessionIdChars));
+        const SecretBytes key = auth::deriveSessionKey(secret, sessionId, kEra);
+        CHECK(key.bytes()
+            == hkdfSha256(secret.bytes(), Bytes(sessionId.begin(), sessionId.end()), "bazarish session v2", 32));
 
-        CHECK(auth::deriveSessionKey(secret, sessionId) == key);
-        CHECK(!(auth::deriveSessionKey(SecretBytes(randomBytes(32)), sessionId) == key));
-        CHECK(!(auth::deriveSessionKey(secret, "00000000000000000000000000000000") == key));
+        CHECK(auth::deriveSessionKey(secret, sessionId, kEra) == key);
+        CHECK(!(auth::deriveSessionKey(SecretBytes(randomBytes(32)), sessionId, kEra) == key));
+        CHECK(!(auth::deriveSessionKey(secret, "00000000000000000000000000000000", kEra) == key));
+
+        {
+            const std::string oldId = auth::sessionIdOf(secret, auth::HashEra::eSha256);
+            CHECK(oldId == toHex(sha256(secret.bytes())).substr(0, auth::kSessionIdChars));
+            const SecretBytes oldKey = auth::deriveSessionKey(secret, oldId, auth::HashEra::eSha256);
+            const std::string material = toHex(secret.bytes()) + "|" + oldId + "|bazarish session v1";
+            CHECK(oldKey.bytes() == sha256(Bytes(material.begin(), material.end())));
+            const auth::Headers oldMac = auth::macRequest(auth::sessionHandle(secret, 1), oldKey, 1, kNow,
+                "POST", "/v1/messaging/ack", body, auth::HashEra::eSha256);
+            CHECK(auth::verifyMac(oldMac, oldKey, kNow, "POST", "/v1/messaging/ack", body, auth::HashEra::eSha256)
+                == 1);
+            CHECK_THROWS(auth::verifyMac(oldMac, oldKey, kNow, "POST", "/v1/messaging/ack", body, kEra));
+        }
 
         const std::string handle1 = auth::sessionHandle(secret, 1);
         const std::string handle2 = auth::sessionHandle(secret, 2);
@@ -138,35 +163,35 @@ try {
 
         constexpr std::uint64_t kSeq = 7;
         const auth::Headers maced = auth::macRequest(
-            auth::sessionHandle(secret, kSeq), key, kSeq, kNow, "POST", "/v1/messaging/ack", body);
+            auth::sessionHandle(secret, kSeq), key, kSeq, kNow, "POST", "/v1/messaging/ack", body, kEra);
         CHECK(auth::hasSessionHeaders(maced));
         CHECK(!auth::hasSessionHeaders(
             auth::signRequest(identity, kNow, "POST", "/v1/messaging/ack", body)));
-        CHECK(auth::verifyMac(maced, key, kNow, "POST", "/v1/messaging/ack", body)
+        CHECK(auth::verifyMac(maced, key, kNow, "POST", "/v1/messaging/ack", body, kEra)
             == kSeq);
 
-        CHECK_THROWS(auth::verifyMac(maced, key, kNow, "GET", "/v1/messaging/ack", body));
+        CHECK_THROWS(auth::verifyMac(maced, key, kNow, "GET", "/v1/messaging/ack", body, kEra));
         CHECK_THROWS(
-            auth::verifyMac(maced, key, kNow, "POST", "/v1/messaging/pending", body));
+            auth::verifyMac(maced, key, kNow, "POST", "/v1/messaging/pending", body, kEra));
         CHECK_THROWS(auth::verifyMac(
-            maced, key, kNow, "POST", "/v1/messaging/ack", Bytes{'x'}));
-        CHECK_THROWS(auth::verifyMac(maced, auth::deriveSessionKey(SecretBytes(randomBytes(32)), sessionId),
-            kNow, "POST", "/v1/messaging/ack", body));
+            maced, key, kNow, "POST", "/v1/messaging/ack", Bytes{'x'}, kEra));
+        CHECK_THROWS(auth::verifyMac(maced, auth::deriveSessionKey(SecretBytes(randomBytes(32)), sessionId, kEra),
+            kNow, "POST", "/v1/messaging/ack", body, kEra));
 
         {
             auth::Headers renumbered = maced;
             renumbered[auth::kHeaderSeq] = std::to_string(kSeq + 1);
             CHECK_THROWS(
-                auth::verifyMac(renumbered, key, kNow, "POST", "/v1/messaging/ack", body));
+                auth::verifyMac(renumbered, key, kNow, "POST", "/v1/messaging/ack", body, kEra));
         }
 
         CHECK(auth::verifyMac(maced, key, kNow + auth::kAuthFreshnessWindowSeconds, "POST",
-                  "/v1/messaging/ack", body)
+                  "/v1/messaging/ack", body, kEra)
             == kSeq);
         CHECK_THROWS(auth::verifyMac(maced, key, kNow + auth::kAuthFreshnessWindowSeconds + 1,
-            "POST", "/v1/messaging/ack", body));
+            "POST", "/v1/messaging/ack", body, kEra));
         CHECK_THROWS(auth::verifyMac(maced, key, kNow - auth::kAuthFreshnessWindowSeconds - 1,
-            "POST", "/v1/messaging/ack", body));
+            "POST", "/v1/messaging/ack", body, kEra));
 
         {
             auth::Headers broken = maced;
@@ -179,25 +204,25 @@ try {
             auth::Headers broken = maced;
             broken.erase(name);
             CHECK_THROWS(
-                auth::verifyMac(broken, key, kNow, "POST", "/v1/messaging/ack", body));
+                auth::verifyMac(broken, key, kNow, "POST", "/v1/messaging/ack", body, kEra));
         }
         {
             auth::Headers trailing = maced;
             trailing[auth::kHeaderTimestamp] += "x";
-            CHECK_THROWS(auth::verifyMac(trailing, key, kNow, "POST", "/v1/messaging/ack", body));
+            CHECK_THROWS(auth::verifyMac(trailing, key, kNow, "POST", "/v1/messaging/ack", body, kEra));
             auth::Headers lowest = maced;
             lowest[auth::kHeaderTimestamp] = std::to_string(std::numeric_limits<std::int64_t>::min());
-            CHECK_THROWS(auth::verifyMac(lowest, key, kNow, "POST", "/v1/messaging/ack", body));
+            CHECK_THROWS(auth::verifyMac(lowest, key, kNow, "POST", "/v1/messaging/ack", body, kEra));
             auth::Headers seqTail = maced;
             seqTail[auth::kHeaderSeq] += " ";
-            CHECK_THROWS(auth::verifyMac(seqTail, key, kNow, "POST", "/v1/messaging/ack", body));
+            CHECK_THROWS(auth::verifyMac(seqTail, key, kNow, "POST", "/v1/messaging/ack", body, kEra));
         }
         {
             auth::Headers broken = maced;
             std::string& mac = broken[auth::kHeaderMac];
             mac[0] = mac[0] == 'a' ? 'b' : 'a';
             CHECK_THROWS(
-                auth::verifyMac(broken, key, kNow, "POST", "/v1/messaging/ack", body));
+                auth::verifyMac(broken, key, kNow, "POST", "/v1/messaging/ack", body, kEra));
         }
     }
 
@@ -210,7 +235,7 @@ try {
         CHECK_THROWS(
             auth::authorizeRequest(signedHeaders, kNow, "GET", "/healthz", Bytes{}, {}, cache));
         auth::Headers tampered = signedHeaders;
-        std::string& sig = tampered[auth::kHeaderSignatureClassical];
+        std::string& sig = tampered[auth::kHeaderSignatureClassicalNext];
         sig[0] = sig[0] == 'A' ? 'B' : 'A';
         CHECK_THROWS(auth::authorizeRequest(
             tampered, kNow, "GET", "/healthz", Bytes{}, {identity.fingerprint()}, cache));

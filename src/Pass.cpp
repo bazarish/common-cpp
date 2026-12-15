@@ -25,6 +25,14 @@ Bytes deliveryPassHandle(const Bytes& pass)
     if (pass.size() != kDeliveryPassSize) {
         throw std::invalid_argument("delivery pass has wrong size");
     }
+    return keyDigest(pass);
+}
+
+Bytes legacyDeliveryPassHandle(const Bytes& pass)
+{
+    if (pass.size() != kDeliveryPassSize) {
+        throw std::invalid_argument("delivery pass has wrong size");
+    }
     return sha256(pass);
 }
 

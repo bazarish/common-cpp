@@ -46,6 +46,7 @@ try {
         const tunnel::Hello opened = tunnel::openHello(frame, serverSealing);
         CHECK(opened.secret == hello.secret);
         CHECK(opened.replyKeyDer == hello.replyKeyDer);
+        CHECK(opened.era == auth::HashEra::eKeyDigest);
         CHECK(auth::verifyRequest(opened.signature, kNow, tunnel::kHelloMethod,
                   tunnel::kHelloPath, tunnel::helloSigned(opened.secret, server).bytes())
             == user.fingerprint());
@@ -61,19 +62,29 @@ try {
         const Bytes welcome
             = tunnel::sealWelcome({kNow + 3600}, Key::fromPublicDer(opened.replyKeyDer));
         CHECK(tunnel::openWelcome(welcome, replyKey).expiresUnix == kNow + 3600);
+        CHECK(tunnel::openWelcome(welcome, replyKey).era == auth::HashEra::eKeyDigest);
+        CHECK(tunnel::openWelcome(tunnel::sealWelcome({kNow, auth::HashEra::eSha256}, Key::fromPublicDer(opened.replyKeyDer)),
+                  replyKey)
+                  .era
+            == auth::HashEra::eSha256);
         CHECK_THROWS(tunnel::openWelcome(welcome, stranger));
     }
 
     {
         const SecretBytes secret(randomBytes(32));
-        const std::string sessionId = toHex(sha256(secret.bytes())).substr(0, 32);
-        const SecretBytes key = tunnel::deriveTunnelKey(secret, sessionId);
-        CHECK(!(key == auth::deriveSessionKey(secret, sessionId)));
-        const std::string material = toHex(secret.bytes()) + "|" + sessionId + "|bazarish tunnel v1";
-        CHECK(key.bytes() == sha256(Bytes(material.begin(), material.end())));
+        constexpr auth::HashEra kEra = auth::HashEra::eKeyDigest;
+        const std::string sessionId = auth::sessionIdOf(secret, kEra);
+        const SecretBytes key = tunnel::deriveTunnelKey(secret, sessionId, kEra);
+        CHECK(!(key == auth::deriveSessionKey(secret, sessionId, kEra)));
+        CHECK(key.bytes()
+            == hkdfSha256(secret.bytes(), Bytes(sessionId.begin(), sessionId.end()), "bazarish tunnel v2", kAeadKeyBytes));
         CHECK(key.size() == kAeadKeyBytes);
-        CHECK(tunnel::deriveTunnelKey(secret, sessionId) == key);
-        CHECK(!(tunnel::deriveTunnelKey(SecretBytes(randomBytes(32)), sessionId) == key));
+        CHECK(tunnel::deriveTunnelKey(secret, sessionId, kEra) == key);
+        CHECK(!(tunnel::deriveTunnelKey(SecretBytes(randomBytes(32)), sessionId, kEra) == key));
+        const std::string oldId = auth::sessionIdOf(secret, auth::HashEra::eSha256);
+        const std::string material = toHex(secret.bytes()) + "|" + oldId + "|bazarish tunnel v1";
+        CHECK(tunnel::deriveTunnelKey(secret, oldId, auth::HashEra::eSha256).bytes()
+            == sha256(Bytes(material.begin(), material.end())));
 
         const SecretBytes payload = tunnel::encodeRequest(sampleRequest());
         const std::string handle = auth::sessionHandle(secret, 1);
@@ -115,7 +126,8 @@ try {
 
     {
         const SecretBytes secret(randomBytes(32));
-        const SecretBytes key = tunnel::deriveTunnelKey(secret, "0123456789abcdef0123456789abcdef");
+        const SecretBytes key
+            = tunnel::deriveTunnelKey(secret, "0123456789abcdef0123456789abcdef", auth::HashEra::eKeyDigest);
         const std::string handle = auth::sessionHandle(secret, 1);
         std::set<std::size_t> sizes;
         for (const std::size_t bodyLength : {std::size_t{0}, std::size_t{1}, std::size_t{50}}) {

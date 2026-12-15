@@ -49,14 +49,20 @@ const char* const kHeaderSignatureClassical = "X-Bazarish-Sig-Classical";
 const char* const kHeaderSignaturePq = "X-Bazarish-Sig-Pq";
 const char* const kHeaderNonce = "X-Bazarish-Nonce";
 const char* const kHeaderDevice = "X-Bazarish-Device";
+const char* const kHeaderSignatureClassicalNext = "X-Bazarish-Sig-Classical-2";
+const char* const kHeaderSignaturePqNext = "X-Bazarish-Sig-Pq-2";
 
 namespace {
 
+constexpr char kSessionKeyInfo[] = "bazarish session v2";
+constexpr std::size_t kSessionKeyBytes = 32;
+
 std::string canonicalFromDigest(const std::int64_t timestamp, const std::string& method,
-    const std::string& target, const std::string& bodySha256Hex)
+    const std::string& target, const Bytes& body, const HashEra era)
 {
-    return "v1\n" + std::to_string(timestamp) + "\n" + method + "\n" + target + "\n"
-        + bodySha256Hex + "\n";
+    const bool keyed = era == HashEra::eKeyDigest;
+    return std::string(keyed ? "v2" : "v1") + "\n" + std::to_string(timestamp) + "\n" + method + "\n" + target
+        + "\n" + toHex(keyed ? keyDigest(body) : sha256(body)) + "\n";
 }
 
 std::int64_t freshTimestamp(const Headers& headers, const std::int64_t now)
@@ -72,29 +78,40 @@ std::int64_t freshTimestamp(const Headers& headers, const std::int64_t now)
 }  // namespace
 
 std::string makeCanonicalString(const std::int64_t timestamp, const std::string& method,
-    const std::string& target, const Bytes& body)
+    const std::string& target, const Bytes& body, const HashEra era)
 {
-    return canonicalFromDigest(timestamp, method, target, toHex(sha256(body)));
+    return canonicalFromDigest(timestamp, method, target, body, era);
 }
 
 namespace {
 
-std::string signatureCanonical(const std::int64_t timestamp, const std::string& method,
-    const std::string& target, const std::string& bodySha256Hex, const std::string& nonce)
+Bytes signatureCanonical(const std::int64_t timestamp, const std::string& method,
+    const std::string& target, const Bytes& body, const std::string& nonce, const HashEra era)
 {
-    return canonicalFromDigest(timestamp, method, target, bodySha256Hex) + nonce + "\n";
+    const std::string canonical = canonicalFromDigest(timestamp, method, target, body, era) + nonce + "\n";
+    return Bytes(canonical.begin(), canonical.end());
 }
 
 std::string macCanonical(const std::int64_t timestamp, const std::string& method,
-    const std::string& target, const Bytes& body, const std::uint64_t seq)
+    const std::string& target, const Bytes& body, const std::uint64_t seq, const HashEra era)
 {
-    return makeCanonicalString(timestamp, method, target, body) + std::to_string(seq) + "\n";
+    return makeCanonicalString(timestamp, method, target, body, era) + std::to_string(seq) + "\n";
 }
 
 }  // namespace
 
-SecretBytes deriveSessionKey(const SecretBytes& secret, const std::string& sessionId)
+std::string sessionIdOf(const SecretBytes& secret, const HashEra era)
 {
+    return toHex(era == HashEra::eKeyDigest ? keyDigest(secret.bytes()) : sha256(secret.bytes()))
+        .substr(0, kSessionIdChars);
+}
+
+SecretBytes deriveSessionKey(const SecretBytes& secret, const std::string& sessionId, const HashEra era)
+{
+    if (era == HashEra::eKeyDigest) {
+        return SecretBytes(hkdfSha256(secret.bytes(), Bytes(sessionId.begin(), sessionId.end()),
+            kSessionKeyInfo, kSessionKeyBytes));
+    }
     return SecretBytes(sha256(secretHexLine(secret, "|" + sessionId + "|bazarish session v1").bytes()));
 }
 
@@ -105,14 +122,14 @@ std::string sessionHandle(const SecretBytes& secret, const std::uint64_t seq)
 
 Headers macRequest(const std::string& handle, const SecretBytes& sessionKey, const std::uint64_t seq,
     const std::int64_t timestamp, const std::string& method, const std::string& target,
-    const Bytes& body)
+    const Bytes& body, const HashEra era)
 {
     Headers headers;
     headers[kHeaderSession] = handle;
     headers[kHeaderSeq] = std::to_string(seq);
     headers[kHeaderTimestamp] = std::to_string(timestamp);
     headers[kHeaderMac]
-        = bazarish::service::hmacSha256Hex(sessionKey, macCanonical(timestamp, method, target, body, seq));
+        = bazarish::service::hmacSha256Hex(sessionKey, macCanonical(timestamp, method, target, body, seq, era));
     return headers;
 }
 
@@ -123,12 +140,12 @@ bool hasSessionHeaders(const Headers& headers)
 }
 
 std::uint64_t verifyMac(const Headers& headers, const SecretBytes& sessionKey, const std::int64_t now,
-    const std::string& method, const std::string& target, const Bytes& body)
+    const std::string& method, const std::string& target, const Bytes& body, const HashEra era)
 {
     const std::int64_t timestamp = freshTimestamp(headers, now);
     const auto seq = decimalHeader<std::uint64_t>(headers, kHeaderSeq);
     const std::string expected
-        = bazarish::service::hmacSha256Hex(sessionKey, macCanonical(timestamp, method, target, body, seq));
+        = bazarish::service::hmacSha256Hex(sessionKey, macCanonical(timestamp, method, target, body, seq, era));
     const std::string presented = requireHeader(headers, kHeaderMac);
     if (expected.size() != presented.size()
         || CRYPTO_memcmp(expected.data(), presented.data(), expected.size()) != 0) {
@@ -143,14 +160,15 @@ Headers signedWith(const Identity& identity, const std::int64_t timestamp,
     const std::string& method, const std::string& target, const Bytes& body)
 {
     const std::string nonce = toBase64(randomBytes(kAuthNonceBytes));
-    const std::string canonical
-        = signatureCanonical(timestamp, method, target, toHex(sha256(body)), nonce);
-    const Bytes canonicalBytes(canonical.begin(), canonical.end());
+    const Bytes legacy = signatureCanonical(timestamp, method, target, body, nonce, HashEra::eSha256);
+    const Bytes keyed = signatureCanonical(timestamp, method, target, body, nonce, HashEra::eKeyDigest);
     Headers headers;
     headers[kHeaderTimestamp] = std::to_string(timestamp);
     headers[kHeaderNonce] = nonce;
-    headers[kHeaderSignatureClassical] = toBase64(sign(identity.classical(), canonicalBytes));
-    headers[kHeaderSignaturePq] = toBase64(sign(identity.pq(), canonicalBytes));
+    headers[kHeaderSignatureClassical] = toBase64(sign(identity.classical(), legacy));
+    headers[kHeaderSignaturePq] = toBase64(sign(identity.pq(), legacy));
+    headers[kHeaderSignatureClassicalNext] = toBase64(sign(identity.classical(), keyed));
+    headers[kHeaderSignaturePqNext] = toBase64(sign(identity.pq(), keyed));
     return headers;
 }
 
@@ -179,18 +197,28 @@ Headers signDeviceRequest(const DeviceCredential& credential, const std::int64_t
 
 namespace {
 
-Bytes signedCanonical(const Headers& headers, const std::int64_t now, const std::string& method,
+struct Presented {
+    Bytes canonical;
+    Bytes classical;
+    Bytes pq;
+};
+
+// TEMP until 2026-12-25: a signer from before keyDigest sends only the SHA-256 signature.
+Presented presented(const Headers& headers, const std::int64_t now, const std::string& method,
     const std::string& target, const Bytes& body)
 {
-    const std::string canonical = signatureCanonical(freshTimestamp(headers, now), method, target,
-        toHex(sha256(body)), requireHeader(headers, kHeaderNonce));
-    return Bytes(canonical.begin(), canonical.end());
+    const bool keyed = headers.find(kHeaderSignatureClassicalNext) != headers.end()
+        || headers.find(kHeaderSignaturePqNext) != headers.end();
+    return Presented{signatureCanonical(freshTimestamp(headers, now), method, target, body,
+                         requireHeader(headers, kHeaderNonce), keyed ? HashEra::eKeyDigest : HashEra::eSha256),
+        fromBase64(requireHeader(headers, keyed ? kHeaderSignatureClassicalNext : kHeaderSignatureClassical)),
+        fromBase64(requireHeader(headers, keyed ? kHeaderSignaturePqNext : kHeaderSignaturePq))};
 }
 
 std::string verifiedSigner(const Headers& headers, const std::int64_t now,
     const std::string& method, const std::string& target, const Bytes& body)
 {
-    const Bytes canonicalBytes = signedCanonical(headers, now, method, target, body);
+    const Presented signature = presented(headers, now, method, target, body);
     const Bytes keysRaw = fromBase64(requireHeader(headers, kHeaderKeys));
     const nlohmann::json keys = parseJson(keysRaw);
     const Bytes classicalDer = fromBase64(keys.at("c").get<std::string>());
@@ -204,11 +232,10 @@ std::string verifiedSigner(const Headers& headers, const std::int64_t now,
     if (!pq.isA(kPqSigningAlgorithm)) {
         throw std::runtime_error("auth pq key is not ML-DSA-65");
     }
-    if (!verify(classical, canonicalBytes,
-            fromBase64(requireHeader(headers, kHeaderSignatureClassical)))) {
+    if (!verify(classical, signature.canonical, signature.classical)) {
         throw std::runtime_error("auth classical signature verification failed");
     }
-    if (!verify(pq, canonicalBytes, fromBase64(requireHeader(headers, kHeaderSignaturePq)))) {
+    if (!verify(pq, signature.canonical, signature.pq)) {
         throw std::runtime_error("auth pq signature verification failed");
     }
     return hybridFingerprint(classicalDer, pqDer);
@@ -281,11 +308,10 @@ DeviceCaller verifyDeviceRequest(const Headers& headers, const std::int64_t now,
     const std::string& method, const std::string& target, const Bytes& body,
     ReplayCache& replayCache)
 {
-    const Bytes canonicalBytes = signedCanonical(headers, now, method, target, body);
+    const Presented signature = presented(headers, now, method, target, body);
     Bytes certDer = fromBase64(requireHeader(headers, kHeaderDevice));
     const DeviceCertificate cert = DeviceCertificate::verify(certDer);
-    cert.requireSigned(canonicalBytes, fromBase64(requireHeader(headers, kHeaderSignatureClassical)),
-        fromBase64(requireHeader(headers, kHeaderSignaturePq)));
+    cert.requireSigned(signature.canonical, signature.classical, signature.pq);
     requireFirstUse(headers, now, replayCache);
     return DeviceCaller{cert.root, cert.device, cert.role, std::move(certDer)};
 }

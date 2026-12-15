@@ -14,4 +14,7 @@ Bytes deliveryPass(const Bytes& deliverySecret, const std::string& peerFingerpri
 
 Bytes deliveryPassHandle(const Bytes& pass);
 
+// TEMP until 2026-12-25: the SHA-256 handle a server from before keyDigest looks a pass up by.
+Bytes legacyDeliveryPassHandle(const Bytes& pass);
+
 }  // namespace bazarish

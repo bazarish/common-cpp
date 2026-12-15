@@ -55,7 +55,6 @@ constexpr int kOutboundReadySeconds = 180;
 constexpr int kFacadeDialSeconds = 60;
 constexpr auto kKeptStreamIdleSeconds = std::chrono::seconds(60);
 constexpr std::size_t kSessionSecretBytes = 32;
-constexpr std::size_t kSessionIdChars = 32;
 // Until the link or the facade's lease set changes, asking again meets the same silence.
 constexpr std::int64_t kSilenceStandOffSeconds = 60;
 
@@ -302,10 +301,10 @@ bool ApiClient::ensureSessionLocked(Tunnel& tunnel)
                 tunnel.lastError);
             return false;
         }
-        const std::string sessionId
-            = toHex(sha256(hello.secret.bytes())).substr(0, kSessionIdChars);
-        tunnel.sessionKey = auth::deriveSessionKey(hello.secret, sessionId);
-        tunnel.tunnelKey = bazarish::tunnel::deriveTunnelKey(hello.secret, sessionId);
+        const std::string sessionId = auth::sessionIdOf(hello.secret, welcome.era);
+        tunnel.sessionKey = auth::deriveSessionKey(hello.secret, sessionId, welcome.era);
+        tunnel.tunnelKey = bazarish::tunnel::deriveTunnelKey(hello.secret, sessionId, welcome.era);
+        tunnel.era = welcome.era;
         tunnel.sessionSecret = std::move(hello.secret);
         tunnel.sessionUntil = welcome.expiresUnix;
         tunnel.sessionSeq = 0;
@@ -731,7 +730,7 @@ ApiResponse ApiClient::send(const std::string& method, const std::string& path,
         const std::uint64_t seq = tunnel.sessionSeq + 1;
         const auth::Headers mac = auth::macRequest(auth::sessionHandle(tunnel.sessionSecret, seq),
             tunnel.sessionKey, seq, nowSeconds(), method, query.empty() ? path : path + "?" + query,
-            body.bytes());
+            body.bytes(), tunnel.era);
         return std::map<std::string, std::string>(mac.begin(), mac.end());
     };
     const bool quietOnSuccess = path == kEventsPath;
