@@ -1014,6 +1014,7 @@ void Session::connectServer(const ServerEndpoint& endpoint)
         client_->onDeviceRevoked([revoked = revokedWatch_]() { revoked->revoked(); });
         stopCourier();
     }
+    client_->liftStandOff();
     persistMeta();
 }
 
