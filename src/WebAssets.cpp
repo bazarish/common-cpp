@@ -38,7 +38,7 @@ WebAssets::File loadFile(const std::filesystem::path& path, const std::string& c
     std::string body = readFileText(path);
     const Bytes bytes(body.begin(), body.end());
     std::string etag = "\"";
-    etag += toHex(sha256(bytes));
+    etag += toHex(keyDigest(bytes));
     etag += '"';
     return {std::move(body), contentType, std::move(etag)};
 }

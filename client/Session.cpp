@@ -547,7 +547,7 @@ bool isCallMark(const std::string& mark)
 std::string callRecordId(const std::string& callId)
 {
     const std::string seed = std::string(kTypeCallRecord) + ":" + callId;
-    return toHex(sha256(Bytes(seed.begin(), seed.end()))).substr(0, 2 * kMessageIdBytes);
+    return toHex(keyDigest(Bytes(seed.begin(), seed.end()))).substr(0, 2 * kMessageIdBytes);
 }
 
 // DeviceSync.md: a file goes with its bytes or its torrent; a video torrent stays on this device.

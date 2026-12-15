@@ -300,7 +300,7 @@ CheckedListing checkListing(const Bytes& wire, const registry::OwnerKey& registr
         throw BadListing("a listing's signature does not hold");
     }
     checked.wire = wire;
-    checked.hash = sha256(wire);
+    checked.hash = keyDigest(wire);
     checked.fingerprintRaw = registry::keyIdOf(key);
     checked.fingerprint = toBase32(checked.fingerprintRaw);
     checked.pow = powDigest(checked.fingerprintRaw, nonce);
