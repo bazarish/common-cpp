@@ -8,7 +8,7 @@
 
 namespace bazarish::registry {
 
-// RFC 9162 2.1 Merkle tree over SHA-256.
+// RFC 9162 2.1 Merkle tree over keyDigest (SHA-256 XOR SHA3-256).
 Bytes logLeafHash(const Bytes& entry);
 
 class MerkleLog {

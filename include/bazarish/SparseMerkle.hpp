@@ -15,7 +15,7 @@ namespace bazarish::registry {
 inline constexpr std::size_t kSparseDepth = 256;
 inline constexpr std::size_t kSparseKeyBytes = kSparseDepth / 8;
 
-// SHA-256(0x00 || key || leaf).
+// keyDigest(0x00 || key || leaf).
 Bytes sparseLeafHash(const Bytes& key, const Bytes& leaf);
 const Bytes& sparseEmptyHash(std::size_t height);
 

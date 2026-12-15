@@ -89,7 +89,7 @@ Bytes slotKey(const SlotRef& slot)
 {
     Bytes input = textBytes(kStateKeyLabel);
     append(input, slotBytes(slot));
-    return sha256(input);
+    return keyDigest(input);
 }
 
 NameSlot deriveSlot(const AliasQuery& query)
@@ -102,7 +102,7 @@ NameSlot deriveSlot(const AliasQuery& query)
     Bytes slotInput = textBytes(kSlotLabel);
     slotInput.push_back(length);
     append(slotInput, s.bytes());
-    SlotRef slot{length, sha256(slotInput)};
+    SlotRef slot{length, keyDigest(slotInput)};
 
     const SecretBytes bindingSource
         = word.empty() ? s : nameHash(name + kAliasWordSeparator + word);

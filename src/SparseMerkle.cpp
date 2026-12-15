@@ -25,7 +25,7 @@ Bytes nodeHash(const Bytes& left, const Bytes& right)
     input[0] = kNodePrefix;
     std::copy(left.begin(), left.end(), input.begin() + 1);
     std::copy(right.begin(), right.end(), input.begin() + 1 + static_cast<std::ptrdiff_t>(left.size()));
-    return bazarish::sha256(input);
+    return bazarish::keyDigest(input);
 }
 
 bool bitAt(const Bytes& bits, const std::size_t index)
@@ -91,7 +91,7 @@ Bytes foldUp(const Bytes& key, const Bytes& leafHash, const std::size_t depth)
 std::array<Bytes, kSparseDepth + 1> emptyHashes()
 {
     std::array<Bytes, kSparseDepth + 1> out;
-    out[0] = bazarish::sha256(Bytes{kEmptyPrefix});
+    out[0] = bazarish::keyDigest(Bytes{kEmptyPrefix});
     for (std::size_t height = 1; height <= kSparseDepth; ++height) {
         out[height] = nodeHash(out[height - 1], out[height - 1]);
     }
@@ -109,7 +109,7 @@ Bytes sparseLeafHash(const Bytes& key, const Bytes& leaf)
     input[0] = kLeafPrefix;
     std::copy(key.begin(), key.end(), input.begin() + 1);
     std::copy(leaf.begin(), leaf.end(), input.begin() + 1 + static_cast<std::ptrdiff_t>(key.size()));
-    return sha256(input);
+    return keyDigest(input);
 }
 
 const Bytes& sparseEmptyHash(const std::size_t height)

@@ -419,7 +419,7 @@ SignedHead decodeSignedHead(const Bytes& bytes)
 
 Bytes headHash(const SignedHead& head)
 {
-    return sha256(head.head);
+    return keyDigest(head.head);
 }
 
 Bytes cellIdOf(const Cell& cell)

@@ -20,7 +20,7 @@ Bytes nodeHash(const Bytes& left, const Bytes& right)
     input[0] = kNodePrefix;
     std::copy(left.begin(), left.end(), input.begin() + 1);
     std::copy(right.begin(), right.end(), input.begin() + 1 + static_cast<std::ptrdiff_t>(left.size()));
-    return bazarish::sha256(input);
+    return bazarish::keyDigest(input);
 }
 
 std::uint64_t split(const std::uint64_t n)
@@ -42,7 +42,7 @@ Bytes logLeafHash(const Bytes& entry)
     Bytes input(1 + entry.size());
     input[0] = kLeafPrefix;
     std::copy(entry.begin(), entry.end(), input.begin() + 1);
-    return sha256(input);
+    return keyDigest(input);
 }
 
 void MerkleLog::append(const Bytes& entry)
@@ -99,7 +99,7 @@ Bytes MerkleLog::root(const std::uint64_t treeSize) const
         throw std::out_of_range("the log is shorter than that");
     }
     if (treeSize == 0) {
-        return sha256({});
+        return keyDigest({});
     }
     return rangeHash(0, treeSize);
 }

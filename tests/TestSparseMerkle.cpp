@@ -63,9 +63,9 @@ SparseTree vectorTree()
 // Root and proofs against an independent implementation of the definition.
 void checkVectors()
 {
-    CHECK(toHex(SparseTree().root()) == "9b97517f25140762b9e187bae23a31ab78a4230354dece720bbbefcfce8de5a0");
+    CHECK(toHex(SparseTree().root()) == "36fdf8ec57973a89e5566cb12a2e4938a7800733a3f5e04a47bc40d1918839d9");
     const SparseTree tree = vectorTree();
-    CHECK(toHex(tree.root()) == "744a4425ebc0ff3b796e4a6443e7c0fe2c360940f510d962176a2d26d47c1c54");
+    CHECK(toHex(tree.root()) == "42b1cb5253b6a7b0ff1474dbea1eacce2568767514e78d83ba498ce45f3236a8");
     const std::vector<Bytes> keys = vectorKeys();
     std::vector<Bytes> proved(keys.begin(), keys.begin() + 3);
     proved.push_back(textHash("absent"));
@@ -77,7 +77,7 @@ void checkVectors()
             digest.update(sibling);
         }
     }
-    CHECK(toHex(digest.digest()) == "ffb2f8320dd9e1d6584997475545aa0fa65f1778afa0d3f58dc24bc3093bbbd2");
+    CHECK(toHex(digest.digest()) == "bb0f8ae3c029a2c98179bf0a4f7e9a31bbcc19c7477979c4e4978865385e2e8f");
 }
 
 void checkProofs()

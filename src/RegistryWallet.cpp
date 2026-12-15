@@ -361,7 +361,7 @@ DepositView RegistryWallet::openDeposit()
         throw RegistryRefused("LIMIT", "a wallet holds at most " + std::to_string(kMaxDeposits) + " deposits", nullptr);
     }
     const Bytes claimSecret = randomBytes(kClaimSecretBytes);
-    const Bytes claim = sha256(claimSecret);
+    const Bytes claim = keyDigest(claimSecret);
     const std::uint64_t nonce = solvePuzzle(claim, kDepositPuzzleBits, link_.puzzleThreads);
     const Bytes opId = randomBytes(kOpIdBytes);
     state_["deposits"].push_back({{"claimSecret", binary(claimSecret)}, {"opId", binary(opId)}});

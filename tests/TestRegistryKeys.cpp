@@ -32,12 +32,12 @@ void checkSlotVectors()
 {
     const NameSlot plain = deriveSlot(AliasQuery{"Alice"});
     CHECK(plain.slot.length == 5);
-    CHECK(toHex(plain.slot.id) == "fab2737c256b7621b3d1826fad2aed6083d3d304cd2c968a4a06294d87e1faee");
-    CHECK(toHex(plain.bindingKey.bytes()) == "8d36c41944b43a007ba3dacb1c08d13acf1132a570cc085c6944d71adf798be8");
+    CHECK(toHex(plain.slot.id) == "ba3ffd7b9b0125b09cf62ff78564d3aad742dc62e7b6fc9d641d3aac6f8b1420");
+    CHECK(toHex(plain.bindingKey.bytes()) == "daf52cf1ebfe0ff63faf63e658567c426e0588bb3dd6cf0ac888d4a5714f80b0");
 
     const NameSlot worded = deriveSlot(AliasQuery{"alice", "Blue"});
     CHECK(worded.slot == plain.slot);
-    CHECK(toHex(worded.bindingKey.bytes()) == "56315ea5cec390ff30a8d5daa031d303f257e878316b9daabad4a717ef0c0bb0");
+    CHECK(toHex(worded.bindingKey.bytes()) == "a21efd4031d940def54aa8a55a81f9389e2c452a880efbb617509ed612e68509");
 
     CHECK(deriveSlot(AliasQuery{"alicf"}).slot != plain.slot);
     CHECK_THROWS(deriveSlot(AliasQuery{"al ce"}));
@@ -49,7 +49,7 @@ void checkOwnerKeys()
     const SlotRef slot = deriveSlot(AliasQuery{"alice"}).slot;
     const Identity owner = ownerIdentity(vectorSeed(), slot, kVectorCounter);
     CHECK(toHex(rawEd25519(owner.classical().publicDer()))
-        == "33805ff85b245389fffd520f37cda85a5dc23d38ca5ba8afa6dbb1e4afbbc10e");
+        == "881c5e5251dc8101d3f9baeb7588b20632afe178679ec322dfaae16b5b2b159c");
     CHECK(owner.pq().isA(kPqSigningAlgorithm));
 
     const Identity again = ownerIdentity(vectorSeed(), slot, kVectorCounter);

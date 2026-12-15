@@ -106,7 +106,7 @@ ChannelAnswer decodeChannelAnswer(const Bytes& bytes)
 
 Bytes opHash(const std::string& op, const nlohmann::json& body)
 {
-    return sha256(canonicalCbor({{"op", op}, {"body", body}}));
+    return keyDigest(canonicalCbor({{"op", op}, {"body", body}}));
 }
 
 Bytes channelKid(const Bytes& channelPublicDer)
