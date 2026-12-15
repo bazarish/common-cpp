@@ -55,6 +55,8 @@ constexpr std::int64_t kAfterFetchSeedMs = 5 * 60 * 1000;
 constexpr std::int64_t kSeedPastUploadMs = 5 * 60 * 1000;
 // i2pd dials a ticket's peers once, as it would a tracker's answer; the ticket is asked again this often.
 constexpr std::int64_t kRedialMs = 30 * 1000;
+// i2pd keeps a peer that gives nothing for as long as keep-alives flow, so silence counts as no peer.
+constexpr std::int64_t kStalledMs = 60 * 1000;
 constexpr std::chrono::seconds kDataCheckEvery{60};
 #if defined(__linux__)
 // The weakest nice value Linux gives.
@@ -617,6 +619,8 @@ struct TorrentShelf::Entry {
     std::int64_t addedAtMs = 0;
     std::int64_t dialedAtMs = 0;
     std::int64_t askedAtMs = 0;
+    std::uint64_t gotBytes = 0;
+    std::int64_t movedAtMs = 0;
     Bytes have;
     std::int64_t haveSavedAtMs = 0;
     bazarish::i2p::TorrentState state;
@@ -1154,7 +1158,12 @@ void TorrentShelf::seedAsked(const std::string& infoHash)
 
 void TorrentShelf::reseed(Entry& entry, const std::int64_t nowMs)
 {
-    if (!entry.seedsData() || entry.work != nullptr) {
+    if (!entry.seedsData()) {
+        bazarish::log::info("torrents: not seeding {} again: this device only fetches it", entry.fileId);
+        return;
+    }
+    if (entry.work != nullptr) {
+        bazarish::log::info("torrents: not seeding {} again yet: it is still being prepared", entry.fileId);
         return;
     }
     if (const DataLoss loss = entry.lossNow(); loss != DataLoss::eNone) {
@@ -1824,15 +1833,21 @@ bool TorrentShelf::settle(const std::shared_ptr<Entry>& entry, const std::int64_
         }
         return false;
     }
+    const std::uint64_t gotNow = state.length - state.left;
+    if (entry->movedAtMs == 0 || gotNow > entry->gotBytes) {
+        entry->gotBytes = gotNow;
+        entry->movedAtMs = nowMs;
+    }
+    const bool stalled = state.connections == 0 || nowMs - entry->movedAtMs >= kStalledMs;
     // A lookup from a destination without tunnels fails at once and silently.
-    if (state.connections == 0 && entry->host->ready() && nowMs - entry->dialedAtMs >= kRedialMs) {
+    if (stalled && entry->host->ready() && nowMs - entry->dialedAtMs >= kRedialMs) {
         const bazarish::i2p::TorrentHash infoHash = bazarish::i2p::torrentHashFromText(entry->ticket.infoHash);
         if (!entry->ticket.peers.empty()) {
             entry->host->connect(infoHash, entry->ticket.peers);
         }
         entry->dialedAtMs = nowMs;
     }
-    if (state.connections == 0 && !entry->listedOnly() && nowMs - entry->askedAtMs >= kAskSeedEveryMs) {
+    if (stalled && !entry->listedOnly() && nowMs - entry->askedAtMs >= kAskSeedEveryMs) {
         askSeed_(entry->peer, entry->ticket.infoHash);
         entry->askedAtMs = nowMs;
     }
