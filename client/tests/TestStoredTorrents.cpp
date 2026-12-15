@@ -338,7 +338,9 @@ try {
     CHECK(testutil::waitFor(
         [&]() {
             const std::optional<TorrentItem> item = itemOf(*resuming, kFileId);
-            return item.has_value() && item->state.length > 0;
+            return item.has_value() && item->state.length > 0
+                && std::any_of(item->state.have.begin(), item->state.have.end(),
+                    [](const std::uint8_t bits) { return bits != 0; });
         },
         kTransferLimit));
     const TorrentItem started = *itemOf(*resuming, kFileId);
