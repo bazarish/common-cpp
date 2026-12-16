@@ -209,7 +209,6 @@ try {
             CHECK(importedMem->fingerprint() == a.fingerprint);
             CHECK(importedMem->i2pAddress() == sa->i2pAddress());
             CHECK(importedMem->addressKeys().sealingPem == addressKeys.sealingPem);
-            CHECK(importedMem->addressKeys().signingPem == addressKeys.signingPem);
             const auto cardKeyOf = [](const fs::path& file, const std::string& passphrase) {
                 return nlohmann::json::parse(AccountDb(file, passphrase).text("meta")).at("cardKey").get<std::string>();
             };

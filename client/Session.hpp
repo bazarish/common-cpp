@@ -1061,7 +1061,7 @@ private:
     bool delegateRouting();
     void redelegate();
     void ensureAddressKeys();
-    void adoptAddressKeys(const SecretBytes& sealingPem, const SecretBytes& signingPem);
+    void adoptAddressKeys(const SecretBytes& sealingPem);
     Bytes servingSealingDer() const;
     void registerEveryPass();
     nlohmann::json cardLetter() const;
@@ -1145,7 +1145,7 @@ private:
     bool reconcileI2pAddress();
     void askDevicesForI2pMaster(const std::string& servedHost);
     void replaceI2pMaster(
-        const Bytes& privateKeysDat, const SecretBytes& sealingPem, const SecretBytes& signingPem);
+        const Bytes& privateKeysDat, const SecretBytes& sealingPem);
 
     void syncDelegationTermToSelf();
 
@@ -1567,7 +1567,6 @@ private:
     AccountKind kind_ = AccountKind::eUser;
     std::optional<PresenceSeed> presenceSeed_;
     std::optional<Key> addressSealing_;
-    std::optional<Key> addressSigning_;
     ApprovalState approval_;
     bool encrypted_ = false;
     bool acceptCalls_ = true;

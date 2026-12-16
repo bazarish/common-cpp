@@ -484,7 +484,7 @@ try {
             CHECK(!body.at("transient").get<std::string>().empty());
             const std::string sealingPem = body.at("sealingKey").get<std::string>();
             CHECK(Key::fromPrivatePem(sealingPem).hasKem());
-            CHECK(Key::fromPrivatePem(body.at("signingKey").get<std::string>()).isA("ED25519"));
+            CHECK(!body.contains("signingKey"));
             const std::string address
                 = i2pRoutingHost(fromBase64(body.at("transient").get<std::string>()));
             std::lock_guard<std::mutex> lock(m.mu);
@@ -2615,14 +2615,12 @@ try {
             }));
             CHECK(second->i2pAddress() == alice->i2pAddress());
             CHECK(second->addressKeys().sealingPem == alice->addressKeys().sealingPem);
-            CHECK(second->addressKeys().signingPem == alice->addressKeys().signingPem);
             alice->issueAddressKeys();
             alice->publishRouting();
             CHECK(testutil::waitFor([&]() {
                 second->sync();
                 return second->addressKeys().sealingPem == alice->addressKeys().sealingPem;
             }));
-            CHECK(second->addressKeys().signingPem == alice->addressKeys().signingPem);
             CHECK(testutil::waitFor([&]() {
                 alice->flushPendingEchoes();
                 return alice->routingFanout().contacts.empty();

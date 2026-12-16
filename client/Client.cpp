@@ -97,7 +97,6 @@ unsigned char* writeQuoted(const ByteView value, unsigned char* at)
 constexpr std::string_view kTransientField = "{\"transient\":";
 constexpr std::string_view kExpiresField = ",\"expiresUnix\":";
 constexpr std::string_view kSealingKeyField = ",\"sealingKey\":";
-constexpr std::string_view kSigningKeyField = ",\"signingKey\":";
 constexpr std::string_view kObjectEnd = "}";
 
 unsigned char* writeText(const std::string_view text, unsigned char* at)
@@ -114,8 +113,7 @@ SecretBytes delegationBody(const Bytes& transient, const std::int64_t expiresUni
     std::size_t total = kTransientField.size() + quotedLength(transientB64.bytes()) + kExpiresField.size()
         + expires.size() + kObjectEnd.size();
     if (withKeys) {
-        total += kSealingKeyField.size() + quotedLength(keys.sealingPem.bytes()) + kSigningKeyField.size()
-            + quotedLength(keys.signingPem.bytes());
+        total += kSealingKeyField.size() + quotedLength(keys.sealingPem.bytes());
     }
     SecretBytes body(total);
     unsigned char* at = writeText(kTransientField, body.data());
@@ -125,8 +123,6 @@ SecretBytes delegationBody(const Bytes& transient, const std::int64_t expiresUni
     if (withKeys) {
         at = writeText(kSealingKeyField, at);
         at = writeQuoted(keys.sealingPem.bytes(), at);
-        at = writeText(kSigningKeyField, at);
-        at = writeQuoted(keys.signingPem.bytes(), at);
     }
     writeText(kObjectEnd, at);
     return body;

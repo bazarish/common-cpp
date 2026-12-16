@@ -29,7 +29,6 @@ struct DestinationInfo {
 
 struct AddressKeys {
     SecretBytes sealingPem;
-    SecretBytes signingPem;
 };
 
 struct I2pDestStatus {

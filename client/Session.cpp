@@ -240,7 +240,6 @@ constexpr char kEpochRingRow[] = "epochs";
 constexpr std::int64_t kEpochsScheduleSpreadSeconds = kSecondsPerHour;
 constexpr std::int64_t kEpochCreationSpreadSeconds = kSecondsPerHour;
 constexpr std::int64_t kCardRepublishRetrySeconds = kSecondsPerMinute;
-constexpr char kAddressSigningRow[] = "address-signing.pem";
 constexpr char kRootRow[] = "root.pem";
 constexpr char kDeviceSigningRow[] = "device-signing.pem";
 constexpr char kDeviceSealingRow[] = "device-sealing.pem";
@@ -1262,7 +1261,6 @@ std::unique_ptr<Session> Session::open(
     if (const std::string sealingPem = session->db_->text(kAddressSealingRow);
         !sealingPem.empty()) {
         session->addressSealing_ = Key::fromPrivatePem(sealingPem);
-        session->addressSigning_ = Key::fromPrivatePem(session->db_->text(kAddressSigningRow));
     }
     session->i2pTransient_ = loadBlob("i2p-transient");
 
@@ -1979,35 +1977,30 @@ bool Session::storeCard(const PublishResult& result)
 AddressKeys Session::addressKeys()
 {
     ensureAddressKeys();
-    return {addressSealing_->privatePemSecret(), addressSigning_->privatePemSecret()};
+    return {addressSealing_->privatePemSecret()};
 }
 
 void Session::issueAddressKeys()
 {
     addressSealing_ = Key::generateSealing();
-    addressSigning_ = Key::generateSigning();
     db_->putText(kAddressSealingRow, addressSealing_->privatePem());
-    db_->putText(kAddressSigningRow, addressSigning_->privatePem());
 }
 
 void Session::ensureAddressKeys()
 {
-    if (!addressSealing_.has_value() || !addressSigning_.has_value()) {
+    if (!addressSealing_.has_value()) {
         issueAddressKeys();
     }
 }
 
-void Session::adoptAddressKeys(const SecretBytes& sealingPem, const SecretBytes& signingPem)
+void Session::adoptAddressKeys(const SecretBytes& sealingPem)
 {
     Key sealing = Key::fromPrivatePem(sealingPem);
-    Key signing = Key::fromPrivatePem(signingPem);
-    if (!hybrid::isSealingKey(sealing) || !signing.isA(kClassicalSigningAlgorithm)) {
-        throw std::runtime_error("another device sent address keys of the wrong kind");
+    if (!hybrid::isSealingKey(sealing)) {
+        throw std::runtime_error("another device sent an address key of the wrong kind");
     }
     addressSealing_ = std::move(sealing);
-    addressSigning_ = std::move(signing);
     db_->put(kAddressSealingRow, addressSealing_->privatePemSecret().bytes());
-    db_->put(kAddressSigningRow, addressSigning_->privatePemSecret().bytes());
 }
 
 Bytes Session::servingSealingDer() const
@@ -2112,10 +2105,10 @@ std::string Session::loadI2pDestination(const Bytes& privateKeysDat)
 }
 
 void Session::replaceI2pMaster(
-    const Bytes& privateKeysDat, const SecretBytes& sealingPem, const SecretBytes& signingPem)
+    const Bytes& privateKeysDat, const SecretBytes& sealingPem)
 {
     const I2pMasterKey master = loadI2pMaster(privateKeysDat);
-    adoptAddressKeys(sealingPem, signingPem);
+    adoptAddressKeys(sealingPem);
     i2pMaster_ = master.privateKeys;
     i2pAddress_ = master.host;
     persistI2pBlob("i2p-master", i2pMaster_);
@@ -2159,8 +2152,7 @@ bool Session::adoptI2pMasterFromOwnMailbox(const std::string& wantedHost)
                 if (!wantedHost.empty() && i2pRoutingHost(master) != wantedHost) {
                     continue;
                 }
-                replaceI2pMaster(master, secretText(body.at("addressSealing")),
-                    secretText(body.at("addressSigning")));
+                replaceI2pMaster(master, secretText(body.at("addressSealing")));
                 log::info("adopted this account's address from another of its devices");
                 return true;
             }
@@ -2242,7 +2234,6 @@ void Session::syncI2pMasterToSelf()
     SecretJson inner(envelope("device.i2p-master", toHex(randomBytes(16)), {
         {"i2pMaster", toBase64(i2pMaster_)},
         {"addressSealing", std::string(keys.sealingPem.bytes().begin(), keys.sealingPem.bytes().end())},
-        {"addressSigning", std::string(keys.signingPem.bytes().begin(), keys.signingPem.bytes().end())},
     }));
     submitSignedToSelf(std::move(inner.value), "device.i2p-master");
 }
@@ -2859,8 +2850,8 @@ bool Session::refreshI2pTransientIfDue(const std::int64_t now, const std::int64_
 void Session::redelegate()
 {
     requirePrimary("renew the delegation of the address");
-    // The card names the keys a delegation carries: without keys yet, both are published anew.
-    if (!addressSealing_.has_value() || !addressSigning_.has_value()) {
+    // The card names the key a delegation carries: without one yet, it is published anew.
+    if (!addressSealing_.has_value()) {
         publishRouting();
         return;
     }
@@ -5835,16 +5826,14 @@ std::vector<IncomingMessage> Session::takeIn(
                                     = fromBase64(body.at("i2pMaster").get<std::string>());
                                 const SecretBytes sealingPem
                                     = secretText(body.at("addressSealing"));
-                                const SecretBytes signingPem
-                                    = secretText(body.at("addressSigning"));
                                 if (i2pMaster_.empty()) {
-                                    replaceI2pMaster(master, sealingPem, signingPem);
+                                    replaceI2pMaster(master, sealingPem);
                                 } else if (master == i2pMaster_) {
-                                    adoptAddressKeys(sealingPem, signingPem);
+                                    adoptAddressKeys(sealingPem);
                                 } else {
                                     const std::string offered = i2pRoutingHost(master);
                                     if (client_->myDestination().dest == offered) {
-                                        replaceI2pMaster(master, sealingPem, signingPem);
+                                        replaceI2pMaster(master, sealingPem);
                                         log::info("this account's address is now {}", offered);
                                     } else {
                                         log::info("ignoring an address another device sent: the "
@@ -8349,7 +8338,6 @@ nlohmann::json Session::bundleBase()
         {"epochs", ring_->toJson()},
         {"i2pMaster", toBase64(i2pMaster_)},
         {"addressSealingPem", addressSealing_ ? addressSealing_->privatePem() : std::string()},
-        {"addressSigningPem", addressSigning_ ? addressSigning_->privatePem() : std::string()},
         {"meta", meta},
         {"contacts", contactsToJson()},
         {"avatar", toBase64(avatar_)},
@@ -8505,8 +8493,6 @@ void Session::importAccountBundle(
     if (const std::string sealingPem = bundle.at("addressSealingPem").get<std::string>();
         !sealingPem.empty()) {
         db.putText(kAddressSealingRow, Key::fromPrivatePem(sealingPem).privatePem());
-        db.putText(kAddressSigningRow,
-            Key::fromPrivatePem(bundle.at("addressSigningPem").get<std::string>()).privatePem());
     }
     if (const Bytes avatar = fromBase64(bundle.at("avatar").get<std::string>()); !avatar.empty()) {
         db.put("avatar.self", avatar);

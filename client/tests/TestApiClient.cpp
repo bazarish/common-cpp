@@ -42,7 +42,6 @@ http::Server::Options localOptions()
 }  // namespace
 
 static_assert(std::is_same_v<decltype(AddressKeys::sealingPem), SecretBytes>);
-static_assert(std::is_same_v<decltype(AddressKeys::signingPem), SecretBytes>);
 static_assert(std::is_same_v<decltype(tunnel::Request::body), SecretBytes>);
 static_assert(std::is_same_v<decltype(&ApiClient::postSecret),
     ApiResponse (ApiClient::*)(const std::string&, const SecretBytes&)>);
