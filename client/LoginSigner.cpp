@@ -62,9 +62,16 @@ std::optional<int> LoginSigner::send(const std::string& challenge) const
     bazarish::i2p::Router& router = readySharedI2pRouter();
     const std::string blob = sign(challenge);
     log::info("sending a login signature to {}", log::redact(callback->host));
-    return postLoginOverI2p(router, *callback,
-        service::sealLoginAnswer(*keyed.key, {canonicalLink(keyed.link), blob}), tunnelPrivacy(),
-        accountLabel_);
+    const std::string answer = service::sealLoginAnswer(*keyed.key, {canonicalLink(keyed.link), blob});
+    const std::optional<SiteReply> reply = postLoginOverI2p(router, *callback, answer, tunnelPrivacy(), accountLabel_);
+    if (!reply) {
+        return std::nullopt;
+    }
+    if (answeredWell(reply->status)
+        && !service::loginReceiptHolds(*keyed.key, service::loginAnswerNonce(answer), reply->body)) {
+        throw LinkError(LinkFailure::eServerMalformed, "the site answered without a receipt for the signature");
+    }
+    return reply->status;
 }
 
 std::optional<std::string> LoginSigner::fetch(

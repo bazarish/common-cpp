@@ -201,6 +201,11 @@ void testKeyedLinks()
     nlohmann::json renamed = nlohmann::json::parse(body);
     renamed["nonce"] = toHex(randomBytes(16));
     CHECK(!service::openLoginAnswer(key, renamed.dump()).has_value());
+    const std::string receipt = service::loginReceipt(key, body);
+    CHECK(service::loginReceiptHolds(key, service::loginAnswerNonce(body), receipt));
+    CHECK(!service::loginReceiptHolds(newLinkKey(), service::loginAnswerNonce(body), receipt));
+    CHECK(!service::loginReceiptHolds(key, toHex(randomBytes(16)), receipt));
+    CHECK_THROWS(service::loginReceiptHolds(key, service::loginAnswerNonce(body), "{}"));
     CHECK(service::loginAnswerNonce(body)
         == nlohmann::json::parse(service::decodeLoginChallenge(challenge))
                .at("nonce")

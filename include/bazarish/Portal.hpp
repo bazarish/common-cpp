@@ -80,6 +80,7 @@ std::string signLoginBlob(
 inline constexpr char kLoginKeyField[] = "&key=";
 inline constexpr char kLoginChallengeLabel[] = "bazarish sign-in challenge v1";
 inline constexpr char kLoginAnswerLabel[] = "bazarish sign-in answer v1";
+inline constexpr char kLoginReceiptLabel[] = "bazarish sign-in receipt v1";
 
 struct KeyedLoginLink {
     std::string link;
@@ -102,5 +103,8 @@ std::string sealLoginAnswer(const Bytes& key, const LoginAnswer& answer);
 std::string loginAnswerNonce(const std::string& body);
 // None when the body does not open under the key or answers another challenge than its nonce.
 std::optional<LoginAnswer> openLoginAnswer(const Bytes& key, const std::string& body);
+// The consumer's answer to a callback: the challenge's nonce, sealed under the link's key.
+std::string loginReceipt(const Bytes& key, const std::string& answerBody);
+bool loginReceiptHolds(const Bytes& key, const std::string& nonce, const std::string& receiptBody);
 
 }  // namespace bazarish::service

@@ -31,8 +31,14 @@ FetchOutcome federationFetchOverI2p(bazarish::i2p::Router& router, const std::st
     const std::string& op, const Bytes& sealed, bazarish::i2p::Privacy privacy,
     const std::string& accountLabel);
 
-// The HTTP status the site answered with; empty when the site could not be reached.
-std::optional<int> postLoginOverI2p(bazarish::i2p::Router& router,
+struct SiteReply {
+    int status = 0;
+    std::string contentType;
+    std::string body;
+};
+
+// The site's answer; empty when the site could not be reached.
+std::optional<SiteReply> postLoginOverI2p(bazarish::i2p::Router& router,
     const service::LoginCallback& callback, const std::string& sealedAnswer,
     bazarish::i2p::Privacy privacy, const std::string& accountLabel);
 
@@ -40,12 +46,6 @@ std::optional<int> postLoginOverI2p(bazarish::i2p::Router& router,
 std::optional<Bytes> getLoginChallengeOverI2p(bazarish::i2p::Router& router,
     const service::LoginCallback& address, bazarish::i2p::Privacy privacy,
     const std::string& accountLabel, const std::atomic<bool>& cancelled);
-
-struct SiteReply {
-    int status = 0;
-    std::string contentType;
-    std::string body;
-};
 
 std::shared_ptr<bazarish::i2p::Endpoint> openSiteLink(bazarish::i2p::Router& router,
     bazarish::i2p::Privacy privacy, const std::string& accountLabel, const std::string& host);

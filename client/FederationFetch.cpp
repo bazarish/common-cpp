@@ -40,6 +40,7 @@ constexpr char kServerLabel[] = "Own server";
 constexpr char kRegistryLabel[] = "Alias registry";
 constexpr char kRegistrySealedPath[] = "/api/sealed";
 constexpr char kRegistryFloorFile[] = "registry-floor";
+constexpr std::size_t kMaxLoginReceiptBytes = 4 * 1024;
 constexpr std::size_t kMaxRegistryAnswerBytes = 1024 * 1024;
 constexpr unsigned kMaxRegistryPuzzleThreads = 4;
 
@@ -217,7 +218,7 @@ FetchOutcome federationFetchOverI2p(bazarish::i2p::Router& router, const std::st
     return fetchOver(*endpoint, dest, op, sealed);
 }
 
-std::optional<int> postLoginOverI2p(bazarish::i2p::Router& router,
+std::optional<SiteReply> postLoginOverI2p(bazarish::i2p::Router& router,
     const service::LoginCallback& callback, const std::string& sealedAnswer,
     const bazarish::i2p::Privacy privacy, const std::string& accountLabel)
 {
@@ -228,12 +229,16 @@ std::optional<int> postLoginOverI2p(bazarish::i2p::Router& router,
     if (!stream) {
         return std::nullopt;
     }
-    return siteAnswer(*stream, callback.host, [&](WatchedStream& watched) {
+    const std::optional<I2pHttpResponse> response = siteAnswer(*stream, callback.host, [&](WatchedStream& watched) {
         sendI2pHttpRequest(watched, "POST", callback.host, callback.path,
             {{"Content-Type", "application/json"}}, sealedAnswer);
         sayStage(FetchStage::eWaiting);
-        return readI2pHttpHead(watched).status;
+        return readI2pHttpResponse(watched, kMaxLoginReceiptBytes);
     });
+    if (!response) {
+        return std::nullopt;
+    }
+    return SiteReply{response->status, {}, response->body};
 }
 
 std::optional<Bytes> getLoginChallengeOverI2p(bazarish::i2p::Router& router,

@@ -311,4 +311,19 @@ std::optional<LoginAnswer> openLoginAnswer(const Bytes& key, const std::string& 
     return answer;
 }
 
+std::string loginReceipt(const Bytes& key, const std::string& answerBody)
+{
+    const std::string nonce = loginAnswerNonce(answerBody);
+    const Bytes sealed = KeyedSeal(key, kLoginReceiptLabel).seal(Bytes(nonce.begin(), nonce.end()));
+    return nlohmann::json{{"receipt", toBase64(sealed)}}.dump();
+}
+
+bool loginReceiptHolds(const Bytes& key, const std::string& nonce, const std::string& receiptBody)
+{
+    const nlohmann::json outer = parseJson(receiptBody);
+    const std::optional<SecretBytes> opened
+        = KeyedSeal(key, kLoginReceiptLabel).open(fromBase64(outer.at("receipt").get<std::string>()));
+    return opened.has_value() && std::string(opened->bytes().begin(), opened->bytes().end()) == nonce;
+}
+
 }  // namespace bazarish::service
