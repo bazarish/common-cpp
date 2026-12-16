@@ -8,6 +8,8 @@
 #include "bazarish/Tunnel.hpp"
 
 #include <cstddef>
+#include <cstdint>
+#include <filesystem>
 #include <functional>
 #include <map>
 #include <memory>
@@ -25,6 +27,7 @@ inline constexpr char kAddressSeparator = '#';
 // Through a gateway only; past the last bucket a message is padded to a multiple of it.
 inline constexpr std::size_t kBuckets[] = {4 * 1024, 16 * 1024, 32 * 1024, 64 * 1024, 128 * 1024};
 inline constexpr std::size_t kMaxMessageBytes = 64 * 1024 * 1024;
+inline constexpr std::size_t kMaxAnswerBytes = 256 * 1024 * 1024;
 
 class WrongPeer : public std::runtime_error {
 public:
@@ -45,6 +48,7 @@ struct NodeKey {
 };
 
 NodeKey makeNodeKey();
+NodeKey loadOrMakeNodeKey(const std::filesystem::path& file);
 SecretBytes nodeKeyPem(const NodeKey& key);
 NodeKey nodeKeyFromPem(const SecretBytes& pem);
 
@@ -69,6 +73,8 @@ struct OpenedRequest {
     tunnel::Request request;
     Key reply;
     Padding answerPadding = Padding::eNone;
+    std::int64_t sentAt = 0;
+    Bytes nonce;
 };
 OpenedRequest openRequest(const Bytes& frame, const Key& nodeSealing);
 Bytes sealAnswer(const tunnel::Response& response, const Key& reply, Padding padding);

@@ -3,6 +3,7 @@
 
 #include <bazarish/Crypto.hpp>
 #include <bazarish/Portal.hpp>
+#include <bazarish/SealedPeer.hpp>
 
 #include "FederationFetch.hpp"
 
@@ -31,7 +32,7 @@ public:
     std::optional<std::string> fetch(
         const std::string& link, const std::atomic<bool>& cancelled) const;
 
-    std::optional<SiteReply> askServer(const std::string& host, const std::string& method,
+    std::optional<SiteReply> askServer(const std::string& address, const std::string& method,
         const std::string& target, const std::string& contentType, const std::string& body) const;
 
 private:
@@ -40,6 +41,7 @@ private:
     std::filesystem::path i2pDataDir_;
     mutable std::mutex linksMutex_;
     mutable std::map<std::string, std::shared_ptr<bazarish::i2p::Endpoint>> serverLinks_;
+    mutable std::unique_ptr<peer::Client> serverPeer_;
 };
 
 }  // namespace bazarish::client

@@ -6,6 +6,7 @@
 #include <bazarish/Clock.hpp>
 #include <bazarish/Crypto.hpp>
 #include <bazarish/HttpClient.hpp>
+#include <bazarish/SealedPeer.hpp>
 
 #include <map>
 #include <string>
@@ -39,6 +40,43 @@ inline bazarish::http::ClientResponse callTls(const int port, const std::string&
     options.tls = true;
     options.pin = pin;
     return call(port, method, target, headers, body, options);
+}
+
+// A request to a management face goes sealed to the node key its card shows.
+inline bazarish::http::ClientResponse sealedCall(const int port, const std::string& method,
+    const std::string& target, const Headers& headers = {}, const std::string& body = {})
+{
+    const bazarish::http::ClientResponse card = call(port, "GET", bazarish::peer::kCardPath);
+    if (card.status != 200) {
+        return card;
+    }
+    const bazarish::Bytes cardBytes(card.body.begin(), card.body.end());
+    const bazarish::Key sealing
+        = bazarish::peer::cardSealingKey(cardBytes, bazarish::peer::cardFingerprint(cardBytes));
+    bazarish::tunnel::Request inner
+        = bazarish::peer::requestFor(method, target, bazarish::Bytes(body.begin(), body.end()));
+    inner.headers = headers;
+    if (!body.empty()) {
+        inner.contentType = "application/json";
+    }
+    const bazarish::peer::SealedRequest sealed
+        = bazarish::peer::sealRequest(inner, sealing, bazarish::peer::Padding::eNone);
+    bazarish::http::ClientRequest request;
+    request.method = "POST";
+    request.target = bazarish::peer::kSealedPath;
+    request.body.assign(sealed.frame.begin(), sealed.frame.end());
+    request.contentType = "application/octet-stream";
+    bazarish::http::ClientResponse answered = bazarish::http::request(kLoopback, port, request, {});
+    if (answered.status != 200) {
+        return answered;
+    }
+    const bazarish::tunnel::Response opened = bazarish::peer::openAnswer(
+        bazarish::Bytes(answered.body.begin(), answered.body.end()), sealed.reply);
+    bazarish::http::ClientResponse result;
+    result.status = opened.status;
+    result.contentType = opened.contentType;
+    result.body.assign(opened.body.begin(), opened.body.end());
+    return result;
 }
 
 inline Headers signedHeaders(const bazarish::Identity& identity, const std::string& method,

@@ -2,6 +2,8 @@
 #include "bazarish/SealedPeer.hpp"
 
 #include "bazarish/Address.hpp"
+#include "bazarish/Auth.hpp"
+#include "bazarish/PrivateFile.hpp"
 #include "bazarish/Hybrid.hpp"
 #include "bazarish/HttpResponses.hpp"
 #include "bazarish/JsonRead.hpp"
@@ -10,6 +12,7 @@
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
+#include <ctime>
 #include <memory>
 #include <string_view>
 #include <utility>
@@ -27,7 +30,8 @@ constexpr unsigned kByteBits = 8;
 constexpr char kPemEnd[] = "-----END ";
 constexpr char kPemDashes[] = "-----";
 constexpr int kIdentityPemBlocks = 2;
-constexpr std::size_t kRequestFields = 3;
+constexpr std::size_t kRequestFields = 5;
+constexpr std::size_t kNonceBytes = 16;
 constexpr int kStatusBadRequest = 400;
 constexpr int kStatusUnavailable = 503;
 constexpr char kOctetStream[] = "application/octet-stream";
@@ -105,6 +109,16 @@ NodeKey makeNodeKey()
     return NodeKey{Identity::generate(), Key::generateSealing()};
 }
 
+NodeKey loadOrMakeNodeKey(const std::filesystem::path& file)
+{
+    if (std::filesystem::exists(file)) {
+        return nodeKeyFromPem(SecretBytes(readFileBytes(file)));
+    }
+    NodeKey made = makeNodeKey();
+    writePrivateFile(file, nodeKeyPem(made));
+    return made;
+}
+
 SecretBytes nodeKeyPem(const NodeKey& key)
 {
     SecretBytes pem = key.identity.privatePemSecret();
@@ -154,9 +168,11 @@ Key cardSealingKey(const Bytes& card, const std::string& fingerprint)
     return sealing;
 }
 
-SecretBytes frame(const SecretBytes& message, const Padding padding)
+namespace {
+
+SecretBytes framedUpTo(const SecretBytes& message, const Padding padding, const std::size_t limit)
 {
-    if (message.size() > kMaxMessageBytes) {
+    if (message.size() > limit) {
         throw std::invalid_argument("peer: a message larger than the channel carries");
     }
     const std::size_t needed = kLengthBytes + message.size();
@@ -166,6 +182,13 @@ SecretBytes frame(const SecretBytes& message, const Padding padding)
     }
     std::copy(message.bytes().begin(), message.bytes().end(), framed.data() + kLengthBytes);
     return framed;
+}
+
+}  // namespace
+
+SecretBytes frame(const SecretBytes& message, const Padding padding)
+{
+    return framedUpTo(message, padding, kMaxMessageBytes);
 }
 
 SecretBytes unframe(const SecretBytes& framed)
@@ -193,7 +216,8 @@ SealedRequest sealRequest(const tunnel::Request& request, const Key& nodeSealing
     Key reply = Key::generateSealing();
     const SecretBytes inner = tunnel::encodeRequest(request);
     const SecretJson message(nlohmann::json::array({nlohmann::json::binary(inner.bytes()),
-        nlohmann::json::binary(reply.publicDer()), padding == Padding::eBuckets}));
+        nlohmann::json::binary(reply.publicDer()), padding == Padding::eBuckets,
+        static_cast<std::int64_t>(std::time(nullptr)), nlohmann::json::binary(randomBytes(kNonceBytes))}));
     const SecretBytes encoded(nlohmann::json::to_cbor(message.value));
     return SealedRequest{
         hybrid::seal(frame(encoded, padding).bytes(), nodeSealing, kidOf(nodeSealing)), std::move(reply)};
@@ -212,7 +236,8 @@ OpenedRequest openRequest(const Bytes& frame, const Key& nodeSealing)
     const SecretJson held(parseCbor(unframe(hybrid::unseal(frame, nodeSealing)).bytes()));
     const nlohmann::json& message = held.value;
     if (!message.is_array() || message.size() != kRequestFields || !message[0].is_binary() || !message[1].is_binary()
-        || !message[2].is_boolean()) {
+        || !message[2].is_boolean() || !message[3].is_number_integer() || !message[4].is_binary()
+        || message[4].get_binary().size() != kNonceBytes) {
         throw std::runtime_error("peer: a request of another shape");
     }
     Key reply = Key::fromPublicDer(binaryOf(message[1]));
@@ -220,12 +245,13 @@ OpenedRequest openRequest(const Bytes& frame, const Key& nodeSealing)
         throw std::runtime_error("peer: a request whose reply key is not a sealing key");
     }
     return OpenedRequest{tunnel::decodeRequest(SecretBytes(binaryOf(message[0]))), std::move(reply),
-        message[2].get<bool>() ? Padding::eBuckets : Padding::eNone};
+        message[2].get<bool>() ? Padding::eBuckets : Padding::eNone, message[3].get<std::int64_t>(),
+        binaryOf(message[4])};
 }
 
 Bytes sealAnswer(const tunnel::Response& response, const Key& reply, const Padding padding)
 {
-    return hybrid::seal(frame(tunnel::encodeResponse(response), padding).bytes(), reply, kidOf(reply));
+    return hybrid::seal(framedUpTo(tunnel::encodeResponse(response), padding, kMaxAnswerBytes).bytes(), reply, kidOf(reply));
 }
 
 Client::Client(const Padding padding) : padding_(padding)
@@ -287,6 +313,7 @@ tunnel::Request requestFor(const std::string& method, const std::string& target,
 
 void serve(http::Server& face, KeySource key, http::Server& inner)
 {
+    const auto seen = std::make_shared<auth::ReplayCache>();
     face.get(kCardPath, [key](const http::Request&) {
         const std::shared_ptr<const NodeKey> held = key();
         if (!held) {
@@ -299,7 +326,7 @@ void serve(http::Server& face, KeySource key, http::Server& inner)
         return response;
     });
     face.routeAsync("POST", kSealedPath,
-        [key, &inner](const http::Request& request, http::Responder respond) -> std::optional<http::Response> {
+        [key, &inner, seen](const http::Request& request, http::Responder respond) -> std::optional<http::Response> {
             const std::shared_ptr<const NodeKey> held = key();
             if (!held) {
                 return http::errorResponse(kStatusUnavailable, ErrorCode::eUpstreamUnavailable, "the node holds no key yet");
@@ -310,6 +337,13 @@ void serve(http::Server& face, KeySource key, http::Server& inner)
             } catch (const std::exception& error) {
                 log::debug("peer: a sealed request did not open: {}", error.what());
                 return http::errorResponse(kStatusBadRequest, ErrorCode::eRequestFailed, "the request does not open");
+            }
+            const std::int64_t now = static_cast<std::int64_t>(std::time(nullptr));
+            if (opened->sentAt < now - auth::kAuthFreshnessWindowSeconds
+                || opened->sentAt > now + auth::kAuthFreshnessWindowSeconds
+                || !seen->checkAndRecord(toHex(opened->nonce), opened->sentAt, now)) {
+                log::debug("peer: a sealed request out of its time or seen before");
+                return http::errorResponse(kStatusBadRequest, ErrorCode::eRequestFailed, "the request is stale or repeated");
             }
             http::Request routed;
             routed.method = opened->request.method;

@@ -7,6 +7,7 @@
 
 #include <bazarish/Auth.hpp>
 #include <bazarish/Links.hpp>
+#include <bazarish/SealedPeer.hpp>
 #include <bazarish/Log.hpp>
 
 #include <ctime>
@@ -100,9 +101,10 @@ std::optional<std::string> LoginSigner::fetch(
     return service::withLoginKey(challenge, *key);
 }
 
-std::optional<SiteReply> LoginSigner::askServer(const std::string& host, const std::string& method,
+std::optional<SiteReply> LoginSigner::askServer(const std::string& address, const std::string& method,
     const std::string& target, const std::string& contentType, const std::string& body) const
 {
+    const peer::Address host = peer::parseAddress(address);
     if (bootstrapI2pRouter(i2pDataDir_) == I2pBootstrap::eEmpty) {
         throw LinkError(LinkFailure::eI2pUnreachable, "no reseed answered: this device has no network database");
     }
@@ -110,18 +112,36 @@ std::optional<SiteReply> LoginSigner::askServer(const std::string& host, const s
     std::shared_ptr<bazarish::i2p::Endpoint> link;
     {
         const std::lock_guard<std::mutex> lock(linksMutex_);
-        std::shared_ptr<bazarish::i2p::Endpoint>& held = serverLinks_[host];
+        std::shared_ptr<bazarish::i2p::Endpoint>& held = serverLinks_[host.host];
         if (!held || held->lost()) {
-            held = openSiteLink(router, tunnelPrivacy(), accountLabel_, host);
+            held = openSiteLink(router, tunnelPrivacy(), accountLabel_, host.host);
         }
         link = held;
+        if (!serverPeer_) {
+            serverPeer_ = std::make_unique<peer::Client>(
+                router.backend() == bazarish::i2p::Backend::eGateway ? peer::Padding::eBuckets : peer::Padding::eNone);
+        }
     }
-    auth::Headers headers = auth::signRequest(identity_, static_cast<std::int64_t>(std::time(nullptr)), method,
-        target, Bytes(body.begin(), body.end()));
-    if (!contentType.empty()) {
-        headers["Content-Type"] = contentType;
+    const Bytes bytes(body.begin(), body.end());
+    tunnel::Request request = peer::requestFor(method, target, bytes);
+    const auth::Headers signedHeaders
+        = auth::signRequest(identity_, static_cast<std::int64_t>(std::time(nullptr)), method, target, bytes);
+    request.headers.insert(signedHeaders.begin(), signedHeaders.end());
+    request.contentType = contentType;
+    const peer::RawAsk raw = [&link](const std::string& to, const std::string& rawMethod, const std::string& path,
+                                 const Bytes& rawBody) -> std::optional<Bytes> {
+        const std::optional<SiteReply> reply = askSiteOverI2p(*link, to, rawMethod, path, {},
+            std::string(rawBody.begin(), rawBody.end()), kMaxServerAnswerBytes);
+        if (!reply.has_value() || !answeredWell(reply->status)) {
+            return std::nullopt;
+        }
+        return Bytes(reply->body.begin(), reply->body.end());
+    };
+    const std::optional<tunnel::Response> answer = serverPeer_->ask(host, request, raw);
+    if (!answer.has_value()) {
+        return std::nullopt;
     }
-    return askSiteOverI2p(*link, host, method, target, headers, body, kMaxServerAnswerBytes);
+    return SiteReply{answer->status, answer->contentType, std::string(answer->body.begin(), answer->body.end())};
 }
 
 }  // namespace bazarish::client

@@ -145,6 +145,9 @@ try {
         const tunnel::Response directOpened = peer::openAnswer(Bytes(unpadded->body.begin(), unpadded->body.end()), direct.reply);
         CHECK(std::string(directOpened.body.begin(), directOpened.body.end()) == "5/ab?2");
 
+        const std::optional<http::Response> replayed = answerOf(face, ask);
+        CHECK(replayed.has_value() && replayed->status == kStatusBadRequest);
+
         const peer::SealedRequest toOther
             = peer::sealRequest(read("/api/head", ""), Key::generateSealing(), peer::Padding::eNone);
         ask.body.assign(toOther.frame.begin(), toOther.frame.end());

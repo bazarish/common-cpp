@@ -16,6 +16,7 @@
 #include <boost/asio/awaitable.hpp>
 #include <boost/asio/co_spawn.hpp>
 #include <boost/asio/detached.hpp>
+#include <boost/asio/executor_work_guard.hpp>
 #include <boost/asio/io_context.hpp>
 #include <boost/asio/ip/tcp.hpp>
 #include <boost/asio/post.hpp>
@@ -560,6 +561,7 @@ private:
 struct Server::Impl : std::enable_shared_from_this<Server::Impl> {
     Options options;
     asio::io_context io;
+    std::optional<asio::executor_work_guard<asio::io_context::executor_type>> keepRunning;
     std::unique_ptr<tcp::acceptor> acceptor;
     std::unique_ptr<boost::asio::ssl::context> tls;
     std::mutex lifecycleMutex;
@@ -991,6 +993,14 @@ void Server::del(const std::string& pattern, Handler handler)
 
 int Server::start()
 {
+    if (!impl_->options.listen) {
+        const std::lock_guard<std::mutex> lock(impl_->lifecycleMutex);
+        impl_->keepRunning.emplace(asio::make_work_guard(impl_->io));
+        for (int i = 0; i < std::max(1, impl_->options.threads); ++i) {
+            impl_->workers.emplace_back([this]() { impl_->io.run(); });
+        }
+        return 0;
+    }
     if (!impl_->options.certificate.empty()) {
         namespace ssl = boost::asio::ssl;
         impl_->tls = std::make_unique<ssl::context>(
@@ -1037,6 +1047,9 @@ void Server::stop()
         }
     }
     impl_->workers.clear();
+    if (!impl_->acceptor) {
+        return;
+    }
     // Only now: a worker may have been starting an accept on it.
     boost::system::error_code ignored;
     impl_->acceptor->close(ignored);

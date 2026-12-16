@@ -22,21 +22,24 @@ try {
     CHECK(linkTail("http://bazari.sh/#invite?" + query).empty());
     CHECK(linkTail("bazari.sh/invite?" + query).empty());
     CHECK(canonicalLink("bazari.sh/#invite?" + query) == "bazarish://invite?" + query);
-    const std::string made = manageLink(kBotHostKind, "abc.b32.i2p", "f00d");
-    CHECK(made == "https://bazari.sh/#bots?v=1&dest=abc.b32.i2p&invite=f00d");
+    const std::string fp(52, 'a');
+    const std::string made = manageLink(kBotHostKind, "abc.b32.i2p", fp, "f00d");
+    CHECK(made == "https://bazari.sh/#bots?v=1&dest=abc.b32.i2p&key=" + fp + "&invite=f00d");
     const std::optional<ManageLink> parsed = parseManageLink(made);
-    CHECK(parsed.has_value() && parsed->kind == kBotHostKind && parsed->dest == "abc.b32.i2p"
+    CHECK(parsed.has_value() && parsed->kind == kBotHostKind && parsed->dest == "abc.b32.i2p" && parsed->key == fp
         && parsed->invite == "f00d");
-    const std::optional<ManageLink> device = parseManageLink(manageLink(kServerAdminKind, "abc.b32.i2p", ""));
+    const std::optional<ManageLink> device = parseManageLink(manageLink(kServerAdminKind, "abc.b32.i2p", fp, ""));
     CHECK(device.has_value() && device->kind == kServerAdminKind && device->invite.empty());
-    CHECK(manageLink(kGatewayAdminKind, "abc.b32.i2p", "") == "https://bazari.sh/#gatewayadmin?v=1&dest=abc.b32.i2p");
-    CHECK(!parseManageLink("bazarish://bots?dest=abc.b32.i2p&invite=f00d").has_value());
-    CHECK(!parseManageLink("bazarish://bots?v=2&dest=abc.b32.i2p").has_value());
-    CHECK(!parseManageLink("bazarish://bots?v=1&invite=f00d").has_value());
-    CHECK(!parseManageLink("bazarish://bots?v=1&v=1&dest=abc.b32.i2p").has_value());
-    CHECK(!parseManageLink("bazarish://bots?v=1&dest=a&dest=b").has_value());
-    CHECK(!parseManageLink("bazarish://bots?d=abc.b32.i2p&i=f00d").has_value());
-    CHECK(!parseManageLink("bazarish://invite?v=1&dest=abc.b32.i2p").has_value());
+    CHECK(manageLink(kGatewayAdminKind, "abc.b32.i2p", fp, "")
+        == "https://bazari.sh/#gatewayadmin?v=1&dest=abc.b32.i2p&key=" + fp);
+    CHECK(!parseManageLink("bazarish://bots?v=1&dest=abc.b32.i2p&invite=f00d").has_value());
+    CHECK(!parseManageLink("bazarish://bots?v=1&dest=abc.b32.i2p&key=short").has_value());
+    CHECK(!parseManageLink("bazarish://bots?dest=abc.b32.i2p&key=" + fp).has_value());
+    CHECK(!parseManageLink("bazarish://bots?v=2&dest=abc.b32.i2p&key=" + fp).has_value());
+    CHECK(!parseManageLink("bazarish://bots?v=1&key=" + fp).has_value());
+    CHECK(!parseManageLink("bazarish://bots?v=1&v=1&dest=abc.b32.i2p&key=" + fp).has_value());
+    CHECK(!parseManageLink("bazarish://bots?v=1&dest=a&dest=b&key=" + fp).has_value());
+    CHECK(!parseManageLink("bazarish://invite?v=1&dest=abc.b32.i2p&key=" + fp).has_value());
     std::puts("TestLinks passed");
     return 0;
 } catch (...) {
