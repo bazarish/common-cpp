@@ -142,6 +142,27 @@ void respondJson(http::Response& response, const nlohmann::json& body)
     response.body = body.dump();
 }
 
+struct BothServers {
+    http::Server& first;
+    http::Server& second;
+
+    void get(const std::string& pattern, const http::Handler& handler)
+    {
+        first.get(pattern, handler);
+        second.get(pattern, handler);
+    }
+    void post(const std::string& pattern, const http::Handler& handler)
+    {
+        first.post(pattern, handler);
+        second.post(pattern, handler);
+    }
+    void del(const std::string& pattern, const http::Handler& handler)
+    {
+        first.del(pattern, handler);
+        second.del(pattern, handler);
+    }
+};
+
 struct Mock {
     std::mutex mu;
     std::map<std::string, std::string> sealingFor;
@@ -178,6 +199,7 @@ struct Mock {
     };
     std::map<std::string, std::map<std::string, Listed>> listed;
     std::map<std::string, std::uint64_t> devicesVersion;
+    std::map<std::string, int> formerWithdrawn;
 
     void dropTaken(const std::string& account)
     {
@@ -389,8 +411,10 @@ try {
     Mock m;
 
     http::Server server(localOptions());
+    http::Server movedServer(localOptions());
+    BothServers routes{server, movedServer};
 
-    server.get("/v1/messaging/destination",
+    routes.get("/v1/messaging/destination",
         stub([&](const http::Request& request, http::Response& response) {
             const std::string caller = requireCaller(request);
             std::lock_guard<std::mutex> lock(m.mu);
@@ -454,9 +478,9 @@ try {
               respondJson(response, {{"quotaBytes", 100u * 1024 * 1024}, {"approval", "approved"},
                   {"held", false}, {"registrationMessage", ""}});
           };
-    server.post("/v1/account/card", stub(handlePublishCard));
+    routes.post("/v1/account/card", stub(handlePublishCard));
 
-    server.post("/v1/account/registration",
+    routes.post("/v1/account/registration",
         stub([&](const http::Request& request, http::Response& response) {
             const std::string caller = requireCaller(request);
             std::lock_guard<std::mutex> lock(m.mu);
@@ -464,7 +488,7 @@ try {
             respondJson(response, {{"ok", true}});
         }));
 
-    server.get("/v1/account/i2p-status",
+    routes.get("/v1/account/i2p-status",
         stub([&](const http::Request& request, http::Response& response) {
             const std::string caller = requireCaller(request);
             std::lock_guard<std::mutex> lock(m.mu);
@@ -477,11 +501,17 @@ try {
             respondJson(response, {{"approval", "approved"}, {"held", false}, {"registrationMessage", ""}});
         }));
 
-    server.post("/v1/account/i2p-dest",
-        stub([&](const http::Request& request, http::Response& response) {
+    const auto delegationOn = [&](const bool former) {
+        return stub([&, former](const http::Request& request, http::Response& response) {
             const std::string caller = requireCaller(request);
             const nlohmann::json body = nlohmann::json::parse(request.body);
-            CHECK(!body.at("transient").get<std::string>().empty());
+            if (body.at("transient").get<std::string>().empty()) {
+                CHECK(former);
+                std::lock_guard<std::mutex> lock(m.mu);
+                ++m.formerWithdrawn[caller];
+                respondJson(response, {{"dest", ""}});
+                return;
+            }
             const std::string sealingPem = body.at("sealingKey").get<std::string>();
             CHECK(Key::fromPrivatePem(sealingPem).hasKem());
             CHECK(!body.contains("signingKey"));
@@ -492,9 +522,12 @@ try {
             m.sealingFor[caller] = sealingPem;
             m.destFor[caller] = address;
             respondJson(response, {{"dest", address}});
-        }));
+        });
+    };
+    server.post("/v1/account/i2p-dest", delegationOn(true));
+    movedServer.post("/v1/account/i2p-dest", delegationOn(false));
 
-    server.post("/v1/messaging/self",
+    routes.post("/v1/messaging/self",
         stub([&](const http::Request& request, http::Response& response) {
             const std::string caller = requireCaller(request);
             const nlohmann::json body = nlohmann::json::parse(request.body);
@@ -522,7 +555,7 @@ try {
             {{"error", {{"code", "DEVICE_REVOKED"}, {"message", "this device was revoked"}}}});
     };
 
-    server.post("/v1/messaging/clients",
+    routes.post("/v1/messaging/clients",
         stub([&](const http::Request& request, http::Response& response) {
             const std::string caller = requireCaller(request);
             const std::string device = requireDevice(request);
@@ -556,7 +589,7 @@ try {
             respondJson(response, {{"ok", true}});
         }));
 
-    server.get(kEventsPath,
+    routes.get(kEventsPath,
         stub([&](const http::Request& request, http::Response& response) {
             const std::string caller = requireCaller(request);
             const std::string device = requireDevice(request);
@@ -574,7 +607,7 @@ try {
                 {"devicesVersion", m.devicesVersion[caller]}});
         }));
 
-    server.get("/v1/messaging/devices",
+    routes.get("/v1/messaging/devices",
         stub([&](const http::Request& request, http::Response& response) {
             const std::string caller = requireCaller(request);
             std::lock_guard<std::mutex> lock(m.mu);
@@ -588,7 +621,7 @@ try {
                 {"card", m.certFor.contains(caller) ? m.certFor.at(caller) : std::string()}});
         }));
 
-    server.post("/v1/messaging/departure",
+    routes.post("/v1/messaging/departure",
         stub([&](const http::Request& request, http::Response& response) {
             const std::string caller = requireCaller(request);
             const std::string device = requireDevice(request);
@@ -603,7 +636,7 @@ try {
             respondJson(response, {{"ok", true}});
         }));
 
-    server.del("/v1/messaging/clients/{id}",
+    routes.del("/v1/messaging/clients/{id}",
         stub([&](const http::Request& request, http::Response& response) {
             const std::string caller = requireCaller(request);
             const std::string device = request.captures.at(0);
@@ -616,7 +649,7 @@ try {
             respondJson(response, {{"ok", true}});
         }));
 
-    server.post("/v1/messaging/passes",
+    routes.post("/v1/messaging/passes",
         stub([&](const http::Request& request, http::Response& response) {
             const std::string caller = requireCaller(request);
             const nlohmann::json passes = nlohmann::json::parse(request.body).at("passes");
@@ -631,7 +664,7 @@ try {
             respondJson(response, {{"ok", true}});
         }));
 
-    server.post("/v1/messaging/passes/revoke",
+    routes.post("/v1/messaging/passes/revoke",
         stub([&](const http::Request& request, http::Response& response) {
             const std::string caller = requireCaller(request);
             const nlohmann::json passes = nlohmann::json::parse(request.body).at("passes");
@@ -643,7 +676,7 @@ try {
             respondJson(response, {{"ok", true}});
         }));
 
-    server.get("/v1/messaging/pending",
+    routes.get("/v1/messaging/pending",
         stub([&](const http::Request& request, http::Response& response) {
             const std::string caller = requireCaller(request);
             const std::string device = requireDevice(request);
@@ -664,7 +697,7 @@ try {
             respondJson(response, {{"pending", pending}});
         }));
 
-    server.post("/v1/messaging/fetch",
+    routes.post("/v1/messaging/fetch",
         stub([&](const http::Request& request, http::Response& response) {
             const std::string caller = requireCaller(request);
             const std::string device = requireDevice(request);
@@ -687,7 +720,7 @@ try {
             response.body = std::string(answer.begin(), answer.end());
         }));
 
-    server.post("/v1/messaging/ack",
+    routes.post("/v1/messaging/ack",
         stub([&](const http::Request& request, http::Response& response) {
             const std::string caller = requireCaller(request);
             const nlohmann::json ids = nlohmann::json::parse(request.body).at("ids");
@@ -720,10 +753,22 @@ try {
         server, stubServerIdentity, stubNodeSealing, ServerCard::Service::eServerService);
     const int port = server.start();
     CHECK(port > 0);
+    const Identity movedServerIdentity = Identity::generate();
+    const Key movedServerSealing = Key::generateSealing();
+    const Key movedNodeSealing = Key::generateSealing();
+    bazarish::teststub::Tunnel movedTunnelStub(
+        movedServer, movedServerIdentity, movedServerSealing, ServerCard::Service::eMessaging);
+    bazarish::teststub::Tunnel movedNodeTunnelStub(
+        movedServer, movedServerIdentity, movedNodeSealing, ServerCard::Service::eServerService);
+    const int movedPort = movedServer.start();
+    CHECK(movedPort > 0);
 
     ServerEndpoint endpoint;
     endpoint.serverFingerprint = stubServerIdentity.fingerprint();
     endpoint.facades = {Facade{"127.0.0.1", port}};
+    ServerEndpoint movedEndpoint;
+    movedEndpoint.serverFingerprint = movedServerIdentity.fingerprint();
+    movedEndpoint.facades = {Facade{"127.0.0.1", movedPort}};
 
     const testutil::ScratchDir passScratch("pass");
     const fs::path& scratch = passScratch.path();
@@ -4233,6 +4278,73 @@ try {
                 std::printf("TestDeliveryPass: a device that left was revoked by the primary that saw "
                             "it, and the contact learned it from the card\n");
             }
+
+            {
+                const std::unique_ptr<Session> mia = accountNamed(
+                    "bz-move-mia", "vlkbeyqjykssca6o7qlbwgq4fr2hry7kw2ursn2sh3lt3acox6gqaaaa.b32.i2p");
+                const Bytes bundle = mia->exportAccountBytes("pw", DeviceRole::eSecondary);
+                fs::remove(scratch / "bz-move-tab");
+                Session::importAccountBytes(bundle, scratch / "bz-move-tab", "pw");
+                const std::unique_ptr<Session> miaTab = opened("bz-move-tab");
+                miaTab->registerAccount();
+                CHECK(testutil::waitFor([&]() {
+                    (void)miaTab->sync();
+                    (void)mia->sync();
+                    const std::vector<OwnDevice> devices = mia->ownDevices();
+                    return std::any_of(devices.begin(), devices.end(),
+                        [&](const OwnDevice& device) { return device.id == miaTab->deviceId(); });
+                }));
+                CHECK(refusedForRole([&]() { miaTab->leaveServer(); }));
+                CHECK(refusedForRole([&]() { miaTab->announceServer(); }));
+
+                ServerEndpoint refacaded = endpoint;
+                refacaded.facades = {Facade{"127.0.0.1", port}, Facade{"127.0.0.1", port}};
+                mia->connectServer(refacaded);
+                mia->announceServer();
+                CHECK(testutil::waitFor([&]() {
+                    mia->flushPendingEchoes();
+                    (void)miaTab->sync();
+                    return miaTab->serverToFollow() == std::optional<ServerEndpoint>(refacaded);
+                }));
+                CHECK(!miaTab->followServer());
+                CHECK(miaTab->endpoint() == refacaded);
+                CHECK(!miaTab->serverToFollow().has_value());
+                CHECK(mia->formerServersToRetire().empty());
+
+                mia->leaveServer();
+                CHECK(mia->formerServersToRetire().empty());
+                waitPastPublished(mia->fingerprint());
+                mia->connectServer(movedEndpoint);
+                mia->registerAccount();
+                const std::vector<ServerEndpoint> formers = mia->formerServersToRetire();
+                CHECK(formers.size() == 1);
+                CHECK(formers.front() == refacaded);
+                {
+                    const std::unique_ptr<Client> former
+                        = Session::makeEventClient(mia->formerServerContext(formers.front()));
+                    Session::retireFormerServer(*former, mia->serverNotice());
+                }
+                mia->formerServerSettled(formers.front());
+                CHECK(mia->formerServersToRetire().empty());
+                {
+                    const std::lock_guard<std::mutex> lock(m.mu);
+                    CHECK(m.formerWithdrawn[mia->fingerprint()] == 1);
+                }
+                CHECK(testutil::waitFor([&]() {
+                    (void)miaTab->sync();
+                    return miaTab->serverToFollow() == std::optional<ServerEndpoint>(movedEndpoint);
+                }));
+                CHECK(miaTab->followServer());
+                CHECK(miaTab->endpoint() == movedEndpoint);
+                CHECK(!miaTab->serverToFollow().has_value());
+                {
+                    const std::unique_ptr<Session> reopenedTab = opened("bz-move-tab");
+                    CHECK(reopenedTab->endpoint() == movedEndpoint);
+                    CHECK(!reopenedTab->serverToFollow().has_value());
+                }
+                std::printf("TestDeliveryPass: a primary moved to another server, took its address "
+                            "offline on the former one and its other device followed\n");
+            }
         }
     }
 
@@ -4245,6 +4357,7 @@ try {
         }
     }
 
+    movedServer.stop();
     server.stop();
     gatewayServer.stop();
 

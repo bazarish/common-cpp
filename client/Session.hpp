@@ -358,6 +358,20 @@ public:
     std::string gatewayRefusal() const;
     std::vector<std::string> facadeAddresses() const;
 
+    void leaveServer();
+    void announceServer();
+    std::vector<ServerEndpoint> formerServersToRetire() const;
+    struct ServerNotice {
+        std::string deliveryId;
+        Bytes payload;
+        std::string kind;
+    };
+    ServerNotice serverNotice() const;
+    static void retireFormerServer(Client& former, const ServerNotice& notice);
+    void formerServerSettled(const ServerEndpoint& former);
+    std::optional<ServerEndpoint> serverToFollow() const;
+    bool followServer();
+
     // The account must be closed everywhere while its database is re-encrypted.
     static void changePassphrase(const std::filesystem::path& accountFile,
         const std::string& oldPassphrase, const std::string& newPassphrase);
@@ -685,6 +699,7 @@ public:
     };
 
     ContactFetchContext contactFetchContext() const;
+    ContactFetchContext formerServerContext(const ServerEndpoint& former) const;
     static std::unique_ptr<Client> makeEventClient(const ContactFetchContext& context);
     // The items this device keeps are left out of the answer and do not end a held wait.
     static std::vector<PendingEntry> waitForMail(
@@ -1101,6 +1116,8 @@ private:
     const DeviceBook& bookFor(const std::string& peerFingerprint) const;
     void requirePrimary(const std::string& what) const;
     void joinAsSecondary();
+    void takeServerNotice(const nlohmann::json& body);
+    void persistServerMoves() const;
     SecretBytes openItem(const Bytes& sealed) const;
     std::vector<std::string> siblingDevices() const;
     void persistOwnDevices() const;
@@ -1550,6 +1567,12 @@ private:
     std::set<std::string> blocked_;
     // The sentAt of the last applied state message per slot: an older one replayed is ignored.
     std::map<std::string, std::int64_t> stateClock_;
+    struct FormerServer {
+        ServerEndpoint endpoint;
+        bool armed = false;
+    };
+    std::vector<FormerServer> formerServers_;
+    std::optional<ServerEndpoint> serverToFollow_;
     BotMenuMarks botMenus_;
     // Pass handles (base64) our server has not confirmed dropping.
     std::set<std::string> pendingPassRevokes_;

@@ -82,9 +82,46 @@ void checkServers(const nlohmann::json& servers)
     }
 }
 
+constexpr std::string_view kHttpsPrefix = "https://";
+
+nlohmann::json endpointJson(const ServerEndpoint& endpoint)
+{
+    nlohmann::json facades = nlohmann::json::array();
+    for (const Facade& facade : endpoint.facades) {
+        facades.push_back(facadeAddress(facade));
+    }
+    return {
+        {"serverFingerprint", endpoint.serverFingerprint},
+        {"facades", facades},
+        {"reseeds", endpoint.reseeds},
+    };
+}
+
+ServerEndpoint endpointOf(const nlohmann::json& json)
+{
+    ServerEndpoint endpoint;
+    endpoint.serverFingerprint = json.at("serverFingerprint").get<std::string>();
+    requireFingerprint(endpoint.serverFingerprint);
+    for (const nlohmann::json& address : json.at("facades")) {
+        endpoint.facades.push_back(parseFacadeAddress(address.get<std::string>()));
+    }
+    if (endpoint.facades.empty()) {
+        throw std::invalid_argument("a server named without a facade");
+    }
+    endpoint.reseeds = json.at("reseeds").get<std::vector<std::string>>();
+    for (const std::string& reseed : endpoint.reseeds) {
+        if (!reseed.starts_with(kHttpsPrefix)) {
+            throw std::invalid_argument("a reseed address that is not https");
+        }
+    }
+    return endpoint;
+}
+
 constexpr std::size_t kPassPrefixChars = 12;
 
 constexpr char kStateClockKey[] = "state-clock";
+constexpr char kFormerServersRow[] = "former-servers";
+constexpr char kServerToFollowRow[] = "server-to-follow";
 constexpr char kDeviceRevokedRow[] = "device-revoked";
 constexpr char kRevokedSeenRow[] = "revoked-seen";
 constexpr std::int64_t kRevokedShownDays = 30;
@@ -1004,6 +1041,13 @@ void Session::connectServer(const ServerEndpoint& endpoint)
     if (!endpoint.facades.empty()) {
         requireFingerprint(endpoint.serverFingerprint);
     }
+    const std::size_t formers = formerServers_.size();
+    std::erase_if(formerServers_, [&endpoint](const FormerServer& former) {
+        return former.endpoint.serverFingerprint == endpoint.serverFingerprint;
+    });
+    if (formerServers_.size() != formers) {
+        persistServerMoves();
+    }
     if (endpoint != client_->endpoint()) {
         std::shared_ptr<WireLog> log = client_->wireLogHandle();
         client_ = std::make_unique<Client>(
@@ -1044,6 +1088,129 @@ std::vector<std::string> Session::facadeAddresses() const
         addresses.push_back(facadeAddress(facade));
     }
     return addresses;
+}
+
+void Session::leaveServer()
+{
+    requirePrimary("move the account to another server");
+    const ServerEndpoint& current = client_->endpoint();
+    if (current.facades.empty()) {
+        return;
+    }
+    std::erase_if(formerServers_, [&current](const FormerServer& former) {
+        return former.endpoint.serverFingerprint == current.serverFingerprint;
+    });
+    formerServers_.push_back({current, false});
+    persistServerMoves();
+}
+
+void Session::announceServer()
+{
+    requirePrimary("tell the account's devices its server");
+    static_cast<void>(newerState(kTypeDeviceAccountServer, nowMillis()));
+    sendSelf({
+        {"type", kTypeDeviceAccountServer},
+        {"server", endpointJson(client_->endpoint())},
+    });
+}
+
+std::vector<ServerEndpoint> Session::formerServersToRetire() const
+{
+    std::vector<ServerEndpoint> armed;
+    for (const FormerServer& former : formerServers_) {
+        if (former.armed) {
+            armed.push_back(former.endpoint);
+        }
+    }
+    return armed;
+}
+
+Session::ServerNotice Session::serverNotice() const
+{
+    SecretJson wiped(envelope(kTypeDeviceAccountServer, newMessageId(),
+        {
+            {"type", kTypeDeviceAccountServer},
+            {"server", endpointJson(client_->endpoint())},
+        }));
+    signAuthorship(wiped.value, client_->credential(), false);
+    const SecretBytes plain(encodedBody(wiped.value));
+    const std::optional<EpochPublic> epoch = epochFor(ownEpochs(), epochClock_());
+    if (!epoch.has_value()) {
+        throw std::runtime_error("no epoch key of this account to seal the server notice to");
+    }
+    ServerNotice notice;
+    notice.deliveryId = toHex(randomBytes(kDeliveryIdBytes));
+    notice.payload = sealToEpoch(plain.bytes(), *epoch);
+    notice.kind = kTypeDeviceAccountServer;
+    return notice;
+}
+
+Session::ContactFetchContext Session::formerServerContext(const ServerEndpoint& former) const
+{
+    ContactFetchContext context = contactFetchContext();
+    context.endpoint = former;
+    context.revoked.reset();
+    return context;
+}
+
+void Session::retireFormerServer(Client& former, const ServerNotice& notice)
+{
+    former.sendI2pTransient(Bytes{}, 0, {});
+    former.submitSelf(notice.deliveryId, notice.payload, notice.kind, std::string());
+}
+
+void Session::formerServerSettled(const ServerEndpoint& former)
+{
+    std::erase_if(formerServers_, [&former](const FormerServer& held) {
+        return held.endpoint.serverFingerprint == former.serverFingerprint;
+    });
+    persistServerMoves();
+}
+
+std::optional<ServerEndpoint> Session::serverToFollow() const
+{
+    return serverToFollow_;
+}
+
+bool Session::followServer()
+{
+    if (!serverToFollow_.has_value()) {
+        return false;
+    }
+    const ServerEndpoint next = *serverToFollow_;
+    const bool moved = next.serverFingerprint != client_->endpoint().serverFingerprint;
+    serverToFollow_.reset();
+    connectServer(next);
+    persistServerMoves();
+    if (moved) {
+        joinAsSecondary();
+    }
+    return moved;
+}
+
+void Session::takeServerNotice(const nlohmann::json& body)
+{
+    const ServerEndpoint next = endpointOf(body.at("server"));
+    if (next == client_->endpoint()) {
+        serverToFollow_.reset();
+    } else {
+        serverToFollow_ = next;
+    }
+    persistServerMoves();
+}
+
+void Session::persistServerMoves() const
+{
+    nlohmann::json formers = nlohmann::json::array();
+    for (const FormerServer& former : formerServers_) {
+        formers.push_back({{"server", endpointJson(former.endpoint)}, {"armed", former.armed}});
+    }
+    db_->putDocument(kFormerServersRow, formers);
+    if (serverToFollow_.has_value()) {
+        db_->putDocument(kServerToFollowRow, endpointJson(*serverToFollow_));
+    } else {
+        db_->erase(kServerToFollowRow);
+    }
 }
 
 std::unique_ptr<Session> Session::open(
@@ -1281,6 +1448,16 @@ std::unique_ptr<Session> Session::open(
         }
     }
 
+    const nlohmann::json formers = session->db_->document(kFormerServersRow);
+    if (formers.is_array()) {
+        for (const nlohmann::json& former : formers) {
+            session->formerServers_.push_back(
+                {endpointOf(former.at("server")), former.at("armed").get<bool>()});
+        }
+    }
+    if (session->db_->has(kServerToFollowRow)) {
+        session->serverToFollow_ = endpointOf(session->db_->document(kServerToFollowRow));
+    }
     session->signRoutingCarrier();
     session->eraseEndedEpochKeys();
     return session;
@@ -1804,6 +1981,13 @@ void Session::registerAccount()
     const bool movedOnRouting = delegateRouting();
     if (movedOnCard || movedOnRouting) {
         announceNewRouting();
+    }
+    if (std::any_of(formerServers_.begin(), formerServers_.end(),
+            [](const FormerServer& former) { return !former.armed; })) {
+        for (FormerServer& former : formerServers_) {
+            former.armed = true;
+        }
+        persistServerMoves();
     }
 }
 
@@ -5933,6 +6117,18 @@ std::vector<IncomingMessage> Session::takeIn(
                                 persistMeta();
                             }
                             message.text = name_;
+                        }
+                    } else if (type == kTypeDeviceAccountServer) {
+                        message.contentType = type;
+                        if (message.fromFingerprint == fingerprint() && byPrimary
+                            && newerState(type, message.sentAt)) {
+                            try {
+                                takeServerNotice(body);
+                            } catch (const StorageError&) {
+                                throw;
+                            } catch (const std::exception& error) {
+                                log::info("a device's server notice was not taken: {}", error.what());
+                            }
                         }
                     } else if (type == kTypeDeviceServers) {
                         message.contentType = type;

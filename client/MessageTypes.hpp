@@ -45,6 +45,7 @@ inline constexpr char kCallMarkMissed[] = "missed";
 inline constexpr char kTypeDeviceChatClear[] = "device.chat-clear";
 inline constexpr char kTypeDeviceAccountName[] = "device.account-name";
 inline constexpr char kTypeDeviceServers[] = "device.servers";
+inline constexpr char kTypeDeviceAccountServer[] = "device.account-server";
 inline constexpr char kTypeDeviceAccountPrefs[] = "device.account-prefs";
 inline constexpr char kTypeDeviceSavedClear[] = "device.saved-clear";
 inline constexpr char kTypeDeviceContactRemove[] = "device.contact-remove";
