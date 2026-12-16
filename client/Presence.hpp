@@ -56,16 +56,21 @@ struct PresenceWatch {
 };
 
 // Sealed to the watched account's current epoch; signed by the Ed25519 half of the device key alone.
-Bytes presenceWatchFrame(const PresenceWatch& watch, const Key& signer, const EpochPublic& recipient);
+Bytes presenceWatchFrame(const PresenceWatch& watch, const Identity& signer, const EpochPublic& recipient);
 
 bazarish::i2p::EndpointConfig presenceEndpointShape();
 PresenceNet i2pPresenceNet(std::filesystem::path routerDir, std::string accountLabel);
 
+struct PresenceDeviceKeys {
+    Bytes classicalDer;
+    Bytes pqDer;
+};
+
 struct PresenceContact {
     std::string fingerprint;
     std::vector<EpochPublic> epochs;
-    // Ed25519 SPKI DER of each active device, by device id.
-    std::map<std::string, Bytes> devices;
+    // The signing keys of each active device, by device id.
+    std::map<std::string, PresenceDeviceKeys> devices;
     PresenceSchedule schedule;
 };
 

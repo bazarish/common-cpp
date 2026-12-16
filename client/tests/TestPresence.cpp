@@ -391,7 +391,7 @@ struct Person {
         PresenceContact contact;
         contact.fingerprint = identity.fingerprint();
         contact.epochs = ring->inUse(0);
-        contact.devices = {{deviceIdOf(identity.classical().publicDer(), identity.pq().publicDer()), identity.classical().publicDer()}};
+        contact.devices = {{deviceIdOf(identity.classical().publicDer(), identity.pq().publicDer()), PresenceDeviceKeys{identity.classical().publicDer(), identity.pq().publicDer()}}};
         contact.schedule = presenceScheduleFrom(seed, kDay, kScheduledDays);
         return contact;
     }
@@ -415,7 +415,7 @@ public:
         watch.reply = link_.host();
         watch.sentAt = g_utc.load();
         key_ = watch.key.bytes();
-        lastWatch_ = presenceWatchFrame(watch, from.identity.classical(), *epochFor(to.ring->inUse(0), watch.sentAt));
+        lastWatch_ = presenceWatchFrame(watch, from.identity, *epochFor(to.ring->inUse(0), watch.sentAt));
         link_.send(toHost, lastWatch_);
         return next(kKnockWait).has_value();
     }
@@ -759,7 +759,7 @@ try {
             door.readerKey = dave.presence.rawPrivate();
             FakeLink inbox(net, net.open(door));
             const EpochPublic aliceSealing = *epochFor(alice.ring->inUse(0), g_utc.load());
-            const auto knock = [&](const Key& signer) {
+            const auto knock = [&](const Identity& signer) {
                 PresenceWatch watch;
                 watch.id = randomBytes(kPresenceSubscriptionIdBytes);
                 watch.key = SecretBytes(randomBytes(kAeadKeyBytes));
@@ -781,8 +781,9 @@ try {
                 inbox.send(alice.dest, frame);
             };
             wronglyTyped();
-            CHECK(knock(dave.identity.classical()));
-            CHECK(!knock(bob.identity.classical()));
+            CHECK(knock(dave.identity));
+            CHECK(!knock(bob.identity));
+            CHECK(!knock(Identity::fromPrivatePem(dave.identity.classical().privatePem() + Identity::generate().pq().privatePem())));
             Door tomorrows(net, dave.seed.readerFor(kDay + 1));
             CHECK(!tomorrows.knock(dave, alice, alice.dest));
             Door todays(net, dave.seed.readerFor(kDay));

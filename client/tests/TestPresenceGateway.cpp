@@ -127,7 +127,7 @@ try {
     PresenceContact contact;
     contact.fingerprint = bob.fingerprint();
     contact.epochs = bobRing->inUse(0);
-    contact.devices = {{deviceIdOf(bob.classical().publicDer(), bob.pq().publicDer()), bob.classical().publicDer()}};
+    contact.devices = {{deviceIdOf(bob.classical().publicDer(), bob.pq().publicDer()), PresenceDeviceKeys{bob.classical().publicDer(), bob.pq().publicDer()}}};
     contact.schedule = presenceScheduleFrom(bobSeed, kDay, kScheduledDays);
     PresenceTimings timings;
     timings.watchRetry = kWatchRetry;

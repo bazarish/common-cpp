@@ -48,6 +48,7 @@ constexpr char kStateKeyInfo[] = "bazarish presence state v1";
 constexpr char kWatchTag[] = "presence.watch";
 constexpr char kWatchDomain[] = "bazarish presence watch v1";
 constexpr char kWatchSignatureField[] = "sig";
+constexpr char kWatchPqSignatureField[] = "sigPq";
 
 constexpr std::int64_t kWatchSkewSeconds = 120;
 // Presence.md, Watching.
@@ -275,7 +276,7 @@ struct Incoming {
 
 }  // namespace
 
-Bytes presenceWatchFrame(const PresenceWatch& watch, const Key& signer, const EpochPublic& recipient)
+Bytes presenceWatchFrame(const PresenceWatch& watch, const Identity& signer, const EpochPublic& recipient)
 {
     SecretJson held(nlohmann::json{
         {"t", kWatchTag},
@@ -287,8 +288,9 @@ Bytes presenceWatchFrame(const PresenceWatch& watch, const Key& signer, const Ep
         {"sentAt", watch.sentAt},
     });
     nlohmann::json& content = held.value;
-    content[kWatchSignatureField]
-        = nlohmann::json::binary(sign(signer, watchSigningInput(content).bytes()));
+    const Bytes input = watchSigningInput(content).bytes();
+    content[kWatchSignatureField] = nlohmann::json::binary(sign(signer.classical(), input));
+    content[kWatchPqSignatureField] = nlohmann::json::binary(sign(signer.pq(), input));
     const Bytes sealed
         = sealToEpoch(SecretBytes(nlohmann::json::to_cbor(content)).bytes(), recipient);
     Bytes frame = headerFor(kWatchType, watch.id);
@@ -621,7 +623,7 @@ struct Presence::Impl {
         }
         const PresenceWatch watch{outgoing.id, outgoing.key, account.fingerprint, account.device,
             lane.runner->link->host(), utc};
-        const Bytes frame = presenceWatchFrame(watch, identity.classical(), *epoch);
+        const Bytes frame = presenceWatchFrame(watch, identity, *epoch);
         if (outgoing.sentBefore) {
             sendAfterLookup(*lane.runner, outgoing.host, frame);
         } else {
@@ -687,14 +689,21 @@ struct Presence::Impl {
         if (!contact.has_value() || !readsOn(from, day)) {
             return;
         }
-        if (!content.contains(kWatchSignatureField) || !content.at(kWatchSignatureField).is_binary()) {
+        if (!content.contains(kWatchSignatureField) || !content.at(kWatchSignatureField).is_binary()
+            || !content.contains(kWatchPqSignatureField) || !content.at(kWatchPqSignatureField).is_binary()) {
             return;
         }
         const Bytes signature = content.at(kWatchSignatureField).get_binary();
+        const Bytes pqSignature = content.at(kWatchPqSignatureField).get_binary();
         content.erase(kWatchSignatureField);
+        content.erase(kWatchPqSignatureField);
         const auto device = contact->get().devices.find(content.value("dev", std::string()));
-        if (device == contact->get().devices.end()
-            || !verify(Key::fromPublicDer(device->second), watchSigningInput(content).bytes(), signature)) {
+        if (device == contact->get().devices.end()) {
+            return;
+        }
+        const Bytes input = watchSigningInput(content).bytes();
+        if (!verify(Key::fromPublicDer(device->second.classicalDer), input, signature)
+            || !verify(Key::fromPublicDer(device->second.pqDer), input, pqSignature)) {
             return;
         }
         const std::int64_t sentAt = content.value("sentAt", std::int64_t{0});

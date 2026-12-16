@@ -73,7 +73,7 @@ struct Person {
         PresenceContact contact;
         contact.fingerprint = identity.fingerprint();
         contact.epochs = ring->inUse(0);
-        contact.devices = {{deviceIdOf(identity.classical().publicDer(), identity.pq().publicDer()), identity.classical().publicDer()}};
+        contact.devices = {{deviceIdOf(identity.classical().publicDer(), identity.pq().publicDer()), PresenceDeviceKeys{identity.classical().publicDer(), identity.pq().publicDer()}}};
         contact.schedule = presenceScheduleFrom(seed, kDay, kScheduledDays);
         return contact;
     }
