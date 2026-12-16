@@ -263,23 +263,25 @@ private:
         const std::string cls = inner.at("class").get<std::string>();
         const std::string mailbox = inner.at("mailbox").get<std::string>();
         const std::string deliveryId = inner.at("deliveryId").get<std::string>();
+        const Bytes answerKey = fromBase64(inner.at("answer").get<std::string>());
+        const auto refusedWith = [&](const std::string& code, const std::string& message) {
+            return nlohmann::json{{"delivered", false}, {"errorCode", code}, {"errorMessage", message},
+                       {"deliveryId", deliveryId}, {"mac", deliveryAnswerMac(answerKey, deliveryId, false, code)}}
+                       .dump()
+                + "\n";
+        };
 
         {
             std::lock_guard<std::mutex> lock(mock_.mu);
             if (!mock_.refuseWith.empty()) {
-                const nlohmann::json refusal = {{"delivered", false},
-                    {"errorCode", mock_.refuseWith}, {"errorMessage", "refused by the test"}};
-                return refusal.dump() + "\n";
+                return refusedWith(mock_.refuseWith, "refused by the test");
             }
             const bool fresh = mock_.seenIds[mailbox].count(deliveryId) == 0;
             if (cls == "content" && fresh) {
                 const Bytes presented = fromBase64(inner.at("pass").get<std::string>());
                 if (mock_.registered[mailbox].count(toBase64(deliveryPassHandle(presented)))
                     != 1) {
-                    const nlohmann::json refusal = {{"delivered", false},
-                        {"errorCode", "DELIVERY_REJECTED"},
-                        {"errorMessage", "delivery rejected"}};
-                    return refusal.dump() + "\n";
+                    return refusedWith("DELIVERY_REJECTED", "delivery rejected");
                 }
             }
             if (cls == "contact") {
@@ -297,12 +299,10 @@ private:
                 return {};
             }
         }
-        const Bytes signedBytes = deliveryAckInput(deliveryId);
         const nlohmann::json reply = {
             {"delivered", true},
             {"deliveryId", deliveryId},
-            {"signerPub", toBase64(signingKey_.publicDer())},
-            {"sig", toBase64(bazarish::sign(signingKey_, signedBytes))},
+            {"mac", deliveryAnswerMac(answerKey, deliveryId, true, {})},
         };
         return reply.dump() + "\n";
     }

@@ -1,4 +1,5 @@
 // Bazarish project (c) 2026
+#include <bazarish/DeliveryEnvelope.hpp>
 #include <bazarish/FederationFrame.hpp>
 
 #include "TestUtil.hpp"
@@ -71,13 +72,14 @@ try {
     }
 
     {
+        const Bytes answerKey(kDeliveryAnswerKeyBytes, 0x05);
         const nlohmann::json reply = {{"delivered", true}, {"deliveryId", "abc123"},
-            {"signerPub", toBase64(Bytes{7, 7})}, {"sig", toBase64(Bytes{9, 9, 9})}};
+            {"mac", deliveryAnswerMac(answerKey, "abc123", true, {})}};
         const FederationDeliverResult parsed = parseFederationDeliverReply(reply.dump());
         CHECK(parsed.delivered);
         CHECK(parsed.deliveryId == "abc123");
-        CHECK((parsed.signerPublicDer == Bytes{7, 7}));
-        CHECK((parsed.signature == Bytes{9, 9, 9}));
+        CHECK(deliveryAnswerHolds(answerKey, parsed));
+        CHECK(!deliveryAnswerHolds(Bytes(kDeliveryAnswerKeyBytes, 0x06), parsed));
         CHECK(parsed.errorCode.empty());
     }
 
@@ -88,7 +90,7 @@ try {
         CHECK(!parsed.delivered);
         CHECK(parsed.errorCode == "DELIVERY_REJECTED");
         CHECK(parsed.errorMessage == "delivery rejected");
-        CHECK(parsed.signature.empty());
+        CHECK(parsed.mac.empty());
     }
 
     {

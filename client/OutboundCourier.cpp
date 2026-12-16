@@ -88,21 +88,6 @@ private:
 };
 constexpr char kExpiredMessage[] = "it was no longer current when its recipient could be reached";
 
-bool signedForUs(const FederationDeliverResult& reply, const std::string& deliveryId)
-{
-    if (reply.deliveryId != deliveryId || reply.signature.empty()) {
-        return false;
-    }
-    const Bytes signedBytes = deliveryAckInput(deliveryId);
-    try {
-        return bazarish::verify(
-            Key::fromPublicDer(reply.signerPublicDer), signedBytes, reply.signature);
-    } catch (const std::exception& error) {
-        bazarish::log::warn("a delivery confirmation did not verify: {}", error.what());
-        return false;
-    }
-}
-
 std::int64_t utcMillisNow()
 {
     return std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -779,10 +764,12 @@ OutboundCourier::Answer OutboundCourier::attemptFederation(const Letter& letter,
 {
     const std::string& toDest = letter.route;
     Bytes sealed;
+    const Bytes answerKey = randomBytes(kDeliveryAnswerKeyBytes);
     try {
         sealed = sealDeliveryEnvelope(
             DeliveryEnvelope{letter.deliveryClass, letter.mailbox, letter.deliveryId,
-                letter.pass.empty() ? std::nullopt : std::optional<Bytes>(letter.pass)},
+                letter.pass.empty() ? std::nullopt : std::optional<Bytes>(letter.pass), keyDigest(letter.payload),
+                answerKey},
             Key::fromPublicDer(letter.servingSealingDer));
     } catch (const std::exception& error) {
         outcome.reason = NotStored::eNotSealed;
@@ -828,9 +815,8 @@ OutboundCourier::Answer OutboundCourier::attemptFederation(const Letter& letter,
         return stream->answered() ? Answer::eBroken : Answer::eUnanswered;
     }
     unwatch(stream);
-    if (reply.delivered && !signedForUs(reply, letter.deliveryId)) {
-        bazarish::log::warn(
-            "delivery to {} was claimed without a valid signature", routeName(toDest, letter.peer));
+    if (reply.deliveryId != letter.deliveryId || !deliveryAnswerHolds(answerKey, reply)) {
+        bazarish::log::warn("an answer from {} that its recipient did not write", routeName(toDest, letter.peer));
         return Answer::eUnanswered;
     }
     outcome.stored = reply.delivered;

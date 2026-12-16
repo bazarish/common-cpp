@@ -19,12 +19,13 @@ struct FederationDeliverResult {
     std::string errorCode;
     std::string errorMessage;
     std::string deliveryId;
-    Bytes signerPublicDer;
-    Bytes signature;
+    std::string mac;
 };
 
-// What the admitting destination signs to say it stored a delivery (Federation.md).
-Bytes deliveryAckInput(const std::string& deliveryId);
+// Federation.md: the answer to a delivery, under the key its envelope carried.
+std::string deliveryAnswerMac(const Bytes& answerKey, const std::string& deliveryId, bool delivered,
+    const std::string& errorCode);
+bool deliveryAnswerHolds(const Bytes& answerKey, const FederationDeliverResult& reply);
 
 struct FederationFetchResult {
     bool ok = false;

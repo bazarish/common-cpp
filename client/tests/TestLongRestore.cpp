@@ -259,9 +259,11 @@ private:
         const std::string mailbox = inner.at("mailbox").get<std::string>();
         const std::string deliveryId = inner.at("deliveryId").get<std::string>();
         Account& account = mock_.accounts.at(mock_.ownerOf.at(dest_));
-        const auto refusal = [](const std::string& code) {
+        const Bytes answerKey = fromBase64(inner.at("answer").get<std::string>());
+        const auto refusal = [&](const std::string& code) {
             return nlohmann::json{{"delivered", false}, {"errorCode", code},
-                       {"errorMessage", "refused by the stand-in server"}}
+                       {"errorMessage", "refused by the stand-in server"}, {"deliveryId", deliveryId},
+                       {"mac", deliveryAnswerMac(answerKey, deliveryId, false, code)}}
                        .dump()
                 + "\n";
         };
@@ -280,8 +282,7 @@ private:
             ++mock_.stored;
         }
         return nlohmann::json{{"delivered", true}, {"deliveryId", deliveryId},
-                   {"signerPub", toBase64(signingKey_.publicDer())},
-                   {"sig", toBase64(bazarish::sign(signingKey_, deliveryAckInput(deliveryId)))}}
+                   {"mac", deliveryAnswerMac(answerKey, deliveryId, true, {})}}
                    .dump()
             + "\n";
     }

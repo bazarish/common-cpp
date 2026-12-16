@@ -46,7 +46,7 @@ constexpr std::int64_t kLeaseSeconds = 600;
 constexpr std::size_t kPayloadBytes = 64;
 constexpr std::int64_t kPastMs = 1;
 
-std::string deliveredReply(const Key& signing, const std::string& deliveryId);
+std::string answeredReply(const DeliveryEnvelope& envelope, const std::string& refusal);
 
 class ScriptedStream final : public DeliveryStream {
 public:
@@ -78,8 +78,8 @@ private:
 // A recipient's server: opens the envelope with its serving key and signs what it names.
 class ServerStream final : public DeliveryStream {
 public:
-    ServerStream(const Key& signing, const Key& serving)
-        : signing_(signing)
+    explicit ServerStream(const Key& serving, std::string refusal = {})
+        : refusal_(std::move(refusal))
         , serving_(serving)
     {
     }
@@ -93,7 +93,7 @@ public:
                 = nlohmann::json::parse(written_.substr(0, written_.find('\n')));
             const DeliveryEnvelope envelope = openDeliveryEnvelope(
                 fromBase64(header.at("sealed").get<std::string>()), serving_);
-            reply_ = deliveredReply(signing_, envelope.deliveryId) + "\n";
+            reply_ = answeredReply(envelope, refusal_) + "\n";
         }
         const ByteView from
             = viewOf(reply_).subspan(sent_, std::min(buffer.size(), reply_.size() - sent_));
@@ -107,7 +107,7 @@ public:
     void close() override {}
 
 private:
-    const Key& signing_;
+    const std::string refusal_;
     const Key& serving_;
     std::string written_;
     std::string reply_;
@@ -180,21 +180,19 @@ private:
 };
 
 struct TestKeys {
-    Key signing = Key::generateSigning();
     Key serving = Key::generateSealing();
     std::shared_ptr<EpochRing> recipient = epochtest::ringAround(nowSeconds(), "rrrrrrrrrr");
 };
 
-std::string deliveredReply(const Key& signing, const std::string& deliveryId)
+std::string answeredReply(const DeliveryEnvelope& envelope, const std::string& refusal)
 {
-    return nlohmann::json({
-                              {"delivered", true},
-                              {"deliveryId", deliveryId},
-                              {"signerPub", toBase64(signing.publicDer())},
-                              {"sig",
-                                  toBase64(bazarish::sign(signing, deliveryAckInput(deliveryId)))},
-                          })
-        .dump();
+    nlohmann::json reply = {{"delivered", refusal.empty()}, {"deliveryId", envelope.deliveryId},
+        {"mac", deliveryAnswerMac(envelope.answerKey, envelope.deliveryId, refusal.empty(), refusal)}};
+    if (!refusal.empty()) {
+        reply["errorCode"] = refusal;
+        reply["errorMessage"] = "refused";
+    }
+    return reply.dump();
 }
 
 Letter letterTo(const TestKeys& keys, const std::string& route, const std::uint64_t seq)
@@ -336,7 +334,7 @@ struct FakeNet {
             if (*cached != live) {
                 return std::make_shared<SilentStream>();
             }
-            return std::make_shared<ServerStream>(keys.signing, keys.serving);
+            return std::make_shared<ServerStream>(keys.serving);
         });
         links.lookup = [this, refreshes](
                            const std::string&) -> std::optional<i2p::LeaseSetRefresh> {
@@ -409,7 +407,7 @@ try {
         OutboundCourier courier(
             dialling([&](const std::string&) -> std::shared_ptr<DeliveryStream> {
             ++dials;
-            return std::make_shared<ServerStream>(keys.signing, keys.serving);
+            return std::make_shared<ServerStream>(keys.serving);
         }),
             record.settledFn(), quick(kFarRecheck));
         courier.submit(letterTo(keys, dest, 1), record.watchFor(1));
@@ -447,10 +445,7 @@ try {
         OutboundCourier courier(
             dialling([&](const std::string&) -> std::shared_ptr<DeliveryStream> {
             ++dials;
-            return std::make_shared<ScriptedStream>(
-                nlohmann::json({{"delivered", false}, {"errorCode", "DELIVERY_REJECTED"},
-                                   {"errorMessage", "delivery rejected"}})
-                    .dump());
+            return std::make_shared<ServerStream>(keys.serving, "DELIVERY_REJECTED");
         }),
             {}, quick(kFarRecheck));
         courier.submit(letterTo(keys, dest, 1), record.watchFor(1));
@@ -465,10 +460,27 @@ try {
         std::atomic<int> dials{0};
         OutboundCourier courier(
             dialling([&](const std::string&) -> std::shared_ptr<DeliveryStream> {
+            ++dials;
+            return std::make_shared<ScriptedStream>(
+                nlohmann::json({{"delivered", false}, {"errorCode", "MAILBOX_FULL"}, {"errorMessage", "full"}}).dump());
+        }),
+            {}, quick(kFarRecheck));
+        courier.submit(letterTo(keys, dest, 1), record.watchFor(1));
+        CHECK(waits(record, 1));
+        CHECK(staysUnsettled(record, 1));
+        courier.stop();
+        CHECK(!record.outcome(1).has_value());
+    }
+
+    {
+        Record record;
+        std::atomic<int> dials{0};
+        OutboundCourier courier(
+            dialling([&](const std::string&) -> std::shared_ptr<DeliveryStream> {
             if (++dials == 1) {
                 return std::make_shared<BrokenStream>();
             }
-            return std::make_shared<ServerStream>(keys.signing, keys.serving);
+            return std::make_shared<ServerStream>(keys.serving);
         }),
             {}, quick(kFarRecheck));
         courier.submit(letterTo(keys, dest, 1), record.watchFor(1));
@@ -500,7 +512,7 @@ try {
             if (dials == 2) {
                 return std::make_shared<BrokenStream>();
             }
-            return std::make_shared<ServerStream>(keys.signing, keys.serving);
+            return std::make_shared<ServerStream>(keys.serving);
         }),
             {}, quick(kFarRecheck));
         Letter big = letterTo(keys, dest, 1);
@@ -581,7 +593,7 @@ try {
                 i2p::networkChanged();
                 return std::make_shared<SilentStream>();
             }
-            return std::make_shared<ServerStream>(keys.signing, keys.serving);
+            return std::make_shared<ServerStream>(keys.serving);
         }),
             {}, quick(kFarRecheck));
         courier.submit(letterTo(keys, dest, 1), record.watchFor(1));
@@ -597,7 +609,7 @@ try {
         Record record;
         std::atomic<bool> tunnels{false};
         OutboundCourier::Links links = dialling([&](const std::string&) {
-            return std::make_shared<ServerStream>(keys.signing, keys.serving);
+            return std::make_shared<ServerStream>(keys.serving);
         });
         links.prepare = [&tunnels](const std::string&, const std::string&) {
             return tunnels.load();
@@ -722,7 +734,7 @@ try {
             if (!answers.load()) {
                 return nullptr;
             }
-            return std::make_shared<ServerStream>(keys.signing, keys.serving);
+            return std::make_shared<ServerStream>(keys.serving);
         }),
             {}, quick(kFarRecheck));
         MailWaitGate mailGate;
@@ -755,7 +767,7 @@ try {
                 i2p::networkLost();
                 return std::make_shared<BrokenStream>();
             }
-            return std::make_shared<ServerStream>(keys.signing, keys.serving);
+            return std::make_shared<ServerStream>(keys.serving);
         });
         links.lookup = [&lookups](const std::string&) -> std::optional<i2p::LeaseSetRefresh> {
             ++lookups;
@@ -844,7 +856,7 @@ try {
                 if (toDest == dest) {
                     return nullptr;
                 }
-                return std::make_shared<ServerStream>(keys.signing, keys.serving);
+                return std::make_shared<ServerStream>(keys.serving);
             }),
             {}, quick(kFarRecheck));
         courier.submit(letterTo(keys, dest, 1), record.watchFor(1));
@@ -862,7 +874,7 @@ try {
         std::vector<std::string> told;
         OutboundCourier::Links links
             = dialling([&](const std::string&) -> std::shared_ptr<DeliveryStream> {
-                  return std::make_shared<ServerStream>(keys.signing, keys.serving);
+                  return std::make_shared<ServerStream>(keys.serving);
               });
         links.keepOwn = [&](const std::string& toDest) {
             const std::lock_guard<std::mutex> lock(mutex);
@@ -905,7 +917,7 @@ try {
                     cv.wait(lock, [&release]() { return release; });
                     --inFlightSame;
                 }
-                return std::make_shared<ServerStream>(keys.signing, keys.serving);
+                return std::make_shared<ServerStream>(keys.serving);
             }),
             {}, quick(kFarRecheck));
         courier.submit(letterTo(keys, dest, 1), record.watchFor(1));

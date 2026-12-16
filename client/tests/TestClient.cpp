@@ -318,7 +318,9 @@ try {
         const Key recipientSealing = Key::fromPublicDer(servingSealing.publicDer());
         const Bytes pass = Bytes(kDeliveryPassSize, 0x33);
         const Bytes sealed = sealDeliveryEnvelope(
-            DeliveryEnvelope{"content", bob.fingerprint(), "msg-1", pass}, recipientSealing);
+            DeliveryEnvelope{"content", bob.fingerprint(), "msg-1", pass, keyDigest(Bytes{0x01}),
+                Bytes(kDeliveryAnswerKeyBytes, 0x07)},
+            recipientSealing);
         const Bytes plain = hybrid::unseal(sealed, servingSealing).bytes();
         const nlohmann::json inner = nlohmann::json::parse(plain.begin(), plain.end());
         CHECK(inner.at("class") == "content");

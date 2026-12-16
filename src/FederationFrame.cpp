@@ -1,13 +1,17 @@
 // Bazarish project (c) 2026
 #include <bazarish/FederationFrame.hpp>
+#include <bazarish/Hmac.hpp>
 #include <bazarish/JsonRead.hpp>
+#include <bazarish/SecretBytes.hpp>
+
+#include <openssl/crypto.h>
 
 #include <nlohmann/json.hpp>
 
 namespace bazarish {
 
 namespace {
-constexpr char kDeliveryAckLabel[] = "bazarish delivered v1\n";
+constexpr char kDeliveryAnswerLabel[] = "bazarish delivery answer v1\n";
 }  // namespace
 
 std::string buildFederationDeliverHeader(const Bytes& sealed, const std::size_t payloadLen)
@@ -34,11 +38,8 @@ FederationDeliverResult parseFederationDeliverReply(const std::string& line)
     if (reply.contains("deliveryId")) {
         result.deliveryId = reply.at("deliveryId").get<std::string>();
     }
-    if (reply.contains("signerPub")) {
-        result.signerPublicDer = fromBase64(reply.at("signerPub").get<std::string>());
-    }
-    if (reply.contains("sig")) {
-        result.signature = fromBase64(reply.at("sig").get<std::string>());
+    if (reply.contains("mac")) {
+        result.mac = reply.at("mac").get<std::string>();
     }
     return result;
 }
@@ -66,10 +67,18 @@ FederationFetchResult parseFederationFetchReply(const std::string& line)
     return result;
 }
 
-Bytes deliveryAckInput(const std::string& deliveryId)
+std::string deliveryAnswerMac(const Bytes& answerKey, const std::string& deliveryId, const bool delivered,
+    const std::string& errorCode)
 {
-    const std::string input = std::string(kDeliveryAckLabel) + deliveryId;
-    return Bytes(input.begin(), input.end());
+    return service::hmacSha256Hex(SecretBytes(answerKey),
+        std::string(kDeliveryAnswerLabel) + deliveryId + "\n" + (delivered ? "1" : "0") + "\n" + errorCode + "\n");
+}
+
+bool deliveryAnswerHolds(const Bytes& answerKey, const FederationDeliverResult& reply)
+{
+    const std::string expected = deliveryAnswerMac(answerKey, reply.deliveryId, reply.delivered, reply.errorCode);
+    return reply.mac.size() == expected.size()
+        && CRYPTO_memcmp(reply.mac.data(), expected.data(), expected.size()) == 0;
 }
 
 }  // namespace bazarish
