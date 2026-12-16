@@ -5740,7 +5740,12 @@ std::vector<IncomingMessage> Session::takeIn(
                             continue;
                         }
                         if (takeStoryReaction(message)) {
-                            message.contentType = kTypeStorySeen;
+                            if (message.fromFingerprint != fingerprint() && !message.text.empty()) {
+                                message.contentType = kTypeStoryReaction;
+                                message.storyRef = message.refId;
+                            } else {
+                                message.contentType = kTypeStorySeen;
+                            }
                         }
                     } else if (type == "call.invite" || type == "call.accept" || type == "call.decline"
                         || type == "call.end" || type == "call.ring" || type == "call.taken") {

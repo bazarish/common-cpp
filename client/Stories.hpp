@@ -25,6 +25,7 @@ inline constexpr std::int64_t kStoryDayMs = std::chrono::milliseconds(std::chron
 
 inline constexpr char kTypeStory[] = "story";
 inline constexpr char kTypeStorySeen[] = "story.seen";
+inline constexpr char kTypeStoryReaction[] = "story.reaction";
 inline constexpr char kTypeDeviceStory[] = "device.story";
 inline constexpr char kTypeDeviceStorySeen[] = "device.story-seen";
 
