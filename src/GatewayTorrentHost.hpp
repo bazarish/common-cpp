@@ -74,6 +74,11 @@ private:
         std::optional<TorrentState> state;
         // Why the files its info named were not taken; the torrent reads as failed.
         std::string refusal;
+        // The gateway checks pieces too, but only what was checked here reaches the file or a reader.
+        std::uint64_t checkedPrefix = 0;
+        bool checkingPrefix = false;
+        bool checkedWhole = false;
+        bool finishing = false;
     };
 
     void ask(gateway::FrameType type, const nlohmann::json& body);
@@ -83,6 +88,10 @@ private:
     void sendResumed(const Held& held);
     // The bitfield of the pieces the parts hold, and whether they hold every piece.
     std::pair<Bytes, bool> checkParts(const Held& held) const;
+    // How far from the start every piece holds against its hash, looking at pieces past `from` up to `upTo`.
+    std::uint64_t checkPrefix(const Held& held, std::uint64_t from, std::uint64_t upTo) const;
+    void checkArrived(const TorrentHash& infoHash, std::uint64_t upTo);
+    void finishArrived(const TorrentHash& infoHash);
     // False until the torrent's info is known.
     bool place(Held& held) const;
     // Takes only the info asked for, its files only where nothing is yet; gives why not, or nothing.

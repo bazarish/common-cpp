@@ -200,43 +200,81 @@ void GatewayTorrentHost::sendResumed(const Held& held)
     sendAdd(held, all, all ? Bytes() : have);
 }
 
-std::pair<Bytes, bool> GatewayTorrentHost::checkParts(const Held& held) const
+namespace {
+
+std::unique_ptr<i2pd::torrents::Torrent> readable(const Bytes& torrentFile,
+    const std::vector<std::pair<std::filesystem::path, std::uint64_t>>& fileLayout,
+    std::function<bool(std::uint64_t, Bytes&)> read)
 {
-    i2pd::torrents::Torrent parsed(
-        std::string_view(reinterpret_cast<const char*>(held.torrentFile.data()), held.torrentFile.size()));
-    if (!held.add.layout.empty()) {
+    auto parsed = std::make_unique<i2pd::torrents::Torrent>(
+        std::string_view(reinterpret_cast<const char*>(torrentFile.data()), torrentFile.size()));
+    if (!fileLayout.empty()) {
         std::vector<std::pair<std::filesystem::path, std::size_t>> layout;
-        for (const auto& [path, length] : held.add.layout) {
+        for (const auto& [path, length] : fileLayout) {
             layout.emplace_back(path, static_cast<std::size_t>(length));
         }
-        parsed.SetLayout(layout);
+        parsed->SetLayout(layout);
     }
-    parsed.SetStorage(std::make_shared<const i2pd::torrents::TorrentStorage>(i2pd::torrents::TorrentStorage{
-                          [this, &held](const std::uint64_t offset, std::uint8_t* const data, const std::size_t size) {
-                              Bytes out(size);
-                              if (!readStored(held, offset, out)) {
-                                  return false;
-                              }
-                              std::copy(out.begin(), out.end(), data);
-                              return true;
-                          },
-                          [](std::uint64_t, const std::uint8_t*, std::size_t) { return false; }}),
+    parsed->SetStorage(std::make_shared<const i2pd::torrents::TorrentStorage>(i2pd::torrents::TorrentStorage{
+                           [read = std::move(read)](const std::uint64_t offset, std::uint8_t* const data,
+                               const std::size_t size) {
+                               Bytes out(size);
+                               if (!read(offset, out)) {
+                                   return false;
+                               }
+                               std::copy(out.begin(), out.end(), data);
+                               return true;
+                           },
+                           [](std::uint64_t, const std::uint8_t*, std::size_t) { return false; }}),
         false);
-    for (std::size_t index = 0; index < parsed.GetNumPieces(); ++index) {
-        i2pd::torrents::Piece& piece = parsed.GetPiece(static_cast<int>(index));
-        bool loaded = true;
-        for (i2pd::torrents::PieceFileFragment& fragment : parsed.GetPieceFileFragments(static_cast<int>(index))) {
-            loaded = piece.Load(std::move(fragment)) && loaded;
-        }
-        if (loaded && piece.VerifyHash()) {
-            piece.Complete();
-            piece.Reset();
-        } else {
-            piece.InvalidateAllBlocks();
-        }
+    return parsed;
+}
+
+bool pieceHolds(i2pd::torrents::Torrent& parsed, const std::size_t index)
+{
+    i2pd::torrents::Piece& piece = parsed.GetPiece(static_cast<int>(index));
+    bool loaded = true;
+    for (i2pd::torrents::PieceFileFragment& fragment : parsed.GetPieceFileFragments(static_cast<int>(index))) {
+        loaded = piece.Load(std::move(fragment)) && loaded;
     }
-    auto [bitfield, all] = parsed.CreateBitfield();
+    const bool holds = loaded && piece.VerifyHash();
+    if (holds) {
+        piece.Complete();
+        piece.Reset();
+    } else {
+        piece.InvalidateAllBlocks();
+    }
+    return holds;
+}
+
+}  // namespace
+
+std::pair<Bytes, bool> GatewayTorrentHost::checkParts(const Held& held) const
+{
+    const std::unique_ptr<i2pd::torrents::Torrent> parsed = readable(held.torrentFile, held.add.layout,
+        [this, &held](const std::uint64_t offset, Bytes& out) { return readStored(held, offset, out); });
+    for (std::size_t index = 0; index < parsed->GetNumPieces(); ++index) {
+        (void)pieceHolds(*parsed, index);
+    }
+    auto [bitfield, all] = parsed->CreateBitfield();
     return {Bytes(bitfield.begin(), bitfield.end()), static_cast<bool>(all)};
+}
+
+std::uint64_t GatewayTorrentHost::checkPrefix(const Held& held, const std::uint64_t from, const std::uint64_t upTo) const
+{
+    const std::unique_ptr<i2pd::torrents::Torrent> parsed = readable(held.torrentFile, held.add.layout,
+        [this, &held](const std::uint64_t offset, Bytes& out) { return readStored(held, offset, out); });
+    const std::uint64_t pieceLength = parsed->GetPieceLength();
+    const std::uint64_t length = parsed->GetLength();
+    std::uint64_t checked = from - from % pieceLength;
+    for (std::size_t index = static_cast<std::size_t>(checked / pieceLength); index < parsed->GetNumPieces(); ++index) {
+        const std::uint64_t end = std::min(length, (index + 1) * pieceLength);
+        if (end > upTo || !pieceHolds(*parsed, index)) {
+            break;
+        }
+        checked = end;
+    }
+    return checked;
 }
 
 bool GatewayTorrentHost::place(Held& held) const
@@ -398,6 +436,10 @@ std::vector<TorrentState> GatewayTorrentHost::states() const
             states.push_back(std::move(state));
             continue;
         }
+        if (!held.checkedWhole && state.phase == TorrentPhase::eSeeding) {
+            state.phase = TorrentPhase::eChecking;
+        }
+        state.prefix = std::min(state.prefix, held.checkedPrefix);
         state.root = held.root;
         state.folder = held.folder;
         for (const Placed& file : held.files) {
@@ -477,6 +519,7 @@ void GatewayTorrentHost::close(const std::uint32_t id)
 void GatewayTorrentHost::tookStates(const nlohmann::json& body)
 {
     std::vector<TorrentHash> completed;
+    std::vector<std::pair<TorrentHash, std::uint64_t>> arrived;
     {
         const std::lock_guard<std::mutex> lock(mutex_);
         ready_ = body.value("ready", false);
@@ -494,32 +537,90 @@ void GatewayTorrentHost::tookStates(const nlohmann::json& body)
                 state.phase = TorrentPhase::eFailed;
                 state.error = held.refusal;
             }
-            if (held.add.store == nullptr && state.length > 0 && state.left == 0
-                && state.phase == TorrentPhase::eSeeding) {
-                completed.push_back(state.infoHash);
+            if (held.add.store == nullptr && held.refusal.empty() && !held.torrentFile.empty()) {
+                if (state.length > 0 && state.left == 0 && state.phase == TorrentPhase::eSeeding && !held.checkedWhole
+                    && !held.finishing) {
+                    held.finishing = true;
+                    completed.push_back(state.infoHash);
+                } else if (state.prefix > held.checkedPrefix && !held.checkingPrefix) {
+                    held.checkingPrefix = true;
+                    arrived.emplace_back(state.infoHash, state.prefix);
+                }
             }
             held.state = std::move(state);
         }
     }
-    if (!completed.empty()) {
-        post([this, completed]() {
-            for (const TorrentHash& hash : completed) {
-                Held held;
-                {
-                    const std::lock_guard<std::mutex> lock(mutex_);
-                    const auto found = torrents_.find(hash);
-                    if (found == torrents_.end()) {
-                        continue;
-                    }
-                    held.files = found->second.files;
-                }
-                try {
-                    completeFiles(held);
-                } catch (const std::exception& error) {
-                    bazarish::log::warn("i2p: a fetched file was not put in place: {}", error.what());
-                }
-            }
-        });
+    for (const auto& [hash, upTo] : arrived) {
+        post([this, hash, upTo]() { checkArrived(hash, upTo); });
+    }
+    for (const TorrentHash& hash : completed) {
+        post([this, hash]() { finishArrived(hash); });
+    }
+}
+
+void GatewayTorrentHost::checkArrived(const TorrentHash& infoHash, const std::uint64_t upTo)
+{
+    Held held;
+    {
+        const std::lock_guard<std::mutex> lock(mutex_);
+        const auto found = torrents_.find(infoHash);
+        if (found == torrents_.end()) {
+            return;
+        }
+        held = found->second;
+    }
+    std::uint64_t checked = held.checkedPrefix;
+    try {
+        checked = checkPrefix(held, held.checkedPrefix, upTo);
+    } catch (const std::exception& error) {
+        bazarish::log::warn("i2p: the fetched pieces could not be checked: {}", error.what());
+    }
+    const std::lock_guard<std::mutex> lock(mutex_);
+    const auto found = torrents_.find(infoHash);
+    if (found != torrents_.end()) {
+        found->second.checkedPrefix = std::max(found->second.checkedPrefix, checked);
+        found->second.checkingPrefix = false;
+    }
+}
+
+void GatewayTorrentHost::finishArrived(const TorrentHash& infoHash)
+{
+    Held held;
+    {
+        const std::lock_guard<std::mutex> lock(mutex_);
+        const auto found = torrents_.find(infoHash);
+        if (found == torrents_.end()) {
+            return;
+        }
+        held = found->second;
+    }
+    bool whole = false;
+    try {
+        whole = checkParts(held).second;
+    } catch (const std::exception& error) {
+        bazarish::log::warn("i2p: the fetched pieces could not be checked: {}", error.what());
+    }
+    {
+        const std::lock_guard<std::mutex> lock(mutex_);
+        const auto found = torrents_.find(infoHash);
+        if (found == torrents_.end()) {
+            return;
+        }
+        found->second.finishing = false;
+        if (!whole) {
+            found->second.refusal = "the gateway passed pieces that do not match the torrent";
+            bazarish::log::warn("i2p: {}", found->second.refusal);
+            return;
+        }
+        found->second.checkedWhole = true;
+        if (found->second.state.has_value()) {
+            found->second.checkedPrefix = found->second.state->length;
+        }
+    }
+    try {
+        completeFiles(held);
+    } catch (const std::exception& error) {
+        bazarish::log::warn("i2p: a fetched file was not put in place: {}", error.what());
     }
 }
 

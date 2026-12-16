@@ -290,6 +290,42 @@ try {
     CHECK(states.size() == 1 && states.front().files.size() == 2 && states.front().folder);
     std::printf("TestGatewayTorrentHost: a write is deciphered into the parts, which become the files once whole\n");
 
+    {
+        const std::filesystem::path forged = root / "forged";
+        i2p::GatewayTorrentHost tampered(gateway.calls(), i2p::TorrentHostConfig{}, i2p::Keys::generate());
+        const std::uint32_t tamperedId = tampered.open();
+        i2p::TorrentAdd lied = share;
+        lied.dataPath = forged;
+        tampered.add(lied);
+        for (std::size_t at = 0; at < kFirstBytes + kSecondBytes; at += kStorageChunkBytes) {
+            const std::size_t end = std::min(at + kStorageChunkBytes, kFirstBytes + kSecondBytes);
+            StorageWrite chunk;
+            chunk.host = tamperedId;
+            chunk.infoHash = hash;
+            chunk.offset = at;
+            chunk.data = Bytes(sealed.begin() + static_cast<std::ptrdiff_t>(at),
+                sealed.begin() + static_cast<std::ptrdiff_t>(end));
+            if (at <= kPieceBytes && kPieceBytes < end) {
+                chunk.data[kPieceBytes - at] ^= 0x01;
+            }
+            writeRef += 2;
+            tampered.tookStorageWrite(decode(encodeStorageWrite(writeRef, chunk)));
+        }
+        i2p::TorrentState claimed = state;
+        claimed.phase = i2p::TorrentPhase::eDownloading;
+        claimed.left = 1;
+        claimed.prefix = kTorrentBytes;
+        tampered.tookStates({{"ready", true}, {"torrents", nlohmann::json::array({torrentStateJson(claimed)})}});
+        CHECK(testutil::waitFor([&]() { return tampered.states().front().prefix == kPieceBytes; }));
+        tampered.tookStates({{"ready", true}, {"torrents", nlohmann::json::array({torrentStateJson(state)})}});
+        CHECK(testutil::waitFor([&]() {
+            tampered.tookStates({{"ready", true}, {"torrents", nlohmann::json::array({torrentStateJson(state)})}});
+            return tampered.states().front().phase == i2p::TorrentPhase::eFailed;
+        }));
+        CHECK(!std::filesystem::exists(forged / "a.bin") && !std::filesystem::exists(forged / "b.bin"));
+    }
+    std::printf("TestGatewayTorrentHost: bytes the gateway forged neither reach a reader nor become the files\n");
+
     std::filesystem::remove(kept / "b.bin");
     host.tookStorageRead(decode(encodeJson(FrameType::eStorageRead, writeRef + 2,
         {{"host", kHostId}, {"infohash", i2p::torrentHashText(hash)}, {"offset", kReadAt},
