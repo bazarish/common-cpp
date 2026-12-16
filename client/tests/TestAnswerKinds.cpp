@@ -140,7 +140,7 @@ try {
 
     gateway.replyToStreams(bytesOf(kRefusal), test::FakeGateway::StreamEnd::eClose);
     CHECK(failureOf([&]() { (void)fetch(); }) == LinkFailure::eServerRefused);
-    CHECK(post() == kForbidden);
+    CHECK(post().value().status == kForbidden);
 
     gateway.replyToStreams(bytesOf(kNotHttp), test::FakeGateway::StreamEnd::eClose);
     CHECK(failureOf([&]() { (void)fetch(); }) == LinkFailure::eServerMalformed);
