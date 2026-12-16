@@ -923,7 +923,7 @@ index f3aa2589..bbbb3a34 100644
  				peer["port"] = TORRENT_PORT;
  				peer["identHash"] = identHashStr;
 diff --git a/libi2pd_client/TorrentsTunnel.cpp b/libi2pd_client/TorrentsTunnel.cpp
-index 41449292..3dc64ad4 100644
+index 41449292..e2205464 100644
 --- a/libi2pd_client/TorrentsTunnel.cpp
 +++ b/libi2pd_client/TorrentsTunnel.cpp
 @@ -27,15 +27,14 @@ namespace i2p
@@ -1050,7 +1050,7 @@ index 41449292..3dc64ad4 100644
  		auto torrentFilePath = torrent->GetFullPath (); torrentFilePath += ".torrent";
  		std::ofstream f(torrentFilePath, std::ofstream::binary);
  		if (f)
-@@ -178,29 +212,53 @@ namespace torrents
+@@ -178,20 +212,39 @@ namespace torrents
  	void TorrentsTunnel::InitTorrentFiles (std::shared_ptr<Torrent> torrent)
  	{
  		if (!torrent || torrent->GetError () == eTorrentErrorMalformedMetaInfo) return;
@@ -1058,6 +1058,7 @@ index 41449292..3dc64ad4 100644
 +		{
 +			if (torrent->IsStoredWhole () || (!torrent->GetResume ().empty () && torrent->ApplyBitfield (torrent->GetResume ())))
 +				torrent->SetComplete ();
++			torrent->SetPlaced ();
 +			return;
 +		}
  
@@ -1092,9 +1093,7 @@ index 41449292..3dc64ad4 100644
  						torrent->SetError (eTorrentErrorFilesystemError);
  				}
  				completed = false;
- 			}
- 		}
-+		torrent->SetPlaced ();
+@@ -200,7 +253,12 @@ namespace torrents
  		if (completed) torrent->SetComplete ();
  
  		auto resumeFilePath = torrent->GetFullPath (); resumeFilePath += ".resume";
@@ -1108,7 +1107,15 @@ index 41449292..3dc64ad4 100644
  		{
  			if (!torrent->IsComplete ())
  			{
-@@ -265,7 +323,7 @@ namespace torrents
+@@ -224,6 +282,7 @@ namespace torrents
+ 		}
+ 		if (!torrent->IsComplete () && torrent->HasPaddings ())
+ 			torrent->SetPaddingBlocks ();
++		torrent->SetPlaced ();
+ 	}
+ 
+ 	bool TorrentsTunnel::CreateAndReserveFile (const std::filesystem::path& filePath, size_t reserve)
+@@ -265,7 +324,7 @@ namespace torrents
  
  	void TorrentsTunnel::SaveMagnetFile (std::shared_ptr<Torrent> torrent)
  	{
@@ -1117,7 +1124,7 @@ index 41449292..3dc64ad4 100644
  		auto filename = m_TorrentsDir/(torrent->GetInfoHash ().ToHexString () + ".magnet");
  		boost::property_tree::ptree pt;
  		pt.put ("dn", torrent->GetName ());
-@@ -322,7 +380,9 @@ namespace torrents
+@@ -322,7 +381,9 @@ namespace torrents
  			bool completed = true;
  			for (auto it: torrent->GetFiles ())
  			{
@@ -1128,7 +1135,7 @@ index 41449292..3dc64ad4 100644
  				{
  					auto partFilePath = it->GetFullFilePath (); partFilePath += ".part";
  					if (std::filesystem::exists (partFilePath))
-@@ -368,6 +428,11 @@ namespace torrents
+@@ -368,6 +429,11 @@ namespace torrents
  	void TorrentsTunnel::VerifyAndCompleteTorrent (std::shared_ptr<Torrent> torrent)
  	{
  		if (!torrent || torrent->IsComplete ()) return;
@@ -1140,7 +1147,7 @@ index 41449292..3dc64ad4 100644
  		boost::asio::post (GetDiskIOService (), [this, torrent]()
  		{
  			// we start verification from disk I/O thread to make sure all pending pieces get written
-@@ -445,6 +510,26 @@ namespace torrents
+@@ -445,6 +511,26 @@ namespace torrents
  			LogPrint (eLogInfo, "TorentsTunnel: Invalid torrent file content ", (int)torrent->GetError ());
  			return { nullptr, 0 };
  		}
@@ -1167,7 +1174,7 @@ index 41449292..3dc64ad4 100644
  		auto it = m_Torrents.find (torrent->GetInfoHash ());
  		if (it == m_Torrents.end ())
  		{
-@@ -641,6 +726,7 @@ namespace torrents
+@@ -641,6 +727,7 @@ namespace torrents
  	{
  		if (!torrent) return;
  		StopTorrent (torrent);
@@ -1175,7 +1182,7 @@ index 41449292..3dc64ad4 100644
  		boost::asio::post (GetDiskIOService (), [this, torrent, deleteFiles]()
  			{
  				// delete magnet file
-@@ -861,29 +947,19 @@ namespace torrents
+@@ -861,29 +948,19 @@ namespace torrents
  				InitTorrentFiles (torrent);
  				// delete magnet file
  				auto filename = m_TorrentsDir/(torrent->GetInfoHash ().ToHexString () + ".magnet");
@@ -1212,7 +1219,7 @@ index 41449292..3dc64ad4 100644
  	}
  
  	void TorrentsTunnel::RequestTorrentTrackers (std::shared_ptr<Torrent> torrent, TrackerAnnounceEvent event)
-@@ -923,7 +999,7 @@ namespace torrents
+@@ -923,7 +1000,7 @@ namespace torrents
  		std::map<std::string, std::string> params;
  		params.emplace ("info_hash", torrent->GetHexStringInfoHash ());
  		params.emplace ("peer_id", m_PeerID);
@@ -1221,7 +1228,7 @@ index 41449292..3dc64ad4 100644
  		params.emplace ("port", std::to_string (TORRENT_PORT)); // 6881
  		params.emplace ("compact", "1");
  		params.emplace ("uploaded", std::to_string (torrent->GetUploaded ()));
-@@ -941,21 +1017,27 @@ namespace torrents
+@@ -941,21 +1018,27 @@ namespace torrents
  		req->set (boost::beast::http::field::host, reqURL.host);
  		req->set (boost::beast::http::field::user_agent, "I2PSocketEepGet");
  		req->keep_alive (false); // Connection: close
@@ -1253,7 +1260,7 @@ index 41449292..3dc64ad4 100644
  		std::shared_ptr<boost::beast::http::request<boost::beast::http::string_body> > req, size_t trackerID)
  	{
  		if (!ecode)
-@@ -986,12 +1068,12 @@ namespace torrents
+@@ -986,12 +1069,12 @@ namespace torrents
  	{
  		if (!torrent || torrent->IsConnectedToPeer (peer)) return;
  		LogPrint (eLogDebug, "TorrentsTunnel: Connecting to peer ", peer.ToBase32 () + ".b32.i2p");
@@ -1268,7 +1275,7 @@ index 41449292..3dc64ad4 100644
  			{
  				if (stream)
  				{
-@@ -1074,7 +1156,7 @@ namespace torrents
+@@ -1074,7 +1157,7 @@ namespace torrents
  						if (!it.second->GetNextTrackerRequestTime (i) &&  // first time
  							(std::get<1>(m_Trackers[i]) || it.second->GetAnnounceTrackerID () == (int)i))
  						{
@@ -1277,7 +1284,7 @@ index 41449292..3dc64ad4 100644
  								(TRACKER_INITIAL_REQUEST_INTERVAL_VARIANCE*(m_Torrents.size ()/TRACKER_INITIAL_REQUEST_BATCH_SIZE + 1));
  							if (initialInterval <= TRACKER_REQUESTS_CHECK_TIMEOUT) initialInterval = 0; // request immeditely
  							it.second->SetNextTrackerRequestTime (i, ts + initialInterval);
-@@ -1088,7 +1170,7 @@ namespace torrents
+@@ -1088,7 +1171,7 @@ namespace torrents
  							}
  							if (RequestTracker (i, it.second, eTrackerAnnounceEventNone))
  							{
@@ -1286,7 +1293,7 @@ index 41449292..3dc64ad4 100644
  								it.second->SetNextTrackerRequestTime (i, ts + nextInterval);
  							}
  						}
-@@ -1103,15 +1185,15 @@ namespace torrents
+@@ -1103,15 +1186,15 @@ namespace torrents
  								if (m_DHT) m_DHT->GetPeersAndAnnounce (it.second);
  								if (it.second->GetLastDHTAnnounceTime ())
  									it.second->SetNextDHTUpdateTime (ts/1000 + DHT_TORRENT_UPDATE_INTERVAL +
@@ -1305,7 +1312,7 @@ index 41449292..3dc64ad4 100644
  					}
  				}
  			}
-@@ -1131,10 +1213,10 @@ namespace torrents
+@@ -1131,10 +1214,10 @@ namespace torrents
  		if (ecode != boost::asio::error::operation_aborted)
  		{
  			auto ts = i2p::util::GetMonotonicSeconds ();
@@ -1318,7 +1325,7 @@ index 41449292..3dc64ad4 100644
  				});
  			ScheduleKeepAliveCheck ();
  		}
-@@ -1162,7 +1244,7 @@ namespace torrents
+@@ -1162,7 +1245,7 @@ namespace torrents
  						if (numPeers)
  							LogPrint (eLogDebug, "TorrentsTunnel: Reconnecting to ", numPeers, " peers");
  					}
@@ -1327,7 +1334,7 @@ index 41449292..3dc64ad4 100644
  				}
  
  			ScheduleReconnectCheck ();
-@@ -1201,7 +1283,7 @@ namespace torrents
+@@ -1201,7 +1284,7 @@ namespace torrents
  							if (ts > it->GetLastAccessTime () + TORRENT_FILE_INACTIVITY_TIMEOUT)
  								it->Close ();
  					});
@@ -1336,7 +1343,7 @@ index 41449292..3dc64ad4 100644
  				}
  			ScheduleStatusUpdate ();
  		}
-@@ -1211,11 +1293,10 @@ namespace torrents
+@@ -1211,11 +1294,10 @@ namespace torrents
  	{
  		if (!torrent) return;
  		torrent->StartCountingPeers ();
@@ -1350,7 +1357,7 @@ index 41449292..3dc64ad4 100644
  					if (conn->GetTorrent () == torrent)
  						torrent->ApplyPeerRemoteBitfield (conn->GetRemoteBitfield ());
  				}
-@@ -1418,6 +1499,11 @@ namespace torrents
+@@ -1418,6 +1500,11 @@ namespace torrents
  			LogPrint (eLogInfo, "TorrentsTunnel: Non-I2P address ", reqURL.host, " in tracker announce");
  			return -1;
  		}
@@ -1362,7 +1369,7 @@ index 41449292..3dc64ad4 100644
  		auto reqAddr = i2p::client::context.GetAddressBook ().GetAddress (reqURL.host);
  		if (reqAddr)
  		{
-@@ -1452,8 +1538,12 @@ namespace torrents
+@@ -1452,8 +1539,12 @@ namespace torrents
  		{
  			if (!m_DHT)
  			{

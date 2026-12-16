@@ -129,6 +129,9 @@ TorrentPhase phaseOf(const i2pd::torrents::Torrent& torrent)
     if (!torrent.IsValid()) {
         return TorrentPhase::eFetchingInfo;
     }
+    if (!torrent.IsPlaced()) {
+        return TorrentPhase::eChecking;
+    }
     switch (torrent.GetStatus()) {
     case i2pd::torrents::eTorrentStatusStopped:
         return TorrentPhase::eStopped;
@@ -294,6 +297,9 @@ public:
                 state.phase = phaseOf(*torrent);
                 if (torrent->IsValid()) {
                     state.length = torrent->GetLength();
+                    state.left = state.length;
+                }
+                if (torrent->IsValid() && torrent->IsPlaced()) {
                     state.left = torrent->GetLeft();
                     const std::vector<std::uint8_t> have = torrent->CreateBitfield().first;
                     state.have.assign(have.begin(), have.end());
@@ -315,7 +321,7 @@ public:
                             static_cast<std::uint32_t>(pieces.count()), static_cast<std::uint32_t>(pieces.size())});
                     }
                 }
-                if (torrent->IsPlaced()) {
+                if (torrent->IsPlaced() && torrent->GetStorage() == nullptr) {
                     for (const std::shared_ptr<i2pd::torrents::TorrentFile>& file : torrent->GetFiles()) {
                         if (!file->IsPadding()) {
                             state.files.push_back(TorrentDataFile{file->GetFullFilePath(), file->GetDataLength()});
@@ -358,7 +364,7 @@ public:
                     continue;
                 }
                 TorrentData data;
-                if (torrent->IsPlaced()) {
+                if (torrent->IsPlaced() && torrent->GetStorage() == nullptr) {
                     for (const std::shared_ptr<i2pd::torrents::TorrentFile>& file : torrent->GetFiles()) {
                         if (!file->IsPadding()) {
                             data.files.push_back(file->GetFullFilePath());
