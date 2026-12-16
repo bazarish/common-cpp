@@ -99,6 +99,7 @@ struct Contact {
     bool statusSentToPeer = false;
     bool notifications = true;
     bool allowCalls = true;
+    bool stories = true;
 };
 
 enum class GroupKind {
@@ -501,10 +502,12 @@ public:
 
     bool contactNotifications(const std::string& peerFingerprint) const;
     bool contactCalls(const std::string& peerFingerprint) const;
+    bool contactStories(const std::string& peerFingerprint) const;
     AccountKind contactKind(const std::string& peerFingerprint) const;
     PresenceSchedule contactPresence(const std::string& peerFingerprint) const;
     void setContactNotifications(const std::string& peerFingerprint, bool on);
     void setContactCalls(const std::string& peerFingerprint, bool allowed);
+    void setContactStories(const std::string& peerFingerprint, bool taken);
 
     bool acceptCalls() const { return acceptCalls_; }
     void setAcceptCalls(bool accept);
@@ -1431,6 +1434,8 @@ private:
     bool takeStoryReaction(const IncomingMessage& message);
     void keepStoryPoster(Story& story);
     void dropStoryMedia(const std::string& id);
+    void dropStoriesOf(const std::string& author);
+    void sendContactPrefs(const std::string& peerFingerprint, const Contact& contact);
     bool mediaIdTaken(const std::string& id);
     void fetchStoryVideo(const Story& story);
     // Shared with the torrents' thread, which besides this only saves the torrents row and wakes the courier.

@@ -84,6 +84,7 @@ add_library(bazarish_common STATIC
     src/Percent.cpp
     src/ServerDescriptor.cpp
     src/PairLink.cpp
+    src/ManageLink.cpp
     src/Resolve.cpp
     src/ResolvePuzzle.cpp
     src/I2pHttp.cpp

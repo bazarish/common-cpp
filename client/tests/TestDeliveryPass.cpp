@@ -3206,6 +3206,18 @@ try {
                     innerFrom(quinIdentity, "delete", freshId(), {{"ref", botPhotoId}}), *pam);
                 CHECK(pam->picture(botPhotoId) == photo);
 
+                CHECK(pam->contactStories(quin->fingerprint()));
+                pam->setContactStories(quin->fingerprint(), false);
+                CHECK(!quinStory(ownStoryId));
+                CHECK(!pam->picture(ownStoryId).has_value());
+                const std::string refusedStoryId = freshId();
+                (void)deliverAs(quinIdentity, storyFrom(refusedStoryId), *pam);
+                CHECK(!quinStory(refusedStoryId));
+                pam->setContactStories(quin->fingerprint(), true);
+                const std::string takenAgainId = freshId();
+                (void)deliverAs(quinIdentity, storyFrom(takenAgainId), *pam);
+                CHECK(quinStory(takenAgainId));
+
                 const auto storedContact = [&](const std::string& account, const std::string& peer) {
                     return nlohmann::json::parse(
                         AccountDb(scratch / account, std::string{}).text("contacts")).at(peer);

@@ -1135,6 +1135,7 @@ std::unique_ptr<Session> Session::open(
             contact.statusSentToPeer = entry.at("statusSentToPeer").get<bool>();
             contact.notifications = entry.at("notifications").get<bool>();
             contact.allowCalls = entry.at("allowCalls").get<bool>();
+            contact.stories = entry.value("stories", true);
             contacts.emplace(fingerprint, std::move(contact));
         }
     }
@@ -1746,6 +1747,7 @@ nlohmann::json Session::contactsToJson() const
             {"statusSentToPeer", contact.statusSentToPeer},
             {"notifications", contact.notifications},
             {"allowCalls", contact.allowCalls},
+            {"stories", contact.stories},
         };
         if (sharePresence(kind_, contact.kind)) {
             stored[fingerprint]["presence"] = presenceScheduleJson(contact.presence);
@@ -2514,6 +2516,27 @@ bool Session::contactCalls(const std::string& peerFingerprint) const
     return found == contacts_.end() || found->second.allowCalls;
 }
 
+bool Session::contactStories(const std::string& peerFingerprint) const
+{
+    const auto found = contacts_.find(peerFingerprint);
+    return found == contacts_.end() || found->second.stories;
+}
+
+void Session::sendContactPrefs(const std::string& peerFingerprint, const Contact& contact)
+{
+    try {
+        sendSelf({
+            {"type", "device.contact-prefs"},
+            {"peer", peerFingerprint},
+            {"notifications", contact.notifications},
+            {"allowCalls", contact.allowCalls},
+            {"stories", contact.stories},
+        });
+    } catch (const std::exception& error) {
+        bazarish::log::warn("contact-prefs self-sync failed: {}", error.what());
+    }
+}
+
 void Session::setContactNotifications(const std::string& peerFingerprint, const bool on)
 {
     const auto found = contacts_.find(peerFingerprint);
@@ -2522,16 +2545,7 @@ void Session::setContactNotifications(const std::string& peerFingerprint, const 
     }
     found->second.notifications = on;
     persistContacts();
-    try {
-        sendSelf({
-            {"type", "device.contact-prefs"},
-            {"peer", peerFingerprint},
-            {"notifications", on},
-            {"allowCalls", found->second.allowCalls},
-        });
-    } catch (const std::exception& error) {
-        bazarish::log::warn("contact-prefs self-sync failed: {}", error.what());
-    }
+    sendContactPrefs(peerFingerprint, found->second);
 }
 
 void Session::setContactCalls(const std::string& peerFingerprint, const bool allowed)
@@ -2542,16 +2556,21 @@ void Session::setContactCalls(const std::string& peerFingerprint, const bool all
     }
     found->second.allowCalls = allowed;
     persistContacts();
-    try {
-        sendSelf({
-            {"type", "device.contact-prefs"},
-            {"peer", peerFingerprint},
-            {"notifications", found->second.notifications},
-            {"allowCalls", allowed},
-        });
-    } catch (const std::exception& error) {
-        bazarish::log::warn("contact-prefs self-sync failed: {}", error.what());
+    sendContactPrefs(peerFingerprint, found->second);
+}
+
+void Session::setContactStories(const std::string& peerFingerprint, const bool taken)
+{
+    const auto found = contacts_.find(peerFingerprint);
+    if (found == contacts_.end() || found->second.stories == taken) {
+        return;
     }
+    found->second.stories = taken;
+    persistContacts();
+    if (!taken) {
+        dropStoriesOf(peerFingerprint);
+    }
+    sendContactPrefs(peerFingerprint, found->second);
 }
 
 void Session::maybeSendAvatarToContact(const std::string& peerFingerprint, const bool removal)
@@ -5991,7 +6010,11 @@ std::vector<IncomingMessage> Session::takeIn(
                                 && newerState(type + ":" + message.refId, message.sentAt)) {
                                 known->second.notifications = body.value("notifications", true);
                                 known->second.allowCalls = body.value("allowCalls", true);
+                                known->second.stories = body.value("stories", true);
                                 persistContacts();
+                                if (!known->second.stories) {
+                                    dropStoriesOf(message.refId);
+                                }
                             }
                         }
                     } else if (type == "chat.clear") {
@@ -6621,6 +6644,7 @@ nlohmann::json Session::contactBookEntry(
         {"name", contact.displayName},
         {"notifications", contact.notifications},
         {"allowCalls", contact.allowCalls},
+        {"stories", contact.stories},
         {"issuedToThem", contact.issuedToThem},
         {"blocked", isBlocked(peerFingerprint)},
         {"certs", certs},
@@ -6734,6 +6758,7 @@ void Session::applyContactBook(const nlohmann::json& entries)
         if (isNew) {
             contact.notifications = entry.value("notifications", true);
             contact.allowCalls = entry.value("allowCalls", true);
+            contact.stories = entry.value("stories", true);
             contact.issuedToThem = entry.value("issuedToThem", false);
             contact.sendPass = entry.value("pass", std::string());
             if (entry.value("blocked", false)) {
@@ -8834,7 +8859,7 @@ void Session::storySeeded(const std::string& id, const std::vector<std::string>&
 void Session::takeStory(IncomingMessage& message, const nlohmann::json& body)
 {
     const auto contact = contacts_.find(message.fromFingerprint);
-    if (contact == contacts_.end() || contact->second.kind != AccountKind::eUser) {
+    if (contact == contacts_.end() || contact->second.kind != AccountKind::eUser || !contact->second.stories) {
         return;
     }
     if (mediaIdTaken(message.e2eId)) {
@@ -8889,6 +8914,9 @@ void Session::takeOwnStory(const nlohmann::json& body)
 
 void Session::fetchStoryVideo(const Story& story)
 {
+    if (!contactStories(story.author)) {
+        return;
+    }
     if (hasStoredMedia(fileVault_->fileFor(story.id)) || torrentShelf().listed(story.id)) {
         return;
     }
@@ -8935,6 +8963,18 @@ void Session::dropStoryMedia(const std::string& id)
         torrents_->drop(id, true);
     }
     clearStoredMedia(fileVault_->fileFor(id));
+}
+
+void Session::dropStoriesOf(const std::string& author)
+{
+    const std::vector<Story> held = storyBook().of(author);
+    for (const Story& story : held) {
+        storyBook().remove(author, story.id);
+        dropStoryMedia(story.id);
+    }
+    if (!held.empty()) {
+        persistStories();
+    }
 }
 
 void Session::openStory(const std::string& author, const std::string& id)
