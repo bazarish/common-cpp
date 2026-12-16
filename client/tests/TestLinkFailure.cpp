@@ -60,6 +60,11 @@ try {
     CHECK(!carriedCause(std::runtime_error("anything else")).has_value());
     CHECK(classifyLinkFailure(false, reaching(LinkStage::eRouter)) == LinkFailure::eI2pUnreachable);
     CHECK(classifyLinkFailure(false, reaching(LinkStage::eLink)) == LinkFailure::eI2pUnreachable);
+    LinkAttempt throughSam = reaching(LinkStage::eRouter);
+    throughSam.viaSam = true;
+    CHECK(classifyLinkFailure(false, throughSam) == LinkFailure::eSamUnreachable);
+    throughSam.reached = LinkStage::eTunnels;
+    CHECK(classifyLinkFailure(false, throughSam) == LinkFailure::eTunnelsBuilding);
     CHECK(classifyLinkFailure(false, reaching(LinkStage::eTunnels))
         == LinkFailure::eTunnelsBuilding);
     CHECK(classifyLinkFailure(false, reaching(LinkStage::eDial))

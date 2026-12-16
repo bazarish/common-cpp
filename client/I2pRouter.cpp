@@ -257,12 +257,6 @@ std::filesystem::path& reseedFileSlot()
     return file;
 }
 
-bool usingSamTransport()
-{
-    const std::lock_guard<std::mutex> lock(proxyMutex());
-    return !g_samHost.empty();
-}
-
 std::string samTransportHost()
 {
     const std::lock_guard<std::mutex> lock(proxyMutex());
@@ -287,6 +281,12 @@ int i2pSocksProxyPort()
     return g_proxyPort;
 }
 }  // namespace
+
+bool usingSamTransport()
+{
+    const std::lock_guard<std::mutex> lock(proxyMutex());
+    return !g_samHost.empty();
+}
 
 bool usingGatewayTransport()
 {

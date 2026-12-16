@@ -22,6 +22,7 @@ enum class LinkFailure {
     eServerRefused,
     eServerMalformed,
     eAddressNotFound,
+    eSamUnreachable,
 };
 
 enum class LinkStage {
@@ -35,6 +36,7 @@ enum class LinkStage {
 struct LinkAttempt {
     LinkStage reached = LinkStage::eRouter;
     bool viaGateway = false;
+    bool viaSam = false;
     bool gatewayReady = false;
     bool proxyUnreachable = false;
     bool gatewayRefused = false;
@@ -88,8 +90,10 @@ inline LinkFailure classifyLinkFailure(const bool networkDown, const LinkAttempt
     switch (attempt.reached) {
         case LinkStage::eRouter:
         case LinkStage::eLink:
-            return attempt.viaGateway ? LinkFailure::eGatewayUnreachable
-                                      : LinkFailure::eI2pUnreachable;
+            if (attempt.viaGateway) {
+                return LinkFailure::eGatewayUnreachable;
+            }
+            return attempt.viaSam ? LinkFailure::eSamUnreachable : LinkFailure::eI2pUnreachable;
         case LinkStage::eTunnels: return LinkFailure::eTunnelsBuilding;
         case LinkStage::eDial:
             return attempt.dialEndedEarly ? LinkFailure::eAddressNotFound
@@ -107,6 +111,7 @@ inline std::string_view linkFailureName(const LinkFailure failure)
         case LinkFailure::eProxyUnreachable: return "the SOCKS proxy does not answer";
         case LinkFailure::eI2pUnreachable: return "the I2P network is out of reach";
         case LinkFailure::eGatewayUnreachable: return "the gateway is out of reach";
+        case LinkFailure::eSamUnreachable: return "the SAM router is out of reach";
         case LinkFailure::eGatewayRefused: return "the gateway refused";
         case LinkFailure::eTunnelsBuilding: return "tunnels are being built";
         case LinkFailure::eServerUnreachable: return "the facade did not answer";

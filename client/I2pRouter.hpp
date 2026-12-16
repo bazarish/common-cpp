@@ -100,6 +100,7 @@ void setRouterRole(bazarish::i2p::Role role);
 void setGatewayTransport(const GatewayAddress& address);
 void clearGatewayTransport();
 bool usingGatewayTransport();
+bool usingSamTransport();
 // No router starts until another choice is made.
 void refuseI2pTransport(std::string reason);
 

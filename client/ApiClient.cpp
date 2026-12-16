@@ -799,6 +799,7 @@ ApiResponse ApiClient::transmitLocked(const std::string& method, const std::stri
             }
             LinkAttempt attempt;
             attempt.viaGateway = usingGatewayTransport();
+            attempt.viaSam = usingSamTransport();
             std::optional<ApiResponse> response;
             try {
                 response = i2pExchange(facade, method, path, i2pHeaders, body.size(),
