@@ -12,6 +12,7 @@
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
+#include <cctype>
 #include <ctime>
 #include <memory>
 #include <string_view>
@@ -349,7 +350,12 @@ void serve(http::Server& face, KeySource key, http::Server& inner)
             routed.method = opened->request.method;
             routed.path = opened->request.path;
             routed.target = opened->request.query.empty() ? routed.path : routed.path + "?" + opened->request.query;
-            routed.headers = opened->request.headers;
+            for (const auto& [name, value] : opened->request.headers) {
+                std::string lower = name;
+                std::transform(lower.begin(), lower.end(), lower.begin(),
+                    [](const unsigned char c) { return static_cast<char>(std::tolower(c)); });
+                routed.headers[lower] = value;
+            }
             routed.body.assign(opened->request.body.bytes().begin(), opened->request.body.bytes().end());
             if (!opened->request.contentType.empty()) {
                 routed.headers["content-type"] = opened->request.contentType;

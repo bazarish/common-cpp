@@ -110,6 +110,11 @@ try {
             response.body = request.captures.at(0) + "/" + request.captures.at(1) + "?" + request.query("x");
             return response;
         });
+        inner.get("/probe", [](const http::Request& request) {
+            http::Response response;
+            response.body = request.header("x-probe");
+            return response;
+        });
         const auto held = std::make_shared<const peer::NodeKey>(peer::nodeKeyFromPem(peer::nodeKeyPem(node)));
         peer::serve(face, [held] { return held; }, inner);
 
@@ -144,6 +149,17 @@ try {
         CHECK(unpadded->body.size() < peer::kBuckets[0]);
         const tunnel::Response directOpened = peer::openAnswer(Bytes(unpadded->body.begin(), unpadded->body.end()), direct.reply);
         CHECK(std::string(directOpened.body.begin(), directOpened.body.end()) == "5/ab?2");
+
+        tunnel::Request probe = read("/probe", "");
+        probe.headers["X-Probe"] = "kept";
+        const peer::SealedRequest probed = peer::sealRequest(probe, sealing, peer::Padding::eNone);
+        http::Request probeAsk = ask;
+        probeAsk.body.assign(probed.frame.begin(), probed.frame.end());
+        const std::optional<http::Response> probeAnswer = answerOf(face, probeAsk);
+        CHECK(probeAnswer.has_value() && probeAnswer->status == kStatusOk);
+        const tunnel::Response probeOpened
+            = peer::openAnswer(Bytes(probeAnswer->body.begin(), probeAnswer->body.end()), probed.reply);
+        CHECK(std::string(probeOpened.body.begin(), probeOpened.body.end()) == "kept");
 
         const std::optional<http::Response> replayed = answerOf(face, ask);
         CHECK(replayed.has_value() && replayed->status == kStatusBadRequest);
