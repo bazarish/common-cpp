@@ -1,9 +1,13 @@
 // Bazarish project (c) 2026
 #include "bazarish/RegistryKeys.hpp"
+#include "bazarish/RegistryReader.hpp"
 
 #include "TestUtil.hpp"
 
+#include <cstdint>
 #include <string>
+#include <utility>
+#include <vector>
 
 using namespace bazarish;
 using namespace bazarish::registry;
@@ -92,6 +96,28 @@ void checkSignatures()
     CHECK_THROWS(ownerKeyFromJson(ownerKeyJson(OwnerKey{key.pq, key.classical})));
 }
 
+void checkHeadFloor()
+{
+    std::vector<std::pair<std::uint64_t, std::uint64_t>> saved;
+    HeadFloor floor(1, 5, [&saved](const std::uint64_t epoch, const std::uint64_t seq) { saved.emplace_back(epoch, seq); });
+    Head head;
+    head.epoch = 1;
+    head.seq = 5;
+    floor.admit(head);
+    CHECK(saved.empty());
+    head.seq = 4;
+    CHECK_THROWS(floor.admit(head));
+    head.seq = 7;
+    floor.admit(head);
+    head.epoch = 2;
+    head.seq = 1;
+    floor.admit(head);
+    head.epoch = 1;
+    head.seq = 9;
+    CHECK_THROWS(floor.admit(head));
+    CHECK((saved == std::vector<std::pair<std::uint64_t, std::uint64_t>>{{1, 7}, {2, 1}}));
+}
+
 }  // namespace
 
 int main()
@@ -99,6 +125,7 @@ try {
     checkSlotVectors();
     checkOwnerKeys();
     checkSignatures();
+    checkHeadFloor();
     return 0;
 } catch (...) {
     return testutil::failed();

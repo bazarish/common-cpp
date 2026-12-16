@@ -12,6 +12,8 @@
 #include <bazarish/JsonRead.hpp>
 #include <bazarish/Limits.hpp>
 #include <bazarish/Log.hpp>
+#include <bazarish/PathText.hpp>
+#include <bazarish/PrivateFile.hpp>
 #include <bazarish/RegistryAnchors.hpp>
 #include <bazarish/SealedPeer.hpp>
 
@@ -24,6 +26,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <sstream>
 #include <thread>
 #include <stdexcept>
 #include <type_traits>
@@ -36,6 +39,7 @@ constexpr char kSignInLabel[] = "Sign-in";
 constexpr char kServerLabel[] = "Own server";
 constexpr char kRegistryLabel[] = "Alias registry";
 constexpr char kRegistrySealedPath[] = "/api/sealed";
+constexpr char kRegistryFloorFile[] = "registry-floor";
 constexpr std::size_t kMaxRegistryAnswerBytes = 1024 * 1024;
 constexpr unsigned kMaxRegistryPuzzleThreads = 4;
 
@@ -304,8 +308,32 @@ std::optional<Bytes> askRegistryPeer(bazarish::i2p::Endpoint& endpoint, peer::Cl
 
 }  // namespace
 
-registry::RegistryLink registryLinkOverI2p(
-    bazarish::i2p::Router& router, const bazarish::i2p::Privacy privacy, const std::string& accountLabel)
+std::shared_ptr<registry::HeadFloor> registryFloorIn(const std::filesystem::path& dir)
+{
+    static std::mutex mutex;
+    static std::map<std::filesystem::path, std::shared_ptr<registry::HeadFloor>> floors;
+    const std::lock_guard<std::mutex> lock(mutex);
+    std::shared_ptr<registry::HeadFloor>& held = floors[dir];
+    if (held) {
+        return held;
+    }
+    const std::filesystem::path file = dir / kRegistryFloorFile;
+    std::uint64_t epoch = 0;
+    std::uint64_t seq = 0;
+    if (std::filesystem::exists(file)) {
+        std::istringstream stored(readFileText(file));
+        if (!(stored >> epoch >> seq)) {
+            throw std::runtime_error("the registry floor at " + utf8OfPath(file) + " does not read");
+        }
+    }
+    held = std::make_shared<registry::HeadFloor>(epoch, seq, [file](const std::uint64_t newEpoch, const std::uint64_t newSeq) {
+        writePrivateFile(file, std::to_string(newEpoch) + " " + std::to_string(newSeq));
+    });
+    return held;
+}
+
+registry::RegistryLink registryLinkOverI2p(bazarish::i2p::Router& router, const bazarish::i2p::Privacy privacy,
+    const std::string& accountLabel, std::shared_ptr<registry::HeadFloor> floor)
 {
     const std::shared_ptr<bazarish::i2p::Endpoint> reader
         = takeThrowawayDest(router, privacy, accountLabel, std::string(), kRegistryLabel);
@@ -323,6 +351,7 @@ registry::RegistryLink registryLinkOverI2p(
     link.readHosts = registry::builtInHosts();
     link.relayHosts.assign(std::begin(registry::kRelayAddresses), std::end(registry::kRelayAddresses));
     link.root = registry::builtInRoot();
+    link.floor = std::move(floor);
     link.clock = [] { return static_cast<std::uint64_t>(systemUtcSeconds()); };
     link.puzzleThreads = std::clamp(std::thread::hardware_concurrency(), 1U, kMaxRegistryPuzzleThreads);
     return link;

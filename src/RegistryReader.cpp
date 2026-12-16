@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <future>
+#include <utility>
 
 namespace bazarish::registry {
 
@@ -169,14 +170,35 @@ NameAnswer nameFrom(const NameSlot& slot, const ProvenEntry& proven)
     return answer;
 }
 
-NameAnswer resolveName(const AliasQuery& query, const std::vector<std::string>& hosts, const RegistryGet& get,
-    const OwnerKey& root, const std::uint64_t now)
+HeadFloor::HeadFloor(const std::uint64_t epoch, const std::uint64_t seq, Save save)
+    : epoch_(epoch)
+    , seq_(seq)
+    , save_(std::move(save))
 {
-    return resolveSlot(deriveSlot(query), hosts, get, root, now);
+}
+
+void HeadFloor::admit(const Head& head)
+{
+    const std::lock_guard<std::mutex> lock(mutex_);
+    if (head.epoch < epoch_ || (head.epoch == epoch_ && head.seq < seq_)) {
+        throw RegistryStale("the registry answered with a head older than one already seen");
+    }
+    if (head.epoch == epoch_ && head.seq == seq_) {
+        return;
+    }
+    epoch_ = head.epoch;
+    seq_ = head.seq;
+    save_(epoch_, seq_);
+}
+
+NameAnswer resolveName(const AliasQuery& query, const std::vector<std::string>& hosts, const RegistryGet& get,
+    const OwnerKey& root, const std::uint64_t now, HeadFloor& floor)
+{
+    return resolveSlot(deriveSlot(query), hosts, get, root, now, floor);
 }
 
 NameAnswer resolveSlot(const NameSlot& slot, const std::vector<std::string>& hosts, const RegistryGet& get,
-    const OwnerKey& root, const std::uint64_t now)
+    const OwnerKey& root, const std::uint64_t now, HeadFloor& floor)
 {
     const std::vector<ProvenEntry> answers
         = askAll(hosts, slotTarget(slot.slot), get, [&](const std::string& host, const Bytes& body) {
@@ -195,17 +217,20 @@ NameAnswer resolveSlot(const NameSlot& slot, const std::vector<std::string>& hos
             }
         }
     }
-    return nameFrom(slot, chooseNewest(answers, get));
+    const ProvenEntry& newest = chooseNewest(answers, get);
+    floor.admit(newest.head.head);
+    return nameFrom(slot, newest);
 }
 
 CellAnswer readCell(const Bytes& cellId, const std::vector<std::string>& hosts, const RegistryGet& get,
-    const OwnerKey& root, const std::uint64_t now)
+    const OwnerKey& root, const std::uint64_t now, HeadFloor& floor)
 {
     const std::vector<ProvenEntry> answers
         = askAll(hosts, "/api/cell/" + toHex(cellId), get, [&](const std::string& host, const Bytes& body) {
               return checkProvenAnswer(host, body, "cell", cellId, false, root, now);
           });
     const ProvenEntry& newest = chooseNewest(answers, get);
+    floor.admit(newest.head.head);
     CellAnswer answer{std::nullopt, newest.head};
     if (newest.item.has_value()) {
         Cell cell = decodeCell(*newest.item);

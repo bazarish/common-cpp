@@ -305,11 +305,11 @@ void storeDevice(AccountDb& db, const DeviceKeys& keys, const Bytes& certDer)
     db.put(kDeviceCertRow, certDer);
 }
 
-std::map<std::string, Bytes> presenceDevices(const DeviceBook& book)
+std::map<std::string, PresenceDeviceKeys> presenceDevices(const DeviceBook& book)
 {
-    std::map<std::string, Bytes> devices;
+    std::map<std::string, PresenceDeviceKeys> devices;
     for (const DeviceCertificate& cert : book.activeDevices()) {
-        devices.emplace(cert.device, cert.signingClassicalDer);
+        devices.emplace(cert.device, PresenceDeviceKeys{cert.signingClassicalDer, cert.signingPqDer});
     }
     return devices;
 }
@@ -3718,6 +3718,11 @@ void Session::setFetchTransport(FetchTransport transport)
     fetchTransportOverride_ = std::move(transport);
 }
 
+std::shared_ptr<registry::HeadFloor> Session::registryFloor() const
+{
+    return registryFloorIn(i2pDirFor(accountPath_));
+}
+
 Session::ContactFetchContext Session::contactFetchContext() const
 {
     ContactFetchContext ctx;
@@ -3726,6 +3731,7 @@ Session::ContactFetchContext Session::contactFetchContext() const
     ctx.endpoint = endpoint();
     ctx.i2pDataDir = i2pDirFor(accountPath_);
     ctx.registry = registryLinkMaker_;
+    ctx.registryFloor = registryFloor();
     ctx.privacy = tunnelPrivacy();
     ctx.accountLabel = accountLabel();
     ctx.transport = fetchTransportOverride_;
@@ -3867,9 +3873,10 @@ Session::ContactCardResolved Session::resolveContactCard(const ContactFetchConte
             step(CardStep::eLookingUpAlias);
             const registry::RegistryLink link = context.registry
                 ? context.registry()
-                : registryLinkOverI2p(readySharedI2pRouter(), context.privacy, context.accountLabel);
+                : registryLinkOverI2p(readySharedI2pRouter(), context.privacy, context.accountLabel,
+                    context.registryFloor);
             const registry::NameAnswer found
-                = registry::resolveName(*alias, link.readHosts, link.get, link.root, link.clock());
+                = registry::resolveName(*alias, link.readHosts, link.get, link.root, link.clock(), *link.floor);
             if (found.state != registry::NameState::eDescriptor) {
                 throw AliasUnknown(found.state == registry::NameState::eFree ? "no one holds this alias"
                                                                              : "this alias points nowhere");

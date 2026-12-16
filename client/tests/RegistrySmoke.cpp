@@ -56,12 +56,13 @@ int main(const int argc, const char** argv)
         std::printf("[registry] the router never became ready\n");
         return 1;
     }
-    const registry::RegistryLink link = client::registryLinkOverI2p(router, i2p::Privacy::eMinimal, "registry-smoke");
+    const registry::RegistryLink link = client::registryLinkOverI2p(router, i2p::Privacy::eMinimal, "registry-smoke",
+        std::make_shared<registry::HeadFloor>(0, 0, [](std::uint64_t, std::uint64_t) {}));
     int failures = 0;
 
     try {
         const registry::NameAnswer answer
-            = registry::resolveName(parseAliasQuery(name), link.readHosts, link.get, link.root, link.clock());
+            = registry::resolveName(parseAliasQuery(name), link.readHosts, link.get, link.root, link.clock(), *link.floor);
         std::printf("[registry] READ ok: %s %s, head %llu checked against the built-in root\n", name.c_str(),
             stateText(answer.state), static_cast<unsigned long long>(answer.head.head.seq));
     } catch (const std::exception& error) {
@@ -72,7 +73,7 @@ int main(const int argc, const char** argv)
     for (const std::string& host : link.readHosts) {
         try {
             const registry::NameAnswer answer
-                = registry::resolveName(parseAliasQuery(name), {host}, link.get, link.root, link.clock());
+                = registry::resolveName(parseAliasQuery(name), {host}, link.get, link.root, link.clock(), *link.floor);
             std::printf("[registry] NODE ok: %s at head %llu\n", host.c_str(),
                 static_cast<unsigned long long>(answer.head.head.seq));
         } catch (const std::exception& error) {

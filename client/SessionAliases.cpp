@@ -44,7 +44,7 @@ Session::AliasSeen seenOnRegistry(const registry::RegistryLink& link, const Secr
     const std::string& descriptor)
 {
     const registry::NameSlot slot = registry::deriveSlot(query);
-    const registry::NameAnswer answer = registry::resolveSlot(slot, link.readHosts, link.get, link.root, link.clock());
+    const registry::NameAnswer answer = registry::resolveSlot(slot, link.readHosts, link.get, link.root, link.clock(), *link.floor);
     Session::AliasSeen seen;
     seen.alias = query.name;
     if (answer.leaf.has_value() && answer.leaf->term.has_value()) {
@@ -62,7 +62,8 @@ registry::RegistryLink Session::registryLink() const
     if (registryLinkMaker_) {
         return registryLinkMaker_();
     }
-    return registryLinkOverI2p(readySharedI2pRouter(), tunnelPrivacy(), accountLabel());
+    return registryLinkOverI2p(
+        readySharedI2pRouter(), tunnelPrivacy(), accountLabel(), registryFloor());
 }
 
 std::unique_ptr<registry::RegistryWallet> Session::openWallet()
@@ -555,6 +556,7 @@ Session::AliasErrandContext Session::aliasErrandContext() const
     AliasErrandContext context;
     context.rootPem = root_->privatePem();
     context.registry = registryLinkMaker_;
+    context.registryFloor = registryFloor();
     context.privacy = tunnelPrivacy();
     context.accountLabel = accountLabel();
     for (const AliasHolding& holding : aliasNames_) {
@@ -572,7 +574,7 @@ Session::AliasErrandResult Session::runAliasErrand(const AliasErrandContext& con
     try {
         const registry::RegistryLink link = context.registry
             ? context.registry()
-            : registryLinkOverI2p(readySharedI2pRouter(), context.privacy, context.accountLabel);
+            : registryLinkOverI2p(readySharedI2pRouter(), context.privacy, context.accountLabel, context.registryFloor);
         const SecretBytes nameSeed = registry::nameSeedOf(Identity::fromPrivatePem(context.rootPem));
         for (const AliasQuery& query : context.names) {
             out.seen.push_back(seenOnRegistry(link, nameSeed, query, context.descriptor));

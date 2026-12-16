@@ -4,7 +4,9 @@
 #include "bazarish/Address.hpp"
 #include "bazarish/RegistryTypes.hpp"
 
+#include <cstdint>
 #include <functional>
+#include <mutex>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -22,6 +24,27 @@ public:
 class RegistryConflict : public std::runtime_error {
 public:
     using std::runtime_error::runtime_error;
+};
+
+class RegistryStale : public std::runtime_error {
+public:
+    using std::runtime_error::runtime_error;
+};
+
+// The newest head this reader has taken; an older one is refused, so a node in the middle cannot roll it back.
+class HeadFloor {
+public:
+    using Save = std::function<void(std::uint64_t epoch, std::uint64_t seq)>;
+
+    HeadFloor(std::uint64_t epoch, std::uint64_t seq, Save save);
+
+    void admit(const Head& head);
+
+private:
+    std::mutex mutex_;
+    std::uint64_t epoch_ = 0;
+    std::uint64_t seq_ = 0;
+    const Save save_;
 };
 
 struct CheckedHead {
@@ -57,10 +80,10 @@ struct NameAnswer {
 NameAnswer nameFrom(const NameSlot& slot, const ProvenEntry& proven);
 
 NameAnswer resolveSlot(const NameSlot& slot, const std::vector<std::string>& hosts, const RegistryGet& get,
-    const OwnerKey& root, std::uint64_t now);
+    const OwnerKey& root, std::uint64_t now, HeadFloor& floor);
 
 NameAnswer resolveName(const AliasQuery& query, const std::vector<std::string>& hosts, const RegistryGet& get,
-    const OwnerKey& root, std::uint64_t now);
+    const OwnerKey& root, std::uint64_t now, HeadFloor& floor);
 
 struct CellAnswer {
     std::optional<Cell> cell;
@@ -68,6 +91,6 @@ struct CellAnswer {
 };
 
 CellAnswer readCell(const Bytes& cellId, const std::vector<std::string>& hosts, const RegistryGet& get,
-    const OwnerKey& root, std::uint64_t now);
+    const OwnerKey& root, std::uint64_t now, HeadFloor& floor);
 
 }  // namespace bazarish::registry

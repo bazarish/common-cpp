@@ -921,6 +921,7 @@ try {
                 link.get = [](const std::string&, const std::string&) -> std::optional<Bytes> { return std::nullopt; };
                 link.readHosts = {"relay.b32.i2p"};
                 link.root = registry::builtInRoot();
+                link.floor = std::make_shared<registry::HeadFloor>(0, 0, [](std::uint64_t, std::uint64_t) {});
                 link.clock = [] { return static_cast<std::uint64_t>(std::time(nullptr)); };
                 return link;
             };

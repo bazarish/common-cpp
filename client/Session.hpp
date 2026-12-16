@@ -624,6 +624,7 @@ public:
         ServerEndpoint endpoint;
         std::filesystem::path i2pDataDir;
         RegistryLinkMaker registry;
+        std::shared_ptr<registry::HeadFloor> registryFloor;
         bazarish::i2p::Privacy privacy = bazarish::i2p::Privacy::eMax;
         std::string accountLabel;
         FetchTransport transport;
@@ -634,6 +635,7 @@ public:
     struct AliasErrandContext {
         std::string rootPem;
         RegistryLinkMaker registry;
+        std::shared_ptr<registry::HeadFloor> registryFloor;
         bazarish::i2p::Privacy privacy = bazarish::i2p::Privacy::eMax;
         std::string accountLabel;
         std::vector<AliasQuery> names;
@@ -1338,6 +1340,7 @@ private:
 
     nlohmann::json aliasNamesToJson() const;
     registry::RegistryLink registryLink() const;
+    std::shared_ptr<registry::HeadFloor> registryFloor() const;
     std::unique_ptr<registry::RegistryWallet> openWallet();
     void takeWalletNames(const registry::RegistryWallet& wallet);
     AliasQuery heldQuery(const std::string& alias) const;

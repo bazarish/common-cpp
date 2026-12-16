@@ -153,6 +153,9 @@ std::vector<std::uint64_t> splitIntoDenominations(std::uint64_t valueUsd, std::v
 RegistryWallet::RegistryWallet(SecretBytes nameSeed, RegistryLink link, WalletStore store)
     : nameSeed_(std::move(nameSeed)), link_(std::move(link)), store_(std::move(store))
 {
+    if (!link_.floor) {
+        throw std::invalid_argument("a registry link names the floor of the heads it takes");
+    }
     const std::optional<Bytes> saved = store_.load();
     state_ = saved.has_value() ? parseCanonicalCbor(*saved) : emptyState();
     for (const char* const list : {"gifts", "removed"}) {
@@ -174,6 +177,7 @@ const CheckedHead& RegistryWallet::masterHead()
         throw RegistryUnavailable("the registry's master does not answer");
     }
     head_ = checkSignedHead(*body, link_.root, link_.clock());
+    link_.floor->admit(head_->head);
     if (head_->head.rules != kKnownRulesVersion) {
         throw RegistryRefused("RULES", "the registry runs rules this app does not know", nullptr);
     }
@@ -660,7 +664,7 @@ std::vector<Bytes> RegistryWallet::pay(const std::uint64_t valueUsd)
 
 Leaf RegistryWallet::currentLeaf(const NameSlot& slot)
 {
-    const NameAnswer answer = resolveSlot(slot, link_.readHosts, link_.get, link_.root, link_.clock());
+    const NameAnswer answer = resolveSlot(slot, link_.readHosts, link_.get, link_.root, link_.clock(), *link_.floor);
     if (!answer.leaf.has_value() || !answer.leaf->term.has_value()) {
         throw RegistryRefused("REFUSED", "no one holds this name", nullptr);
     }
@@ -739,7 +743,7 @@ void RegistryWallet::buy(const AliasQuery& name, const std::uint64_t years)
         throw RegistryRefused("NO_CELL", "the account's cell comes with its first deposit", nullptr);
     }
     const NameSlot slot = deriveSlot(name);
-    const NameAnswer answer = resolveSlot(slot, link_.readHosts, link_.get, link_.root, link_.clock());
+    const NameAnswer answer = resolveSlot(slot, link_.readHosts, link_.get, link_.root, link_.clock(), *link_.floor);
     if (answer.state != NameState::eFree) {
         throw RegistryRefused("TAKEN", "this name is taken", nullptr);
     }
@@ -783,7 +787,7 @@ OwnerKey RegistryWallet::receivingKey(const AliasQuery& name)
 {
     const std::lock_guard lock(mutex_);
     const NameSlot slot = deriveSlot(name);
-    const NameAnswer answer = resolveSlot(slot, link_.readHosts, link_.get, link_.root, link_.clock());
+    const NameAnswer answer = resolveSlot(slot, link_.readHosts, link_.get, link_.root, link_.clock(), *link_.floor);
     return publicKeyOf(ownerIdentity(nameSeed_, slot.slot, nextIndex(name, slot, answer)));
 }
 
@@ -1191,7 +1195,7 @@ bool RegistryWallet::rereadCellFrom(const std::string& host, const std::uint64_t
 {
     const std::lock_guard lock(mutex_);
     const CellKeys keys = cellKeys(nameSeed_);
-    const CellAnswer answer = readCell(keys.cellId, {host}, link_.get, link_.root, link_.clock());
+    const CellAnswer answer = readCell(keys.cellId, {host}, link_.get, link_.root, link_.clock(), *link_.floor);
     if (!answer.cell.has_value()) {
         return notBefore == 0;
     }
@@ -1236,7 +1240,7 @@ bool RegistryWallet::restoreFromCell()
 {
     const std::lock_guard lock(mutex_);
     const CellKeys keys = cellKeys(nameSeed_);
-    const CellAnswer answer = readCell(keys.cellId, link_.readHosts, link_.get, link_.root, link_.clock());
+    const CellAnswer answer = readCell(keys.cellId, link_.readHosts, link_.get, link_.root, link_.clock(), *link_.floor);
     if (!answer.cell.has_value()) {
         return false;
     }

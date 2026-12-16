@@ -7,6 +7,7 @@
 #include "bazarish/SecretBytes.hpp"
 
 #include <functional>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -21,6 +22,7 @@ struct RegistryLink {
     std::vector<std::string> relayHosts;
     std::function<std::optional<Bytes>(const Bytes& sealed)> postSealed;
     OwnerKey root;
+    std::shared_ptr<HeadFloor> floor;
     std::function<std::uint64_t()> clock;
     unsigned puzzleThreads = 1;
 };

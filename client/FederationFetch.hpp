@@ -9,6 +9,7 @@
 #include <bazarish/RegistryWallet.hpp>
 
 #include <atomic>
+#include <filesystem>
 #include <functional>
 #include <map>
 #include <memory>
@@ -53,7 +54,10 @@ std::optional<SiteReply> askSiteOverI2p(bazarish::i2p::Endpoint& endpoint, const
     const std::string& method, const std::string& target, const std::map<std::string, std::string>& headers,
     const std::string& body, std::size_t maxAnswerBytes);
 
-registry::RegistryLink registryLinkOverI2p(
-    bazarish::i2p::Router& router, bazarish::i2p::Privacy privacy, const std::string& accountLabel);
+// The registry head this device has seen newest, kept in a file under dir; one per dir in a process.
+std::shared_ptr<registry::HeadFloor> registryFloorIn(const std::filesystem::path& dir);
+
+registry::RegistryLink registryLinkOverI2p(bazarish::i2p::Router& router, bazarish::i2p::Privacy privacy,
+    const std::string& accountLabel, std::shared_ptr<registry::HeadFloor> floor);
 
 }  // namespace bazarish::client
