@@ -69,7 +69,7 @@ std::optional<int> LoginSigner::send(const std::string& challenge) const
     }
     if (answeredWell(reply->status)
         && !service::loginReceiptHolds(*keyed.key, service::loginAnswerNonce(answer), reply->body)) {
-        throw LinkError(LinkFailure::eServerMalformed, "the site answered without a receipt for the signature");
+        throw LoginUnconfirmed("the site answered without a receipt for the signature");
     }
     return reply->status;
 }

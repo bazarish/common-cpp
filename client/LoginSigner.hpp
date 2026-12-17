@@ -13,11 +13,17 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <stdexcept>
 #include <string>
 
 namespace bazarish::client {
 
 std::string signLoginChallenge(const Identity& identity, const std::string& challenge);
+
+class LoginUnconfirmed : public std::runtime_error {
+public:
+    using std::runtime_error::runtime_error;
+};
 
 class LoginSigner {
 public:
