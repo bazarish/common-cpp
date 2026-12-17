@@ -122,6 +122,7 @@ constexpr std::size_t kPassPrefixChars = 12;
 constexpr char kStateClockKey[] = "state-clock";
 constexpr char kFormerServersRow[] = "former-servers";
 constexpr char kServerToFollowRow[] = "server-to-follow";
+constexpr char kServedServerRow[] = "served-server";
 constexpr char kDeviceRevokedRow[] = "device-revoked";
 constexpr char kRevokedSeenRow[] = "revoked-seen";
 constexpr std::int64_t kRevokedShownDays = 30;
@@ -1090,6 +1091,29 @@ std::vector<std::string> Session::facadeAddresses() const
     return addresses;
 }
 
+FormerServerRetry formerServerRetry(const std::chrono::milliseconds sinceLeft)
+{
+    if (sinceLeft >= kFormerServerSpan) {
+        return {FormerServerPace::eLapsed, std::chrono::milliseconds(0)};
+    }
+    if (sinceLeft < kFormerServerEagerSpan) {
+        return {FormerServerPace::eEager, std::chrono::milliseconds(0)};
+    }
+    if (sinceLeft >= kFormerServerSpan - kFormerServerLastDays) {
+        return {FormerServerPace::eSpaced, kFormerServerLastDaysPause};
+    }
+    return {FormerServerPace::eSpaced, kFormerServerPause};
+}
+
+void Session::servedBy(const std::string& serverFingerprint)
+{
+    if (serverFingerprint != client_->endpoint().serverFingerprint || serverFingerprint == servedServer_) {
+        return;
+    }
+    servedServer_ = serverFingerprint;
+    db_->putDocument(kServedServerRow, {{"serverFingerprint", servedServer_}});
+}
+
 void Session::leaveServer()
 {
     requirePrimary("move the account to another server");
@@ -1097,10 +1121,14 @@ void Session::leaveServer()
     if (current.facades.empty()) {
         return;
     }
+    if (current.serverFingerprint != servedServer_) {
+        bazarish::log::info("the server being left never served this account: nothing to withdraw there");
+        return;
+    }
     std::erase_if(formerServers_, [&current](const FormerServer& former) {
         return former.endpoint.serverFingerprint == current.serverFingerprint;
     });
-    formerServers_.push_back({current, false});
+    formerServers_.push_back({current, false, nowMillis()});
     persistServerMoves();
 }
 
@@ -1114,12 +1142,12 @@ void Session::announceServer()
     });
 }
 
-std::vector<ServerEndpoint> Session::formerServersToRetire() const
+std::vector<Session::FormerServer> Session::formerServersToRetire() const
 {
-    std::vector<ServerEndpoint> armed;
+    std::vector<FormerServer> armed;
     for (const FormerServer& former : formerServers_) {
         if (former.armed) {
-            armed.push_back(former.endpoint);
+            armed.push_back(former);
         }
     }
     return armed;
@@ -1203,7 +1231,8 @@ void Session::persistServerMoves() const
 {
     nlohmann::json formers = nlohmann::json::array();
     for (const FormerServer& former : formerServers_) {
-        formers.push_back({{"server", endpointJson(former.endpoint)}, {"armed", former.armed}});
+        formers.push_back({{"server", endpointJson(former.endpoint)}, {"armed", former.armed},
+            {"leftAt", former.leftAt}});
     }
     db_->putDocument(kFormerServersRow, formers);
     if (serverToFollow_.has_value()) {
@@ -1451,9 +1480,13 @@ std::unique_ptr<Session> Session::open(
     const nlohmann::json formers = session->db_->document(kFormerServersRow);
     if (formers.is_array()) {
         for (const nlohmann::json& former : formers) {
-            session->formerServers_.push_back(
-                {endpointOf(former.at("server")), former.at("armed").get<bool>()});
+            session->formerServers_.push_back({endpointOf(former.at("server")),
+                former.at("armed").get<bool>(), former.at("leftAt").get<std::int64_t>()});
         }
+    }
+    if (session->db_->has(kServedServerRow)) {
+        session->servedServer_
+            = session->db_->document(kServedServerRow).at("serverFingerprint").get<std::string>();
     }
     if (session->db_->has(kServerToFollowRow)) {
         session->serverToFollow_ = endpointOf(session->db_->document(kServerToFollowRow));

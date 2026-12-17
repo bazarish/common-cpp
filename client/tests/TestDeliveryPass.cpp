@@ -4313,18 +4313,28 @@ try {
 
                 mia->leaveServer();
                 CHECK(mia->formerServersToRetire().empty());
+                mia->servedBy(movedEndpoint.serverFingerprint);
+                mia->servedBy(refacaded.serverFingerprint);
+                const std::int64_t leaving = nowMillis();
+                mia->leaveServer();
+                CHECK(mia->formerServersToRetire().empty());
+                ServerEndpoint mistyped = movedEndpoint;
+                mistyped.serverFingerprint = Identity::generate().fingerprint();
+                mia->connectServer(mistyped);
+                mia->leaveServer();
                 waitPastPublished(mia->fingerprint());
                 mia->connectServer(movedEndpoint);
                 mia->registerAccount();
-                const std::vector<ServerEndpoint> formers = mia->formerServersToRetire();
+                const std::vector<Session::FormerServer> formers = mia->formerServersToRetire();
                 CHECK(formers.size() == 1);
-                CHECK(formers.front() == refacaded);
+                CHECK(formers.front().endpoint == refacaded);
+                CHECK(formers.front().leftAt >= leaving && formers.front().leftAt <= nowMillis());
                 {
                     const std::unique_ptr<Client> former
-                        = Session::makeEventClient(mia->formerServerContext(formers.front()));
+                        = Session::makeEventClient(mia->formerServerContext(formers.front().endpoint));
                     Session::retireFormerServer(*former, mia->serverNotice());
                 }
-                mia->formerServerSettled(formers.front());
+                mia->formerServerSettled(formers.front().endpoint);
                 CHECK(mia->formerServersToRetire().empty());
                 {
                     const std::lock_guard<std::mutex> lock(m.mu);
@@ -4342,6 +4352,12 @@ try {
                     CHECK(reopenedTab->endpoint() == movedEndpoint);
                     CHECK(!reopenedTab->serverToFollow().has_value());
                 }
+                CHECK(formerServerRetry(std::chrono::minutes(1)).pace == FormerServerPace::eEager);
+                CHECK(formerServerRetry(kFormerServerEagerSpan).pause == kFormerServerPause);
+                CHECK(formerServerRetry(std::chrono::days(5) - std::chrono::minutes(1)).pause
+                    == kFormerServerPause);
+                CHECK(formerServerRetry(std::chrono::days(5)).pause == kFormerServerLastDaysPause);
+                CHECK(formerServerRetry(kFormerServerSpan).pace == FormerServerPace::eLapsed);
                 std::printf("TestDeliveryPass: a primary moved to another server, took its address "
                             "offline on the former one and its other device followed\n");
             }

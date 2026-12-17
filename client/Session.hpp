@@ -65,6 +65,22 @@ using InlineKeyboard = std::vector<std::vector<InlineButton>>;
 
 std::string inlineKeyboardJson(const InlineKeyboard& keyboard);
 
+// A primary that left a server tells it this long; past it the other devices are moved by hand.
+inline constexpr std::chrono::days kFormerServerSpan{7};
+inline constexpr std::chrono::minutes kFormerServerEagerSpan{10};
+inline constexpr std::chrono::minutes kFormerServerPause{30};
+inline constexpr std::chrono::days kFormerServerLastDays{2};
+inline constexpr std::chrono::hours kFormerServerLastDaysPause{1};
+
+enum class FormerServerPace { eEager, eSpaced, eLapsed };
+
+struct FormerServerRetry {
+    FormerServerPace pace = FormerServerPace::eEager;
+    std::chrono::milliseconds pause{0};
+};
+
+FormerServerRetry formerServerRetry(std::chrono::milliseconds sinceLeft);
+
 inline constexpr char kSavedChatName[] = "Saved messages";
 inline constexpr char kContactNamePrefix[] = "(Contact) ";
 
@@ -358,9 +374,15 @@ public:
     std::string gatewayRefusal() const;
     std::vector<std::string> facadeAddresses() const;
 
+    void servedBy(const std::string& serverFingerprint);
     void leaveServer();
     void announceServer();
-    std::vector<ServerEndpoint> formerServersToRetire() const;
+    struct FormerServer {
+        ServerEndpoint endpoint;
+        bool armed = false;
+        std::int64_t leftAt = 0;
+    };
+    std::vector<FormerServer> formerServersToRetire() const;
     struct ServerNotice {
         std::string deliveryId;
         Bytes payload;
@@ -1567,11 +1589,8 @@ private:
     std::set<std::string> blocked_;
     // The sentAt of the last applied state message per slot: an older one replayed is ignored.
     std::map<std::string, std::int64_t> stateClock_;
-    struct FormerServer {
-        ServerEndpoint endpoint;
-        bool armed = false;
-    };
     std::vector<FormerServer> formerServers_;
+    std::string servedServer_;
     std::optional<ServerEndpoint> serverToFollow_;
     BotMenuMarks botMenus_;
     // Pass handles (base64) our server has not confirmed dropping.
