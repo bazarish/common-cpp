@@ -1157,6 +1157,8 @@ private:
     static std::optional<std::int64_t> revocationNumberOf(const Contact& contact);
     void withdrawSelfDeliveriesTo(const std::string& device);
     nlohmann::json bundleBase();
+    void carryWallet(nlohmann::json& bundle) const;
+    static void importCarriedWallet(AccountDb& db, const nlohmann::json& bundle, bool primary);
 
     void submitSignedToSelf(nlohmann::json inner, const std::string& kind,
         std::vector<std::string> ids = {}, const DeliveryWatch& watch = {},

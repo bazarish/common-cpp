@@ -322,6 +322,7 @@ std::shared_ptr<registry::HeadFloor> registryFloorIn(const std::filesystem::path
     if (held) {
         return held;
     }
+    std::filesystem::create_directories(dir);
     const std::filesystem::path file = dir / kRegistryFloorFile;
     std::uint64_t epoch = 0;
     std::uint64_t seq = 0;

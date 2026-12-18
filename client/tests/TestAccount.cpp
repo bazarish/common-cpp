@@ -216,6 +216,20 @@ try {
             CHECK(cardKeyOf(scratch / "imported-mem.db", "atrest-pw") == cardKeyOf(a.file, "secret"));
             CHECK(importedMem->avatarMime() == "image/png");
             CHECK(importedMem->avatar() == face);
+
+            const Bytes walletState = {'w', 'a', 'l', 'l', 'e', 't'};
+            AccountDb(a.file, "secret").put("registry-wallet", walletState);
+            Session::importAccountBytes(
+                sa->exportAccountBytes("bundle-pw"), scratch / "imported-wallet.db", "bundle-pw", "atrest-pw");
+            {
+                const AccountDb carried(scratch / "imported-wallet.db", "atrest-pw");
+                CHECK(carried.get("registry-wallet") == std::optional<Bytes>(walletState));
+                CHECK(carried.has("registry-wallet-carried"));
+            }
+            Session::importAccountBytes(sa->exportAccountBytes("bundle-pw", DeviceRole::eSecondary),
+                scratch / "imported-secondary.db", "bundle-pw", "atrest-pw");
+            CHECK(!AccountDb(scratch / "imported-secondary.db", "atrest-pw").has("registry-wallet"));
+            AccountDb(a.file, "secret").erase("registry-wallet");
             CHECK_THROWS(
                 Session::importAccountBytes(sealed, scratch / "refused.db", "wrong-pw"));
             CHECK(!fs::exists(scratch / "refused.db"));

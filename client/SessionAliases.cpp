@@ -19,6 +19,8 @@ namespace bazarish::client {
 namespace {
 
 constexpr char kWalletRow[] = "registry-wallet";
+constexpr char kWalletCarriedRow[] = "registry-wallet-carried";
+constexpr char kBundleWalletField[] = "wallet";
 constexpr std::int64_t kAliasCheckIntervalSeconds = 24 * 3600;
 constexpr std::int64_t kAliasCheckJitterSeconds = 6 * 3600;
 constexpr std::int64_t kRenewAheadSeconds = 30 * 24 * 3600;
@@ -69,12 +71,19 @@ registry::RegistryLink Session::registryLink() const
 std::unique_ptr<registry::RegistryWallet> Session::openWallet()
 {
     requirePrimary("hold aliases");
-    const bool known = db_->has(kWalletRow);
+    const bool carried = db_->has(kWalletCarriedRow);
+    const bool known = db_->has(kWalletRow) && !carried;
     auto wallet = std::make_unique<registry::RegistryWallet>(registry::nameSeedOf(*root_), registryLink(),
         registry::WalletStore{
             [this] { return db_->get(kWalletRow); }, [this](const Bytes& saved) { db_->put(kWalletRow, saved); }});
-    const bool restored = !known && !walletRestored_ && wallet->restoreFromCell();
+    bool restored = false;
+    if (carried || (!known && !walletRestored_)) {
+        restored = wallet->restoreFromCell() || carried;
+    }
     walletRestored_ = walletRestored_ || !known;
+    if (carried) {
+        db_->erase(kWalletCarriedRow);
+    }
     const bool forgot = !aliasGone_.empty();
     for (const std::string& name : aliasGone_) {
         wallet->forgetName(name);
@@ -86,6 +95,25 @@ std::unique_ptr<registry::RegistryWallet> Session::openWallet()
         persistMeta();
     }
     return wallet;
+}
+
+void Session::carryWallet(nlohmann::json& bundle) const
+{
+    if (const std::optional<Bytes> saved = db_->get(kWalletRow); saved.has_value()) {
+        bundle[kBundleWalletField] = toBase64(*saved);
+    }
+}
+
+void Session::importCarriedWallet(AccountDb& db, const nlohmann::json& bundle, const bool primary)
+{
+    if (!bundle.contains(kBundleWalletField)) {
+        return;
+    }
+    if (!primary) {
+        throw std::runtime_error("only a primary device's bundle carries the alias wallet");
+    }
+    db.put(kWalletRow, fromBase64(bundle.at(kBundleWalletField).get<std::string>()));
+    db.put(kWalletCarriedRow, Bytes{});
 }
 
 void Session::takeWalletNames(const registry::RegistryWallet& wallet)

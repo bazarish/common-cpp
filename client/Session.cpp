@@ -8533,6 +8533,7 @@ PairBundleFn Session::pairingBundle(const DeviceRole role, const SecretBytes& li
     nlohmann::json base = bundleBase();
     if (role == DeviceRole::ePrimary) {
         base[kBundleRootField] = root_->privatePem();
+        carryWallet(base);
     }
     return [base = std::move(base), rootPem = root_->privatePem(), role, linkKey](
                const DevicePublic& device) {
@@ -8590,6 +8591,7 @@ Bytes Session::accountBundle(const DeviceRole role)
     nlohmann::json bundle = bundleBase();
     if (role == DeviceRole::ePrimary) {
         bundle[kBundleRootField] = root_->privatePem();
+        carryWallet(bundle);
     } else {
         const DeviceKeys device = DeviceKeys::generate();
         bundle[kBundleDeviceField] = {
@@ -8731,6 +8733,7 @@ void Session::importAccountBundle(
     if (const Bytes avatar = fromBase64(bundle.at("avatar").get<std::string>()); !avatar.empty()) {
         db.put("avatar.self", avatar);
     }
+    importCarriedWallet(db, bundle, root.has_value());
     for (const auto& [contactFp, encoded] : bundle.at("contactAvatars").items()) {
         const Bytes avatar = fromBase64(encoded.get<std::string>());
         if (!avatar.empty()) {
