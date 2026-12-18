@@ -3902,6 +3902,9 @@ void Session::setSwitchedOff(const bool off)
     if (switchedOff_) {
         stopCourier();
     }
+    if (torrents_ != nullptr) {
+        torrents_->setSwitchedOff(switchedOff_);
+    }
 }
 
 void Session::noteDeviceRevoked()
@@ -4770,6 +4773,9 @@ TorrentShelf& Session::torrentShelf()
             });
         if (db_->has(kTorrentsRow)) {
             shelf->restore(db_->text(kTorrentsRow));
+        }
+        if (switchedOff_) {
+            shelf->setSwitchedOff(true);
         }
         torrents_ = std::move(shelf);
     }
@@ -8056,6 +8062,12 @@ void Session::handleCallSignal(const std::string& type, const std::string& from,
     message.callId = body.value("callId", std::string());
 
     if (type == "call.invite") {
+        if (const auto known = contacts_.find(from);
+            known != contacts_.end() && known->second.kind != AccountKind::eUser) {
+            bazarish::log::error("call invite from {} ignored: a {} account does not call",
+                bazarish::log::redact(from), accountKindName(known->second.kind));
+            return;
+        }
         const std::int64_t sentAt = body.value("sentAt", static_cast<std::int64_t>(0));
         const std::int64_t arrivedAt = nowMillis();
         const std::optional<std::int64_t> answerBy = callAnswerDeadline(sentAt, arrivedAt);

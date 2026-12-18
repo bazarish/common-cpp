@@ -149,6 +149,7 @@ public:
     void seedAsked(const std::string& infoHash);
     // Seeded while its data is there, or back to a term that ends an hour from now.
     void seedForever(const std::string& fileId, bool on);
+    void setSwitchedOff(bool off);
     void pause(const std::string& fileId);
     void resume(const std::string& fileId);
     // Seeds it on from path once path's bytes match the digest it was shared with.
@@ -215,6 +216,7 @@ private:
     std::mutex busy_;
     std::mutex mutex_;
     std::map<std::string, std::shared_ptr<Entry>> entries_;
+    bool switchedOff_ = false;
     std::jthread poller_;
     std::jthread checker_;
 };

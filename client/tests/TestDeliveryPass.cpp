@@ -3201,6 +3201,11 @@ try {
                     "user keys");
                 CHECK(fromUser.has_value() && fromUser->keyboardJson.empty());
 
+                (void)deliverAs(robotIdentity, innerFrom(robotIdentity, "call.invite", freshId(),
+                    {{"callId", freshId()}, {"dest", std::string(kB33LabelChars, 'm') + ".b32.i2p"},
+                        {"key", toBase64(randomBytes(kAeadKeyBytes))}}), *pam);
+                CHECK(pam->currentCall().state == Session::CallState::eIdle);
+
                 constexpr std::int64_t kHugeRow = 100000000;
                 const std::optional<IncomingMessage> notRows = textOf(deliverAs(robotIdentity,
                     innerFrom(robotIdentity, "text", freshId(),

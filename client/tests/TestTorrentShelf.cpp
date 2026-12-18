@@ -650,6 +650,12 @@ try {
         CHECK(itemOf(plainShelf, "s1")->state.phase == i2p::TorrentPhase::eStopped);
         plainShelf.resume("s1");
         CHECK(itemOf(plainShelf, "s1")->state.phase != i2p::TorrentPhase::eStopped);
+        plainShelf.setSwitchedOff(true);
+        CHECK(itemOf(plainShelf, "s1")->state.phase == i2p::TorrentPhase::eStopped);
+        CHECK(!plainShelf.pass("s1").has_value());
+        plainShelf.setSwitchedOff(false);
+        CHECK(testutil::waitFor([&]() { return itemOf(plainShelf, "s1")->state.phase != i2p::TorrentPhase::eStopped; }));
+        CHECK(plainShelf.pass("s1").has_value());
         const nlohmann::json json = torrentTicketToJson(passed.ticket);
         CHECK(!json.contains("key"));
         CHECK(torrentTicketFromJson(json).key.empty());

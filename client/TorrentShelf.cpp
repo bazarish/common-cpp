@@ -1097,7 +1097,7 @@ std::optional<SharedFile> TorrentShelf::pass(const std::string& id)
         : entry->files;
     requireFitsMessage(files);
     if (entry->host == nullptr) {
-        if (!router_.running()) {
+        if (switchedOff_ || !router_.running()) {
             return std::nullopt;
         }
         entry->stopped = false;
@@ -1280,6 +1280,26 @@ void TorrentShelf::seedForever(const std::string& fileId, const bool on)
     entry->endless = on;
     if (!on) {
         entry->seedUntilMs = nowMillis() + kSeedForMs;
+    }
+    save();
+}
+
+void TorrentShelf::setSwitchedOff(const bool off)
+{
+    const std::lock_guard<std::mutex> busy(busy_);
+    switchedOff_ = off;
+    if (!off) {
+        return;
+    }
+    for (const std::shared_ptr<Entry>& entry : listed()) {
+        if (entry->host != nullptr) {
+            if (!entry->seedsData() && !entry->state.have.empty()) {
+                entry->have = entry->state.have;
+            }
+            entry->host->stop();
+            entry->host = nullptr;
+        }
+        entry->state.phase = bazarish::i2p::TorrentPhase::eStopped;
     }
     save();
 }
@@ -1480,6 +1500,9 @@ void TorrentShelf::dropAllFor(const std::string& peer)
 
 void TorrentShelf::open(Entry& entry)
 {
+    if (switchedOff_) {
+        return;
+    }
     const std::string label = entry.kind == kKindShare ? "Shared file" : "Fetched file";
     bazarish::i2p::TorrentHostConfig config;
     if (entry.peersOnly) {
@@ -1696,6 +1719,9 @@ void TorrentShelf::poll(const std::int64_t nowMs)
 
 bool TorrentShelf::settle(const std::shared_ptr<Entry>& entry, const std::int64_t nowMs)
 {
+    if (switchedOff_) {
+        return false;
+    }
     const bool working = entry->work != nullptr;
     if (working && !entry->work->done.load(std::memory_order_acquire)) {
         return false;
