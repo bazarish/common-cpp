@@ -68,6 +68,7 @@ constexpr std::int64_t kRenewLeadSeconds = kMaxDelegationDays * kSecondsPerDay;
 constexpr std::int64_t kWatchHours = 72;
 constexpr std::int64_t kPromptHours = 3;
 constexpr std::int64_t kRestoreHourOfDay = 12;
+constexpr std::int64_t kRestoreSlipDays = 2;
 constexpr std::int64_t kSecondUserAskHour = 1;
 constexpr int kQuietPasses = 3;
 constexpr std::chrono::milliseconds kPassGap{20};
@@ -347,11 +348,23 @@ struct Verdict {
     }
 };
 
+// A watch that spans an epoch roll sees the movers' letters land after it; start where none does.
+std::int64_t startClearOfEpochRoll(const std::int64_t absenceDays)
+{
+    const std::int64_t watched = kRestoreSlipDays * kSecondsPerDay + kWatchHours * kSecondsPerHour;
+    std::int64_t start = nowSeconds();
+    const auto restoreOf = [absenceDays](const std::int64_t from) { return from + absenceDays * kSecondsPerDay; };
+    while (epochAt(restoreOf(start)) != epochAt(restoreOf(start) + watched)) {
+        start += kSecondsPerDay;
+    }
+    return start;
+}
+
 void restoreAfter(const Options& run, Mock& m, const ServerEndpoint& endpoint, const FetchTransport& dial,
     const std::function<OutboundCourier::Links()>& links, const fs::path& scratch,
     const std::function<void(const Verdict&)>& check)
 {
-    const std::int64_t t0 = nowSeconds();
+    const std::int64_t t0 = startClearOfEpochRoll(run.absenceDays);
     m.utc.store(t0);
     m.moderated = false;
     const UtcClock clock = [&m]() { return m.utc.load(); };
