@@ -26,11 +26,18 @@ namespace bazarish::client {
 
 namespace {
 constexpr std::size_t kWarmPoolSize = 2;
+constexpr std::size_t kWarmPoolBoost = 3;
 constexpr std::size_t kWarmWatcherPoolSize = 1;
 constexpr std::size_t kWarmTorrentPoolSize = 2;
 constexpr char kWarmTorrentLabel[] = "Warm torrents";
 
 std::atomic<bool> g_warmDestsWanted{true};
+bool g_warmPoolBoosted = false;
+
+std::size_t warmPoolSize()
+{
+    return g_warmPoolBoosted ? kWarmPoolSize + kWarmPoolBoost : kWarmPoolSize;
+}
 
 std::mutex& routerMutex()
 {
@@ -175,7 +182,7 @@ void ensureWarmPool(bazarish::i2p::Router& router)
     }
     std::unique_ptr<WarmDestPool>& pool = warmPoolSlot();
     if (!pool) {
-        pool = std::make_unique<WarmDestPool>(router, kWarmPoolSize, warmStreamShape);
+        pool = std::make_unique<WarmDestPool>(router, warmPoolSize(), warmStreamShape);
         pool->start();
     }
     std::unique_ptr<WarmDestPool>& watchers = warmWatcherPoolSlot();
@@ -806,6 +813,15 @@ void setWarmDestsWanted(const bool wanted)
     const std::unique_ptr<bazarish::i2p::Router>& router = routerSlot();
     if (wanted && router != nullptr && router->running()) {
         ensureWarmPool(*router);
+    }
+}
+
+void setWarmPoolBoosted(const bool boosted)
+{
+    const std::lock_guard<std::mutex> lock(routerMutex());
+    g_warmPoolBoosted = boosted;
+    if (const std::unique_ptr<WarmDestPool>& pool = warmPoolSlot(); pool != nullptr) {
+        pool->resize(warmPoolSize());
     }
 }
 

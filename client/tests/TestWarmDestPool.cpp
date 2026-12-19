@@ -26,6 +26,7 @@ constexpr std::chrono::milliseconds kPoll{50};
 // Longer than two refill rounds of a pool that retried on a one-second tick.
 constexpr std::chrono::milliseconds kQuietSpan{2500};
 constexpr std::size_t kPoolSize = 2;
+constexpr std::size_t kGrownSize = 5;
 constexpr char kShapeRefusal[] = "no shape for this test";
 
 std::shared_ptr<i2p::Endpoint> warmWithin(client::WarmDestPool& pool, const i2p::Privacy privacy)
@@ -103,6 +104,40 @@ try {
             CHECK(asked.wait_for(lock, kReadyWithin, [&shapes]() { return shapes == 2; }));
         }
         failing.stop();
+    }
+
+    {
+        std::mutex mutex;
+        std::condition_variable asked;
+        std::size_t shapes = 0;
+        client::WarmDestPool sized(router, kPoolSize, [&]() {
+            {
+                const std::lock_guard<std::mutex> lock(mutex);
+                ++shapes;
+            }
+            asked.notify_all();
+            i2p::EndpointConfig shape;
+            shape.published = false;
+            return shape;
+        });
+        sized.start();
+        sized.resize(kGrownSize);
+        {
+            std::unique_lock<std::mutex> lock(mutex);
+            CHECK(asked.wait_for(lock, kReadyWithin, [&shapes]() { return shapes == kGrownSize; }));
+        }
+        std::this_thread::sleep_for(kQuietSpan);
+        fake.holdReadiness();
+        sized.resize(kPoolSize);
+        std::this_thread::sleep_for(kQuietSpan);
+        std::size_t handed = 0;
+        for (std::size_t i = 0; i < kGrownSize; ++i) {
+            if (sized.acquire(i2p::Privacy::eMax) != nullptr) {
+                ++handed;
+            }
+        }
+        CHECK(handed == kPoolSize);
+        sized.stop();
     }
 
     router.stop();

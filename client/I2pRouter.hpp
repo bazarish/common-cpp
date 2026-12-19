@@ -119,6 +119,7 @@ bazarish::i2p::Privacy tunnelPrivacy();
 void flushWarmDests();
 
 void setWarmDestsWanted(bool wanted);
+void setWarmPoolBoosted(bool boosted);
 
 void setPresenceWanted(std::uint64_t presenceId, bool wanted);
 

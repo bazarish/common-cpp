@@ -73,6 +73,19 @@ void WarmDestPool::setWanted(const bool wanted)
     cv_.notify_all();
 }
 
+void WarmDestPool::resize(const std::size_t size)
+{
+    {
+        const std::lock_guard<std::mutex> lock(mutex_);
+        if (size_ == size) {
+            return;
+        }
+        size_ = size;
+        refillWanted_ = true;
+    }
+    cv_.notify_all();
+}
+
 std::optional<std::string> WarmDestPool::failure() const
 {
     const std::lock_guard<std::mutex> lock(mutex_);
@@ -111,12 +124,18 @@ void WarmDestPool::warmerLoop(const std::stop_token& stop)
     while (!stop.stop_requested()) {
         std::size_t toCreate = 0;
         std::size_t generation = 0;
+        std::size_t size = 0;
         std::deque<Warm> unwanted;
         {
             const std::lock_guard<std::mutex> lock(mutex_);
             generation = generation_;
+            size = size_;
             if (!wanted_) {
                 unwanted.swap(ready_);
+            }
+            while (ready_.size() > size) {
+                unwanted.push_back(std::move(ready_.back()));
+                ready_.pop_back();
             }
             if (refillAsked) {
                 failure_.reset();
@@ -128,6 +147,9 @@ void WarmDestPool::warmerLoop(const std::stop_token& stop)
         unwanted.clear();
         {
             const std::lock_guard<std::mutex> lock(mutex_);
+            while (!building.empty() && ready_.size() + building.size() > size_) {
+                building.pop_back();
+            }
             const std::size_t have = ready_.size() + building.size();
             toCreate = wanted_ && !failure_.has_value() && size_ > have ? size_ - have : 0;
         }
@@ -155,15 +177,17 @@ void WarmDestPool::warmerLoop(const std::stop_token& stop)
         for (auto it = building.begin(); it != building.end();) {
             if (it->endpoint->ready()) {
                 std::size_t warm = 0;
+                std::size_t target = 0;
                 {
                     const std::lock_guard<std::mutex> lock(mutex_);
                     if (it->generation == generation_) {
                         ready_.push_back({it->endpoint, it->privacy});
                     }
                     warm = ready_.size();
+                    target = size_;
                 }
                 bazarish::log::info("warm-pool: {} ready ({} warm, target {})",
-                    shape_().label, warm, size_);
+                    shape_().label, warm, target);
                 it = building.erase(it);
             } else if (it->endpoint->lost()) {
                 bazarish::log::warn("warm-pool: the transport took a destination down before it warmed");

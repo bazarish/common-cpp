@@ -28,6 +28,7 @@ public:
 
     void flush();
     void setWanted(bool wanted);
+    void resize(std::size_t size);
 
     // Only a destination built with this privacy: one from before a change is not handed out.
     std::shared_ptr<bazarish::i2p::Endpoint> acquire(bazarish::i2p::Privacy privacy);
@@ -56,7 +57,7 @@ private:
     bool stateChanged_ = false;
     bool wanted_ = true;
     std::optional<std::string> failure_;
-    const std::size_t size_;
+    std::size_t size_;
     const Shape shape_;
     const std::chrono::seconds buildTimeout_{120};
 

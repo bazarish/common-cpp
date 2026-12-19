@@ -600,11 +600,12 @@ Session::AliasErrandResult Session::runAliasErrand(const AliasErrandContext& con
 {
     AliasErrandResult out;
     try {
-        const registry::RegistryLink link = context.registry
-            ? context.registry()
-            : registryLinkOverI2p(readySharedI2pRouter(), context.privacy, context.accountLabel, context.registryFloor);
         const SecretBytes nameSeed = registry::nameSeedOf(Identity::fromPrivatePem(context.rootPem));
         for (const AliasQuery& query : context.names) {
+            const registry::RegistryLink link = context.registry
+                ? context.registry()
+                : registryLinkOverI2p(
+                    readySharedI2pRouter(), context.privacy, context.accountLabel, context.registryFloor);
             out.seen.push_back(seenOnRegistry(link, nameSeed, query, context.descriptor));
         }
         out.ok = true;
