@@ -107,6 +107,7 @@ public:
     void close() override { open_.store(false); }
     void closeWhenSent() override { close(); }
     bool open() const override { return open_.load(); }
+    void setWritten(std::function<void()>) override {}
 
     void backlog(const std::size_t bytes) { pending_.store(bytes); }
     std::vector<std::vector<unsigned char>> sent() const

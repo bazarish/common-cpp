@@ -22,6 +22,10 @@ constexpr int kDraws = 16;
 // CBOR heads and tags around a padded message.
 constexpr std::size_t kFraming = 64;
 constexpr std::uint64_t kSeed = 1112;
+constexpr std::size_t kFullSocketBytes = 1024 * 1024;
+constexpr std::size_t kMessageBytes = 300;
+constexpr std::uint32_t kStorageRef = 7;
+constexpr std::uint32_t kMessageRef = 9;
 constexpr int kRecords = 4000;
 // Two samples of kRecords from one distribution part by more than this once in a million.
 constexpr double kSameDistribution = 0.06;
@@ -49,12 +53,15 @@ private:
 class Captured final : public http::Socket {
 public:
     void send(std::vector<unsigned char> message) override { sent.push_back(std::move(message)); }
-    std::size_t pending() const override { return 0; }
+    std::size_t pending() const override { return backlog; }
     void close() override {}
     void closeWhenSent() override {}
     bool open() const override { return true; }
+    void setWritten(std::function<void()> told) override { written = std::move(told); }
 
     std::vector<std::vector<unsigned char>> sent;
+    std::size_t backlog = 0;
+    std::function<void()> written;
 };
 
 double kolmogorovSmirnov(std::vector<std::size_t> one, std::vector<std::size_t> two)
@@ -191,6 +198,39 @@ void checkRecordPadding(const SecretBytes& sessionKey, const Bytes& salt)
     }
 }
 
+Bytes frameOf(Records& remote, const std::vector<unsigned char>& wire)
+{
+    const std::optional<Bytes> opened = remote.open(Bytes(wire.begin(), wire.end()));
+    CHECK(opened.has_value());
+    return unpadRecord(*opened)->frame;
+}
+
+void checkStorageYields(const SecretBytes& sessionKey, const Bytes& salt)
+{
+    const std::shared_ptr<Captured> captured = std::make_shared<Captured>();
+    ChannelSocket channel(captured, std::make_shared<Records>(sessionKey, salt, Side::eClient));
+    Records remote(sessionKey, salt, Side::eGateway);
+    StorageWrite write;
+    write.data.assign(kStorageChunkBytes, 0);
+    const Bytes storage = encodeStorageWrite(kStorageRef, write);
+    const Bytes message = encode(FrameType::eStreamData, kMessageRef, Bytes(kMessageBytes, 0));
+
+    captured->backlog = kFullSocketBytes;
+    channel.send(std::vector<unsigned char>(storage.begin(), storage.end()));
+    CHECK(captured->sent.empty());
+    CHECK(channel.pending() >= kFullSocketBytes + storage.size());
+    channel.send(std::vector<unsigned char>(message.begin(), message.end()));
+    CHECK(captured->sent.size() == 1);
+
+    captured->written();
+    CHECK(captured->sent.size() == 1);
+    captured->backlog = 0;
+    captured->written();
+    CHECK(captured->sent.size() == 2);
+    CHECK(frameOf(remote, captured->sent[0]) == message);
+    CHECK(frameOf(remote, captured->sent[1]) == storage);
+}
+
 void checkIdleKeepalive(const bool foreground)
 {
     CHECK(kForegroundKeepaliveMax < kBackgroundKeepaliveMin);
@@ -315,6 +355,7 @@ try {
     }
 
     checkRecordPadding(welcome.sessionKey, welcome.salt);
+    checkStorageYields(welcome.sessionKey, welcome.salt);
     std::printf("TestGatewayChannel ok\n");
     return 0;
 } catch (...) {

@@ -277,6 +277,12 @@ public:
         return queued_;
     }
 
+    void setWritten(std::function<void()> written) override
+    {
+        const std::lock_guard<std::mutex> lock(mutex_);
+        written_ = std::move(written);
+    }
+
     void close() override
     {
         if (!open_.exchange(false)) {
@@ -344,6 +350,7 @@ private:
         stream_.binary(true);
         stream_.async_write(front,
             [self](const boost::system::error_code& error, const std::size_t) {
+                std::function<void()> written;
                 {
                     const std::lock_guard<std::mutex> lock(self->mutex_);
                     self->queued_ -= self->queue_.front().size();
@@ -351,10 +358,14 @@ private:
                     if (error) {
                         self->writing_ = false;
                     }
+                    written = self->written_;
                 }
                 if (error) {
                     self->close();
                     return;
+                }
+                if (written) {
+                    written();
                 }
                 self->write();
             });
@@ -368,6 +379,7 @@ private:
     std::deque<std::vector<unsigned char>> queue_;
     std::size_t queued_ = 0;
     bool writing_ = false;
+    std::function<void()> written_;
     bool finishing_ = false;
     std::atomic<bool> open_{true};
 };

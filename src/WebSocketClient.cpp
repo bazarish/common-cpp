@@ -269,6 +269,12 @@ public:
         return queued_;
     }
 
+    void setWritten(std::function<void()> written) override
+    {
+        const std::lock_guard<std::mutex> lock(mutex_);
+        written_ = std::move(written);
+    }
+
     void close() override
     {
         bool wasOpen = false;
@@ -440,15 +446,19 @@ private:
         stream_->async_write(next,
             [self = this->shared_from_this()](
                 const boost::system::error_code& error, std::size_t) {
+                std::function<void()> written;
                 {
                     const std::lock_guard<std::mutex> lock(self->mutex_);
                     self->queued_ -= self->queue_.front().size();
                     self->queue_.pop_front();
+                    written = self->written_;
                 }
                 self->lastSent_ = SteadyClock::now();
                 self->quietMoved();
                 if (error) {
                     self->close();
+                } else if (written) {
+                    written();
                 }
                 self->writeNext();
             });
@@ -537,6 +547,7 @@ private:
     mutable std::mutex mutex_;
     std::deque<std::vector<unsigned char>> queue_;
     std::size_t queued_ = 0;
+    std::function<void()> written_;
     bool writing_ = false;
     bool finishing_ = false;
     std::atomic<bool> open_{true};

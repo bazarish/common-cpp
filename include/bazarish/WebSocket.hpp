@@ -25,6 +25,8 @@ public:
     virtual bool open() const = 0;
     // A socket that pings draws the silence before its next ping afresh.
     virtual void redrawKeepalive() {}
+    // Told after each message leaves the queue, on the socket's own thread.
+    virtual void setWritten(std::function<void()> written) = 0;
 };
 
 using SocketPtr = std::shared_ptr<Socket>;

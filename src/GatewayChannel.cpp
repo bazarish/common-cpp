@@ -8,9 +8,11 @@
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <condition_variable>
 #include <deque>
+#include <limits>
 
 namespace bazarish::gateway {
 
@@ -26,6 +28,8 @@ constexpr unsigned kBitsPerByte = 8;
 constexpr unsigned char kJoinedMark = 1;
 constexpr int kNoVersion = 0;
 constexpr std::uint64_t kByteMask = 0xFF;
+// How much torrent data may sit in the socket ahead of a message: four storage frames.
+constexpr std::size_t kBulkBacklogBytes = 64 * 1024;
 
 std::size_t drawPad()
 {
@@ -151,6 +155,15 @@ Bytes withHost(const Bytes& frame, const std::string& present, const std::string
         + static_cast<std::ptrdiff_t>(kFrameHeaderBytes + kHostLengthBytes + present.size());
     out.insert(out.end(), payload, frame.end());
     return out;
+}
+
+bool isStorage(const std::vector<unsigned char>& message)
+{
+    if (message.empty()) {
+        return false;
+    }
+    const std::optional<FrameType> type = frameTypeFromByte(message.front());
+    return type == FrameType::eStorageWrite || type == FrameType::eStorageData;
 }
 
 bool isDatagram(const std::vector<unsigned char>& message)
@@ -528,12 +541,52 @@ Bytes refusedJoin()
     return randomBytes(padded({kJoinedMark}).size() + kAeadTagBytes);
 }
 
+struct ChannelSocket::BulkLane {
+    http::SocketPtr raw;
+    std::shared_ptr<Records> records;
+    std::mutex sealing;
+    std::mutex holding;
+    std::deque<Bytes> held;
+    std::atomic<std::size_t> heldBytes{0};
+
+    // The nonce is the record's place in the stream, so sealing and queueing are one step.
+    void seal(const Bytes& plaintext)
+    {
+        const std::lock_guard<std::mutex> lock(sealing);
+        const Bytes record = records->seal(plaintext);
+        raw->send(std::vector<unsigned char>(record.begin(), record.end()));
+    }
+
+    void hold(Bytes plaintext)
+    {
+        const std::lock_guard<std::mutex> lock(holding);
+        heldBytes += plaintext.size();
+        held.push_back(std::move(plaintext));
+    }
+
+    void release(const std::size_t backlog)
+    {
+        const std::lock_guard<std::mutex> lock(holding);
+        while (!held.empty() && raw->pending() < backlog) {
+            seal(held.front());
+            heldBytes -= held.front().size();
+            held.pop_front();
+        }
+    }
+};
+
 ChannelSocket::ChannelSocket(
     http::SocketPtr raw, std::shared_ptr<Records> records, ChannelHooks hooks)
     : raw_(std::move(raw))
     , records_(std::move(records))
     , hooks_(std::move(hooks))
+    , lane_(std::make_shared<BulkLane>(raw_, records_))
 {
+    raw_->setWritten([weak = std::weak_ptr<BulkLane>(lane_)]() {
+        if (const std::shared_ptr<BulkLane> lane = weak.lock()) {
+            lane->release(kBulkBacklogBytes);
+        }
+    });
 }
 
 ChannelSocket::~ChannelSocket()
@@ -562,10 +615,7 @@ std::uint64_t ChannelSocket::mediaDropped() const
 
 void ChannelSocket::sendSealed(const Bytes& plaintext)
 {
-    // The nonce is the record's place in the stream, so sealing and queueing are one step.
-    const std::lock_guard<std::mutex> lock(sending_);
-    const Bytes record = records_->seal(plaintext);
-    raw_->send(std::vector<unsigned char>(record.begin(), record.end()));
+    lane_->seal(plaintext);
 }
 
 void ChannelSocket::send(std::vector<unsigned char> message)
@@ -589,7 +639,12 @@ void ChannelSocket::send(std::vector<unsigned char> message)
         }
     }
     const std::uint8_t flags = hooks_.flags ? hooks_.flags() : 0;
-    sendSealed(padRecord(frame, flags, random_));
+    if (isStorage(message)) {
+        lane_->hold(padRecord(frame, flags, random_));
+        lane_->release(kBulkBacklogBytes);
+    } else {
+        sendSealed(padRecord(frame, flags, random_));
+    }
     if (hooks_.sent) {
         hooks_.sent();
     }
@@ -638,7 +693,7 @@ void ChannelSocket::stopPacing()
 
 std::size_t ChannelSocket::pending() const
 {
-    return raw_->pending();
+    return raw_->pending() + lane_->heldBytes.load();
 }
 
 void ChannelSocket::close()
@@ -650,12 +705,25 @@ void ChannelSocket::close()
 void ChannelSocket::closeWhenSent()
 {
     stopPacing();
+    lane_->release(std::numeric_limits<std::size_t>::max());
     raw_->closeWhenSent();
 }
 
 void ChannelSocket::redrawKeepalive()
 {
     raw_->redrawKeepalive();
+}
+
+void ChannelSocket::setWritten(std::function<void()> written)
+{
+    raw_->setWritten([weak = std::weak_ptr<BulkLane>(lane_), written = std::move(written)]() {
+        if (const std::shared_ptr<BulkLane> lane = weak.lock()) {
+            lane->release(kBulkBacklogBytes);
+        }
+        if (written) {
+            written();
+        }
+    });
 }
 
 bool ChannelSocket::open() const

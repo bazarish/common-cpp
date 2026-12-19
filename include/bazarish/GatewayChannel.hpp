@@ -238,6 +238,7 @@ public:
     void closeWhenSent() override;
     bool open() const override;
     void redrawKeepalive() override;
+    void setWritten(std::function<void()> written) override;
 
     const http::SocketPtr& raw() const { return raw_; }
     std::optional<RecordBody> openRecord(const Bytes& record);
@@ -246,6 +247,9 @@ public:
     std::uint64_t mediaDropped() const;
 
 private:
+    // Torrent storage frames wait here while the socket is full, so a message never queues behind them.
+    struct BulkLane;
+
     void sendSealed(const Bytes& plaintext);
     void pace();
     void stopPacing();
@@ -254,7 +258,7 @@ private:
     std::shared_ptr<Records> records_;
     ChannelHooks hooks_;
     shape::SystemRandom random_;
-    std::mutex sending_;
+    std::shared_ptr<BulkLane> lane_;
     mutable std::mutex pacing_;
     std::condition_variable paced_;
     std::optional<MediaPacer> pacer_;
