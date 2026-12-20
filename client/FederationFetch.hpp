@@ -22,6 +22,7 @@ enum class FetchStage {
     eTakingDest,
     eBuildingDest,
     eReaching,
+    eSending,
     eWaiting
 };
 

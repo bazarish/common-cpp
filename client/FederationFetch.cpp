@@ -287,6 +287,7 @@ std::optional<Bytes> askRegistryHost(bazarish::i2p::Endpoint& endpoint, const st
         ? std::map<std::string, std::string>{}
         : std::map<std::string, std::string>{{"Content-Type", "application/octet-stream"}};
     const std::optional<I2pHttpResponse> response = siteAnswer(*stream, host, [&](WatchedStream& watched) {
+        sayStage(FetchStage::eSending);
         sendI2pHttpRequest(watched, method, host, path, headers, std::string(body.begin(), body.end()));
         sayStage(FetchStage::eWaiting);
         return readI2pHttpResponse(watched, kMaxRegistryAnswerBytes);

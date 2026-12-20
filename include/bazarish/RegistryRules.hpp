@@ -30,6 +30,11 @@ using PriceTable = std::array<std::uint64_t, kNameLengths>;
 // USD per year by name length, 1 to 16.
 inline constexpr PriceTable kFirstPrices = {1500, 1000, 500, 100, 25, 10, 5, 5, 5, 5, 5, 5, 5, 5, 5, 1};
 
+constexpr bool prepaidWithin(const std::uint64_t expiresAt, const std::uint64_t now)
+{
+    return expiresAt <= now + kMaxPrepaidYears * kYearSeconds;
+}
+
 std::uint64_t priceOf(const PriceTable& prices, std::uint8_t length);
 bool isDenomination(std::uint64_t valueUsd);
 

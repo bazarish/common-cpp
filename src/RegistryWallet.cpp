@@ -762,6 +762,9 @@ void RegistryWallet::renew(const AliasQuery& name, const std::uint64_t years)
     const NameSlot slot = deriveSlot(name);
     const Leaf leaf = currentLeaf(slot);
     const std::uint32_t n = holderIndex(name, slot, leaf);
+    if (!prepaidWithin(leaf.term->expiresAt + years * kYearSeconds, link_.clock())) {
+        throw RegistryRefused("REFUSED", "paid too far ahead", nullptr);
+    }
     const std::vector<Bytes> tokens = pay(leaf.term->priceUsd * years);
     (void)runJournaled("slot.renew", withSlot({{"years", years}}, slot.slot), tokens, {});
     noteName(name, n, currentLeaf(slot).term->expiresAt, std::nullopt);
