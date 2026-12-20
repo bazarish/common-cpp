@@ -797,8 +797,8 @@ Bytes RegistryWallet::offer(const AliasQuery& name, const OwnerKey& to, const st
     const NameSlot slot = deriveSlot(name);
     const Leaf leaf = currentLeaf(slot);
     const Identity owner = ownerIdentity(nameSeed_, slot.slot, holderIndex(name, slot, leaf));
-    const Bytes body
-        = encodeOfferBody(OfferBody{slot.slot, leaf.term->logIndex, keyIdOf(publicKeyOf(owner)), to, expiresAt});
+    const Bytes body = encodeOfferBody(
+        OfferBody{slot.slot, leaf.term->logIndex, keyIdOf(publicKeyOf(owner)), to, expiresAt, leaf.offerSeq + 1});
     const Offer made{body, signBody(owner, kOfferDomain, body)};
     (void)runJournaled("slot.offer", withSlot({{"offer", offerToJson(made)}}, slot.slot), {}, {});
     cellChanged();
@@ -810,10 +810,12 @@ void RegistryWallet::revokeOffer(const AliasQuery& name)
     const std::lock_guard lock(mutex_);
     const NameSlot slot = deriveSlot(name);
     const Leaf leaf = currentLeaf(slot);
+    if (!leaf.offer.has_value()) {
+        throw RegistryRefused("REFUSED", "the name holds no offer", nullptr);
+    }
     const Identity owner = ownerIdentity(nameSeed_, slot.slot, holderIndex(name, slot, leaf));
-    (void)runJournaled("slot.offer",
-        withSlot({{"revoke", signatureJson(signBody(owner, kRevokeDomain, revokeSigned(slot.slot, leaf.term->logIndex)))}},
-            slot.slot),
+    const Bytes revoke = revokeSigned(slot.slot, leaf.term->logIndex, decodeOfferBody(leaf.offer->body).seq);
+    (void)runJournaled("slot.offer", withSlot({{"revoke", signatureJson(signBody(owner, kRevokeDomain, revoke))}}, slot.slot),
         {}, {});
     cellChanged();
 }

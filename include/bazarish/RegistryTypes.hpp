@@ -55,6 +55,8 @@ struct OfferBody {
     Bytes from;
     OwnerKey to;
     std::uint64_t expiresAt = 0;
+    // One more than the slot's offerSeq when made; a revoked offer cannot come back.
+    std::uint64_t seq = 0;
 };
 
 // `body` is kept as signed, so the bytes checked are the bytes stored.
@@ -71,6 +73,8 @@ struct Leaf {
     std::optional<Term> term;
     std::optional<Record> record;
     std::optional<Offer> offer;
+    // Grows by one with each offer made or revoked.
+    std::uint64_t offerSeq = 0;
 
     bool operator==(const Leaf&) const = default;
 };
@@ -81,7 +85,7 @@ SlotState slotState(const Leaf& leaf, std::uint64_t now);
 Bytes recordSigned(const SlotRef& slot, std::uint64_t seq, const SealedBox& box);
 Bytes encodeOfferBody(const OfferBody& body);
 OfferBody decodeOfferBody(const Bytes& bytes);
-Bytes revokeSigned(const SlotRef& slot, std::uint64_t termIndex);
+Bytes revokeSigned(const SlotRef& slot, std::uint64_t termIndex, std::uint64_t offerSeq);
 
 nlohmann::json leafJson(const Leaf& leaf);
 Leaf leafFromJson(const nlohmann::json& value);

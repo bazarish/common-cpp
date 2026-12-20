@@ -133,21 +133,23 @@ Bytes recordSigned(const SlotRef& slot, const std::uint64_t seq, const SealedBox
 Bytes encodeOfferBody(const OfferBody& body)
 {
     return canonicalCbor(versioned(slotFields({{"termIndex", number(body.termIndex)},
-        {"from", binary(body.from)}, {"to", ownerKeyJson(body.to)}, {"expiresAt", number(body.expiresAt)}},
+        {"from", binary(body.from)}, {"to", ownerKeyJson(body.to)}, {"expiresAt", number(body.expiresAt)},
+        {"seq", number(body.seq)}},
         body.slot)));
 }
 
 OfferBody decodeOfferBody(const Bytes& bytes)
 {
     const nlohmann::json map = parseCanonicalCbor(bytes);
-    readVersioned(map, {"v", "L", "slot", "termIndex", "from", "to", "expiresAt"});
+    readVersioned(map, {"v", "L", "slot", "termIndex", "from", "to", "expiresAt"}, {"seq"});
     return OfferBody{readSlot(map), numberOf(map, "termIndex"), binaryOf(map, "from", kDigestBytes),
-        ownerKeyFromJson(map.at("to")), numberOf(map, "expiresAt")};
+        ownerKeyFromJson(map.at("to")), numberOf(map, "expiresAt"), map.contains("seq") ? numberOf(map, "seq") : 0};
 }
 
-Bytes revokeSigned(const SlotRef& slot, const std::uint64_t termIndex)
+Bytes revokeSigned(const SlotRef& slot, const std::uint64_t termIndex, const std::uint64_t offerSeq)
 {
-    return canonicalCbor(slotFields({{"termIndex", number(termIndex)}, {"revoke", true}}, slot));
+    return canonicalCbor(
+        slotFields({{"termIndex", number(termIndex)}, {"seq", number(offerSeq)}, {"revoke", true}}, slot));
 }
 
 nlohmann::json withSlot(nlohmann::json map, const SlotRef& slot)
@@ -207,12 +209,15 @@ nlohmann::json leafJson(const Leaf& leaf)
     if (leaf.offer.has_value()) {
         map["offer"] = offerJson(*leaf.offer);
     }
+    if (leaf.offerSeq > 0) {
+        map["offerSeq"] = number(leaf.offerSeq);
+    }
     return map;
 }
 
 Leaf leafFromJson(const nlohmann::json& value)
 {
-    readVersioned(value, {"v", "L", "slot", "lastSeq"}, {"term", "record", "offer"});
+    readVersioned(value, {"v", "L", "slot", "lastSeq"}, {"term", "record", "offer", "offerSeq"});
     Leaf leaf{readSlot(value), numberOf(value, "lastSeq"), std::nullopt, std::nullopt, std::nullopt};
     if (value.contains("term")) {
         const nlohmann::json& term = requireMap(value.at("term"), {"owner", "priceUsd", "expiresAt", "logIndex"});
@@ -224,6 +229,9 @@ Leaf leafFromJson(const nlohmann::json& value)
     }
     if (value.contains("offer")) {
         leaf.offer = readOffer(value, "offer");
+    }
+    if (value.contains("offerSeq")) {
+        leaf.offerSeq = numberOf(value, "offerSeq");
     }
     return leaf;
 }
