@@ -29,6 +29,10 @@ enum class Playable { eNone, eAudio, eVideo };
 // A sound or video the player takes, by its name.
 Playable playableKind(std::string_view name);
 
+inline constexpr std::size_t kMediaHeadBytes = 12;
+// The opening bytes of a container the player is given; anything else, a playlist above all, is not played.
+bool knownMediaHead(std::string_view head);
+
 struct StoredMedia {
     std::uint64_t size = 0;
     std::string sha256;

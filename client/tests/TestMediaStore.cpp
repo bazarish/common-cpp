@@ -172,6 +172,16 @@ try {
     CHECK(playableKind("clip.webm") == Playable::eVideo);
     CHECK(playableKind("notes.txt") == Playable::eNone);
     CHECK(playableKind("mp3") == Playable::eNone);
+    using namespace std::string_view_literals;
+    CHECK(knownMediaHead("\0\0\0\x20" "ftypisom\0\0"sv));
+    CHECK(knownMediaHead("\x1a\x45\xdf\xa3\x9f\x42\x86\x81\x01\x42\xf7\x81"sv));
+    CHECK(knownMediaHead("OggS\0\x02\0\0\0\0\0\0"sv));
+    CHECK(knownMediaHead("RIFF\x24\0\0\0WAVE"sv));
+    CHECK(knownMediaHead("\xff\xfb\x90\x64\0\0\0\0\0\0\0\0"sv));
+    CHECK(!knownMediaHead("#EXTM3U\n#EXT-X"sv));
+    CHECK(!knownMediaHead("ffconcat ver"sv));
+    CHECK(!knownMediaHead("RIFF\x24\0\0\0AVI "sv));
+    CHECK(!knownMediaHead("OggS"sv));
     const fs::path note = vault.fileFor("e2e-3");
     const fs::path saving = dir / "Загрузки" / "song.mp3";
     CHECK(!streamedAt(vault, note).has_value());

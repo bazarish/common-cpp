@@ -267,6 +267,34 @@ std::optional<fs::path> streamedAt(const FileVault& vault, const fs::path& note)
     return pathFromUtf8(std::string(text->begin(), text->end()));
 }
 
+bool knownMediaHead(const std::string_view head)
+{
+    // ISO/IEC 14496-12 boxes: the type follows a 4-byte size.
+    static constexpr std::size_t kBoxTypeAt = 4;
+    static constexpr std::array<std::string_view, 5> kBoxes{"ftyp", "moov", "mdat", "wide", "free"};
+    static constexpr std::array<std::string_view, 4> kMagic{"\x1a\x45\xdf\xa3", "OggS", "fLaC", "ID3"};
+    // RFC 2361 RIFF: the form type sits past the chunk size.
+    static constexpr std::size_t kRiffFormAt = 8;
+    // An MPEG audio frame (MP3, ADTS AAC) opens with 11 set sync bits.
+    static constexpr unsigned char kSyncFirst = 0xff;
+    static constexpr unsigned char kSyncSecondMask = 0xe0;
+    if (head.size() < kMediaHeadBytes) {
+        return false;
+    }
+    const std::string_view box = head.substr(kBoxTypeAt, kBoxes.front().size());
+    if (std::find(kBoxes.begin(), kBoxes.end(), box) != kBoxes.end()) {
+        return true;
+    }
+    if (std::any_of(kMagic.begin(), kMagic.end(), [&](const std::string_view magic) { return head.starts_with(magic); })) {
+        return true;
+    }
+    if (head.starts_with("RIFF") && head.substr(kRiffFormAt).starts_with("WAVE")) {
+        return true;
+    }
+    return static_cast<unsigned char>(head[0]) == kSyncFirst
+        && (static_cast<unsigned char>(head[1]) & kSyncSecondMask) == kSyncSecondMask;
+}
+
 Playable playableKind(const std::string_view name)
 {
     static constexpr std::array<std::string_view, 9> kAudio{
