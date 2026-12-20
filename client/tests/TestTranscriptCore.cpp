@@ -271,6 +271,7 @@ try {
         account.put(kVoiceKeyPrefix + std::string("v1"), Bytes(16, 0x11));
         CHECK(store.append(line(kOther, "image", "o1")) != 0);
         account.put(kPictureKeyPrefix + std::string("o1"), Bytes(16, 0x22));
+        CHECK(store.append(line(kPeer, "text", "o1")) != 0);
         CHECK(store.append(line(kPeer, "file", "f1")) != 0);
         account.put(kFileKeyPrefix + std::string("f1"), Bytes(16, 0x33));
         account.put(kPosterKeyPrefix + std::string("f1"), Bytes(16, 0x44));

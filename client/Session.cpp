@@ -5772,6 +5772,11 @@ std::vector<IncomingMessage> Session::takeIn(
                         && (isBlocked(message.fromFingerprint) || (!known && !asking))) {
                         continue;
                     }
+                    if (!fromOurselves && type != kTypeStory && storyHeld(message.e2eId)) {
+                        bazarish::log::warn("{} from {} names the id of a story; dropped", type,
+                            bazarish::log::redact(message.fromFingerprint));
+                        continue;
+                    }
                     if (!fromOurselves && known) {
                         heardFrom.insert(message.fromFingerprint);
                     }
@@ -9192,6 +9197,13 @@ void Session::keepStoryPoster(Story& story)
     }
 }
 
+bool Session::storyHeld(const std::string& id)
+{
+    const std::vector<Story> held = storyBook().all();
+    return std::any_of(held.begin(), held.end(), [&](const Story& story) { return story.id == id; })
+        || pendingStories_.contains(id);
+}
+
 bool Session::mediaIdTaken(const std::string& id)
 {
     if (db_->has(pictureKey(id)) || db_->has(voiceKey(id)) || db_->has(kFileKeyPrefix + id)
@@ -9204,8 +9216,7 @@ bool Session::mediaIdTaken(const std::string& id)
     if (torrents_ != nullptr && torrents_->listed(id)) {
         return true;
     }
-    const std::vector<Story> held = storyBook().all();
-    return std::any_of(held.begin(), held.end(), [&](const Story& story) { return story.id == id; });
+    return storyHeld(id);
 }
 
 void Session::dropStoryMedia(const std::string& id)

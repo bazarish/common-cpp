@@ -3259,6 +3259,9 @@ try {
                 const std::string ownStoryId = freshId();
                 (void)deliverAs(quinIdentity, storyFrom(ownStoryId), *pam);
                 CHECK(quinStory(ownStoryId));
+                CHECK(!textOf(deliverAs(robotIdentity,
+                    innerFrom(robotIdentity, "text", ownStoryId, {{"text", "same id"}}), *pam), "same id").has_value());
+                CHECK(pam->picture(ownStoryId).has_value());
                 (void)deliverAs(quinIdentity, storyFrom(botPhotoId), *pam);
                 CHECK(!quinStory(botPhotoId));
                 (void)deliverAs(quinIdentity,

@@ -1481,6 +1481,7 @@ private:
     void dropStoriesOf(const std::string& author);
     void sendContactPrefs(const std::string& peerFingerprint, const Contact& contact);
     bool mediaIdTaken(const std::string& id);
+    bool storyHeld(const std::string& id);
     void fetchStoryVideo(const Story& story);
     // Shared with the torrents' thread, which besides this only saves the torrents row and wakes the courier.
     struct TransferRegistry {

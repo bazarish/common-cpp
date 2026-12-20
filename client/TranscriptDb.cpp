@@ -331,7 +331,8 @@ std::string mediaOfRows(const std::string& rowCondition)
     std::string sql = "DELETE FROM state WHERE name IN (";
     for (std::size_t kind = 0; kind < kMediaKeyPrefixes.size(); ++kind) {
         sql += std::string(kind == 0 ? "" : " UNION ALL ") + "SELECT '" + kMediaKeyPrefixes[kind]
-            + "' || e2eId FROM messages WHERE e2eId != '' AND (" + rowCondition + ")";
+            + "' || e2eId FROM messages AS m WHERE e2eId != '' AND (" + rowCondition
+            + ") AND NOT EXISTS (SELECT 1 FROM messages AS o WHERE o.e2eId = m.e2eId AND o.peer != m.peer)";
     }
     return sql + ")";
 }
@@ -432,6 +433,7 @@ bool TranscriptStore::open(const fs::path& file, const std::string& passphrase)
              "CREATE INDEX IF NOT EXISTS expiries_by_at ON expiries (at)",
              "CREATE UNIQUE INDEX IF NOT EXISTS messages_by_e2e"
              " ON messages (peer, e2eId, outgoing) WHERE e2eId != ''",
+             "CREATE INDEX IF NOT EXISTS messages_by_id_alone ON messages (e2eId) WHERE e2eId != ''",
              "CREATE INDEX IF NOT EXISTS messages_by_peer_id ON messages (peer, id)",
              "CREATE INDEX IF NOT EXISTS messages_by_peer_order ON messages (peer, orderKey, id)",
              "CREATE INDEX IF NOT EXISTS messages_unread"
