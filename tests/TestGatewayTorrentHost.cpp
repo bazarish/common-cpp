@@ -30,6 +30,7 @@ constexpr std::size_t kSecondBytes = 10000;
 constexpr std::size_t kTorrentBytes = 40000;
 constexpr std::uint32_t kHostId = 2;
 constexpr std::uint32_t kReadRef = 7;
+constexpr std::uint32_t kShareWriteRef = 8;
 constexpr std::uint32_t kWriteRef = 9;
 constexpr std::size_t kReadAt = 19000;
 constexpr std::size_t kReadLength = 12000;
@@ -214,6 +215,17 @@ try {
     CHECK(data.body == Bytes(sealed.begin() + kReadAt, sealed.begin() + kReadAt + kReadLength));
     std::printf("TestGatewayTorrentHost: a read across laid-out files and past them is ciphered here\n");
 
+    {
+        StorageWrite over;
+        over.host = kHostId;
+        over.infoHash = hash;
+        over.data = Bytes(kReadLength, 0);
+        host.tookStorageWrite(decode(encodeStorageWrite(kShareWriteRef, over)));
+        CHECK(bodyJson(gateway.answerTo(kShareWriteRef)).value("fault", std::string()) == kStorageFaultUnwritable);
+        CHECK(read(kept / "a.bin") == first);
+    }
+    std::printf("TestGatewayTorrentHost: the gateway cannot write over a file that is already whole\n");
+
     const std::filesystem::path wanted = root / "wanted";
     i2p::GatewayTorrentHost fetching(gateway.calls(), i2p::TorrentHostConfig{}, i2p::Keys::generate());
     const std::uint32_t fetchingId = fetching.open();
@@ -225,6 +237,16 @@ try {
     CHECK(std::filesystem::file_size(wanted / "b.bin.part") == kSecondBytes);
 
     std::uint32_t writeRef = kWriteRef;
+    const auto readBack = [&](const std::size_t at) {
+        writeRef += 2;
+        fetching.tookStorageRead(decode(encodeJson(FrameType::eStorageRead, writeRef,
+            {{"host", fetchingId}, {"infohash", i2p::torrentHashText(hash)}, {"offset", at},
+                {"length", kReadLength}})));
+        return gateway.answerTo(writeRef);
+    };
+    CHECK(bodyJson(readBack(0)).value("fault", std::string()) == kStorageFaultMissing);
+    CHECK(bodyJson(readBack(kTorrentBytes)).value("fault", std::string()) == kStorageFaultMissing);
+    std::printf("TestGatewayTorrentHost: bytes the gateway never wrote are not read back to it\n");
     {
         for (std::size_t at = 0; at < kPieceBytes; at += kStorageChunkBytes) {
             StorageWrite chunk;
@@ -237,6 +259,8 @@ try {
             fetching.tookStorageWrite(decode(encodeStorageWrite(writeRef, chunk)));
             CHECK(!bodyJson(gateway.answerTo(writeRef)).contains("fault"));
         }
+        const Frame echoed = readBack(0);
+        CHECK(echoed.type == FrameType::eStorageData && echoed.body == Bytes(sealed.begin(), sealed.begin() + kReadLength));
         i2p::GatewayTorrentHost restarted(gateway.calls(), i2p::TorrentHostConfig{}, i2p::Keys::generate());
         CHECK(restarted.open() != 0);
         restarted.add(fetch);

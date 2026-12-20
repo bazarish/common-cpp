@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <fstream>
+#include <iterator>
 #include <stdexcept>
 #include <string_view>
 #include <system_error>
@@ -18,6 +19,40 @@ namespace i2pd = ::i2p;
 namespace bazarish::i2p {
 
 namespace {
+
+using Ranges = std::map<std::uint64_t, std::uint64_t>;
+
+constexpr unsigned kBitsPerByte = 8;
+// A BitTorrent bitfield names its first piece by the high bit of the first byte.
+constexpr std::uint8_t kFirstPieceBit = 0x80;
+
+void addRange(Ranges& ranges, std::uint64_t from, std::uint64_t to)
+{
+    if (from >= to) {
+        return;
+    }
+    auto at = ranges.upper_bound(from);
+    if (at != ranges.begin() && std::prev(at)->second >= from) {
+        --at;
+        from = at->first;
+        to = std::max(to, at->second);
+        at = ranges.erase(at);
+    }
+    while (at != ranges.end() && at->first <= to) {
+        to = std::max(to, at->second);
+        at = ranges.erase(at);
+    }
+    ranges.emplace(from, to);
+}
+
+bool covers(const Ranges& ranges, const std::uint64_t from, const std::uint64_t to)
+{
+    auto at = ranges.upper_bound(from);
+    if (at == ranges.begin()) {
+        return false;
+    }
+    return std::prev(at)->second >= to;
+}
 
 std::filesystem::path partOf(const std::filesystem::path& path)
 {
@@ -103,7 +138,7 @@ std::uint32_t GatewayTorrentHost::open()
             }
         }
     }
-    for (const Held& held : known) {
+    for (Held& held : known) {
         sendResumed(held);
     }
     return id;
@@ -173,7 +208,7 @@ void GatewayTorrentHost::sendAdd(const Held& held, const bool whole, const Bytes
     ask(gateway::FrameType::eTorrentAdd, body);
 }
 
-void GatewayTorrentHost::sendResumed(const Held& held)
+void GatewayTorrentHost::sendResumed(Held& held)
 {
     if (held.add.store != nullptr && (held.add.whole || held.torrentFile.empty())) {
         sendAdd(held, held.add.whole, held.add.have);
@@ -181,6 +216,7 @@ void GatewayTorrentHost::sendResumed(const Held& held)
     }
     if (held.add.store != nullptr) {
         const auto [have, all] = checkParts(held);
+        knowPieces(held, have);
         sendAdd(held, all, all ? Bytes() : have);
         return;
     }
@@ -194,6 +230,7 @@ void GatewayTorrentHost::sendResumed(const Held& held)
     }
     reserve(held);
     const auto [have, all] = checkParts(held);
+    knowPieces(held, have);
     if (all) {
         completeFiles(held);
     }
@@ -326,6 +363,7 @@ std::string GatewayTorrentHost::placeArrived(Held& held, const std::string& torr
         }
         held.torrentFile = std::move(torrentFile);
         place(held);
+        measure(held);
     } catch (const std::invalid_argument& refused) {
         held.torrentFile.clear();
         held.files.clear();
@@ -344,6 +382,87 @@ std::string GatewayTorrentHost::placeArrived(Held& held, const std::string& torr
     }
     reserve(held);
     return {};
+}
+
+void GatewayTorrentHost::measure(Held& held)
+{
+    if (held.torrentFile.empty()) {
+        return;
+    }
+    i2pd::torrents::Torrent parsed(
+        std::string_view(reinterpret_cast<const char*>(held.torrentFile.data()), held.torrentFile.size()));
+    if (!parsed.IsValid()) {
+        throw std::invalid_argument("not a torrent the engine can take");
+    }
+    held.length = parsed.GetLength();
+    held.pieceLength = parsed.GetPieceLength();
+    if (held.add.store != nullptr && held.add.whole) {
+        addRange(held.known, 0, held.length);
+    } else if (held.add.store != nullptr) {
+        knowPieces(held, held.add.have);
+    }
+}
+
+void GatewayTorrentHost::knowPieces(Held& held, const Bytes& bitfield)
+{
+    if (held.pieceLength == 0) {
+        return;
+    }
+    for (std::uint64_t index = 0; index * held.pieceLength < held.length; ++index) {
+        const std::uint64_t byte = index / kBitsPerByte;
+        if (byte < bitfield.size() && (bitfield[byte] & (kFirstPieceBit >> (index % kBitsPerByte))) != 0) {
+            addRange(held.known, index * held.pieceLength, std::min(held.length, (index + 1) * held.pieceLength));
+        }
+    }
+}
+
+namespace {
+
+template <typename Files>
+bool anyDone(const Files& files, const std::uint64_t offset, const std::uint64_t end)
+{
+    std::error_code ignored;
+    return std::any_of(files.begin(), files.end(), [&](const auto& file) {
+        return !file.padding && offset < file.offset + file.length && file.offset < end
+            && std::filesystem::exists(file.path, ignored);
+    });
+}
+
+template <typename Files>
+bool allDone(const Files& files, const std::uint64_t offset, const std::uint64_t end)
+{
+    std::error_code ignored;
+    return std::all_of(files.begin(), files.end(), [&](const auto& file) {
+        return file.padding || end <= file.offset || file.offset + file.length <= offset
+            || std::filesystem::exists(file.path, ignored);
+    });
+}
+
+}  // namespace
+
+bool GatewayTorrentHost::mayRead(const Held& held, const std::uint64_t offset, const std::uint64_t size)
+{
+    if (size == 0 || offset > held.length || size > held.length - offset) {
+        return false;
+    }
+    if (covers(held.known, offset, offset + size)) {
+        return true;
+    }
+    return held.add.store == nullptr && !held.files.empty() && allDone(held.files, offset, offset + size);
+}
+
+bool GatewayTorrentHost::mayWrite(const Held& held, const std::uint64_t offset, const std::uint64_t size)
+{
+    if (size == 0 || offset > held.length || size > held.length - offset) {
+        return false;
+    }
+    if (held.checkedWhole || offset < held.checkedPrefix) {
+        return false;
+    }
+    if (held.add.store != nullptr) {
+        return !held.add.whole;
+    }
+    return !held.files.empty() && !anyDone(held.files, offset, offset + size);
 }
 
 bool GatewayTorrentHost::whole(const Held& held)
@@ -394,6 +513,7 @@ void GatewayTorrentHost::add(const TorrentAdd& torrent)
     Held held;
     held.add = torrent;
     held.torrentFile = torrent.torrentFile;
+    measure(held);
     if (torrent.store != nullptr) {
         sendResumed(held);
     } else if (place(held) && (whole(held) || anyPart(held))) {
@@ -692,18 +812,20 @@ void GatewayTorrentHost::tookStorageRead(const gateway::Frame& frame)
         const TorrentHash hash = torrentHashFromText(body.at("infohash").get<std::string>());
         const std::uint64_t offset = body.at("offset").get<std::uint64_t>();
         const std::size_t length = body.at("length").get<std::size_t>();
+        Bytes out(std::min(length, gateway::kStorageChunkBytes));
         Held held;
+        bool allowed = false;
         {
             const std::lock_guard<std::mutex> lock(mutex_);
             const auto found = torrents_.find(hash);
             if (found != torrents_.end()) {
+                allowed = mayRead(found->second, offset, out.size());
                 held.add.cipher = found->second.add.cipher;
                 held.add.store = found->second.add.store;
                 held.files = found->second.files;
             }
         }
-        Bytes out(std::min(length, gateway::kStorageChunkBytes));
-        if ((held.files.empty() && held.add.store == nullptr) || !readStored(held, offset, out)) {
+        if (!allowed || !readStored(held, offset, out)) {
             calls_.send(gateway::encodeJson(gateway::FrameType::eStorageDone, frame.ref, {{"fault", gateway::kStorageFaultMissing}}));
             return;
         }
@@ -715,18 +837,27 @@ void GatewayTorrentHost::tookStorageWrite(const gateway::Frame& frame)
 {
     post([this, frame]() {
         gateway::StorageWrite write = gateway::decodeStorageWrite(frame);
+        const std::uint64_t size = write.data.size();
         Held held;
+        bool allowed = false;
         {
             const std::lock_guard<std::mutex> lock(mutex_);
             const auto found = torrents_.find(write.infoHash);
             if (found != torrents_.end()) {
+                allowed = mayWrite(found->second, write.offset, size);
                 held.add.cipher = found->second.add.cipher;
                 held.add.store = found->second.add.store;
                 held.files = found->second.files;
             }
         }
-        const bool written = (!held.files.empty() || held.add.store != nullptr)
-            && writeStored(held, write.offset, std::move(write.data));
+        const bool written = allowed && writeStored(held, write.offset, std::move(write.data));
+        if (written) {
+            const std::lock_guard<std::mutex> lock(mutex_);
+            const auto found = torrents_.find(write.infoHash);
+            if (found != torrents_.end()) {
+                addRange(found->second.known, write.offset, write.offset + size);
+            }
+        }
         calls_.send(gateway::encodeJson(gateway::FrameType::eStorageDone, frame.ref,
             written ? nlohmann::json::object() : nlohmann::json{{"fault", gateway::kStorageFaultUnwritable}}));
     });

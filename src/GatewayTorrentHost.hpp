@@ -79,13 +79,18 @@ private:
         bool checkingPrefix = false;
         bool checkedWhole = false;
         bool finishing = false;
+        // Known once the info is.
+        std::uint64_t length = 0;
+        std::uint64_t pieceLength = 0;
+        // Ranges [from, to) of the torrent's own bytes, written by the gateway or found whole here.
+        std::map<std::uint64_t, std::uint64_t> known;
     };
 
     void ask(gateway::FrameType type, const nlohmann::json& body);
     void close(std::uint32_t id);
     void sendAdd(const Held& held, bool whole, const Bytes& have);
     // Files all there are taken whole, unchecked; of parts, only the pieces that match are not fetched again.
-    void sendResumed(const Held& held);
+    void sendResumed(Held& held);
     // The bitfield of the pieces the parts hold, and whether they hold every piece.
     std::pair<Bytes, bool> checkParts(const Held& held) const;
     // How far from the start every piece holds against its hash, looking at pieces past `from` up to `upTo`.
@@ -98,6 +103,12 @@ private:
     std::string placeArrived(Held& held, const std::string& torrentBase64) const;
     static bool whole(const Held& held);
     static bool anyPart(const Held& held);
+    static void measure(Held& held);
+    static void knowPieces(Held& held, const Bytes& bitfield);
+    // Only the torrent's own bytes go back: a cipher over anything else hands out its keystream.
+    static bool mayRead(const Held& held, std::uint64_t offset, std::uint64_t size);
+    // Only into parts, never over what was checked here.
+    static bool mayWrite(const Held& held, std::uint64_t offset, std::uint64_t size);
     static void reserve(const Held& held);
     static void completeFiles(const Held& held);
     bool readStored(const Held& held, std::uint64_t offset, Bytes& out) const;
