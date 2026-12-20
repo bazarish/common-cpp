@@ -131,8 +131,8 @@ std::optional<SiteReply> LoginSigner::askServer(const std::string& address, cons
     }
     const Bytes bytes(body.begin(), body.end());
     tunnel::Request request = peer::requestFor(method, target, bytes);
-    const auth::Headers signedHeaders
-        = auth::signRequest(identity_, static_cast<std::int64_t>(std::time(nullptr)), method, target, bytes);
+    const auth::Headers signedHeaders = auth::signRequestTo(
+        identity_, host.fingerprint, static_cast<std::int64_t>(std::time(nullptr)), method, target, bytes);
     request.headers.insert(signedHeaders.begin(), signedHeaders.end());
     request.contentType = contentType;
     const peer::RawAsk raw = [&link](const std::string& to, const std::string& rawMethod, const std::string& path,

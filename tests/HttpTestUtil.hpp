@@ -87,6 +87,14 @@ inline Headers signedHeaders(const bazarish::Identity& identity, const std::stri
     return Headers(signature.begin(), signature.end());
 }
 
+inline Headers signedHeadersTo(const bazarish::Identity& identity, const std::string& audience,
+    const std::string& method, const std::string& path, const std::string& body)
+{
+    const bazarish::auth::Headers signature = bazarish::auth::signRequestTo(identity, audience,
+        bazarish::nowSeconds(), method, path, bazarish::Bytes(body.begin(), body.end()));
+    return Headers(signature.begin(), signature.end());
+}
+
 inline Headers deviceHeaders(const bazarish::DeviceCredential& device, const std::string& method,
     const std::string& path, const std::string& body)
 {

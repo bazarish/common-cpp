@@ -38,20 +38,17 @@ struct Response {
     Bytes body;
 };
 
-// TEMP until 2026-12-25: era is what each side offers; a side from before keyDigest says nothing.
 struct Hello {
     SecretBytes secret;
     Bytes replyKeyDer;
     auth::Headers signature;
-    auth::HashEra era = auth::HashEra::eKeyDigest;
 };
 
 struct Welcome {
     std::int64_t expiresUnix = 0;
-    auth::HashEra era = auth::HashEra::eKeyDigest;
 };
 
-SecretBytes deriveTunnelKey(const SecretBytes& secret, const std::string& sessionId, auth::HashEra era);
+SecretBytes deriveTunnelKey(const SecretBytes& secret, const std::string& sessionId);
 
 // What a hello's signature covers: the secret and the fingerprint of the server it is for.
 SecretBytes helloSigned(const SecretBytes& secret, const std::string& serverFingerprint);

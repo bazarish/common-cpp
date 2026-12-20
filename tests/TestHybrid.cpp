@@ -18,7 +18,7 @@ using namespace bazarish;
 
 namespace {
 
-// TEMP until 2026-12-25: a frame sealed with the SHA-256 transcript, before keyDigest.
+// A frame sealed with the SHA-256 transcript, which no reader opens any longer.
 const std::string kLegacySealingPem =
     "-----BEGIN PRIVATE KEY-----\n"
     "MC4CAQAwBQYDK2VuBCIEIChZPklYJRr+X8MjV6As+BZpqRFuFYCkteWVucCmNLZl\n"
@@ -238,8 +238,7 @@ try {
 
     {
         const Key legacyKey = Key::fromPrivatePem(kLegacySealingPem);
-        CHECK(hybrid::unseal(fromHex(kLegacySealed), legacyKey).bytes() == (Bytes{'o', 'l', 'd'}));
-        std::fprintf(stderr, "TestHybrid: a frame sealed before keyDigest still opens\n");
+        CHECK_THROWS(hybrid::unseal(fromHex(kLegacySealed), legacyKey));
     }
 
     const Key sealing = Key::generateSealing();

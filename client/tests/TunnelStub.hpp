@@ -109,8 +109,7 @@ private:
                     seq <= open.lastSeq + kHandleWindow; ++seq) {
                     if (auth::sessionHandle(open.secret, seq) == handle) {
                         open.lastSeq = seq;
-                        key = bazarish::tunnel::deriveTunnelKey(open.secret,
-                            auth::sessionIdOf(open.secret, auth::HashEra::eKeyDigest), auth::HashEra::eKeyDigest);
+                        key = bazarish::tunnel::deriveTunnelKey(open.secret, auth::sessionIdOf(open.secret));
                         caller = open.user;
                         device = open.device;
                         certDer = open.certDer;

@@ -2234,7 +2234,6 @@ void Session::registerEveryPass()
         if (!isBlocked(peerFingerprint) && !isSavedChat(peerFingerprint)) {
             const Bytes pass = passIdFor(peerFingerprint);
             handles.push_back(deliveryPassHandle(pass));
-            handles.push_back(legacyDeliveryPassHandle(pass));
         }
     }
     for (std::size_t from = 0; from < handles.size(); from += kMaxPassesPerRequest) {
@@ -3187,7 +3186,7 @@ void Session::clearConnectionLog()
 std::string Session::registerPassFor(const std::string& peerFingerprint)
 {
     const Bytes pass = passIdFor(peerFingerprint);
-    const std::vector<Bytes> handles = {deliveryPassHandle(pass), legacyDeliveryPassHandle(pass)};
+    const std::vector<Bytes> handles = {deliveryPassHandle(pass)};
     client_->registerPasses(handles);
     std::size_t dropped = 0;
     for (const Bytes& handle : handles) {
@@ -3202,7 +3201,7 @@ std::string Session::registerPassFor(const std::string& peerFingerprint)
 void Session::revokePassFor(const std::string& peerFingerprint)
 {
     const Bytes pass = passIdFor(peerFingerprint);
-    const std::vector<Bytes> handles = {deliveryPassHandle(pass), legacyDeliveryPassHandle(pass)};
+    const std::vector<Bytes> handles = {deliveryPassHandle(pass)};
     try {
         client_->revokePasses(handles);
         std::size_t dropped = 0;

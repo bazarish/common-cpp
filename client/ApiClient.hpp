@@ -150,7 +150,6 @@ private:
         SecretBytes sessionSecret;
         SecretBytes sessionKey;
         SecretBytes tunnelKey;
-        auth::HashEra era = auth::HashEra::eKeyDigest;
         std::int64_t sessionUntil = 0;
         std::uint64_t sessionSeq = 0;
         std::int64_t blockedUntil = 0;

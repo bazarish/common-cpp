@@ -76,14 +76,13 @@ Bytes signedMessage(
     return message;
 }
 
-// TEMP until 2026-12-25: legacy names a frame sealed before the protocol hash moved to keyDigest.
 Bytes sealTranscript(const Bytes& kemCiphertext, const Bytes& ephemeralPublic,
-    const Bytes& recipientPublicDer, const Bytes& kid, const bool legacy = false)
+    const Bytes& recipientPublicDer, const Bytes& kid)
 {
     Bytes transcript = kemCiphertext;
     append(transcript, ephemeralPublic);
     append(transcript, recipientPublicDer);
-    append(transcript, legacy ? bazarish::sha256(kid) : bazarish::keyDigest(kid));
+    append(transcript, bazarish::keyDigest(kid));
     return transcript;
 }
 
@@ -351,17 +350,10 @@ SecretBytes unseal(const Bytes& frame, const Key& recipientPrivateKey)
     const PkeyPtr ephemeral = publicKeyFromRaw(ephemeralPublic);
     SecretBytes pqSecret = decapsulate(recipientPrivateKey.kem().raw(), kemCiphertext);
     SecretBytes classicalSecret = agree(recipientPrivateKey.raw(), ephemeral.get());
-    std::optional<SecretBytes> opened;
-    for (const bool legacy : {false, true}) {
-        const Bytes transcript = sealTranscript(
-            kemCiphertext, ephemeralPublic, recipientPrivateKey.publicDer(), kid, legacy);
-        SecretBytes key = deriveSealKey(pqSecret, classicalSecret, transcript);
-        opened = aeadOpen(key.bytes(), nonce, ciphertext);
-        key.clear();
-        if (opened) {
-            break;
-        }
-    }
+    const Bytes transcript = sealTranscript(kemCiphertext, ephemeralPublic, recipientPrivateKey.publicDer(), kid);
+    SecretBytes key = deriveSealKey(pqSecret, classicalSecret, transcript);
+    std::optional<SecretBytes> opened = aeadOpen(key.bytes(), nonce, ciphertext);
+    key.clear();
     pqSecret.clear();
     classicalSecret.clear();
     if (!opened) {

@@ -23,12 +23,6 @@ extern const char* const kHeaderSignatureClassical;
 extern const char* const kHeaderSignaturePq;
 extern const char* const kHeaderNonce;
 extern const char* const kHeaderDevice;
-// TEMP until 2026-12-25: the keyDigest signature rides beside the SHA-256 one under these names.
-extern const char* const kHeaderSignatureClassicalNext;
-extern const char* const kHeaderSignaturePqNext;
-
-// TEMP until 2026-12-25: what a session or a signature was made with, before every side moved to keyDigest.
-enum class HashEra { eSha256, eKeyDigest };
 
 // Ed25519 is deterministic: without a nonce a retry is indistinguishable from a replay.
 inline constexpr std::size_t kAuthNonceBytes = 16;
@@ -44,23 +38,23 @@ inline constexpr std::int64_t kSessionMaxLifetimeSeconds = 7200;
 
 inline constexpr std::size_t kSessionIdChars = 32;
 
-std::string sessionIdOf(const SecretBytes& secret, HashEra era);
+std::string sessionIdOf(const SecretBytes& secret);
 
-SecretBytes deriveSessionKey(const SecretBytes& secret, const std::string& sessionId, HashEra era);
+SecretBytes deriveSessionKey(const SecretBytes& secret, const std::string& sessionId);
 
 std::string sessionHandle(const SecretBytes& secret, std::uint64_t seq);
 
 // The signed target is the request target as sent: the path, and ?query when it has one.
 Headers macRequest(const std::string& handle, const SecretBytes& sessionKey, std::uint64_t seq,
-    std::int64_t timestamp, const std::string& method, const std::string& target, const Bytes& body, HashEra era);
+    std::int64_t timestamp, const std::string& method, const std::string& target, const Bytes& body);
 
 std::uint64_t verifyMac(const Headers& headers, const SecretBytes& sessionKey, std::int64_t now,
-    const std::string& method, const std::string& target, const Bytes& body, HashEra era);
+    const std::string& method, const std::string& target, const Bytes& body);
 
 bool hasSessionHeaders(const Headers& headers);
 
 std::string makeCanonicalString(std::int64_t timestamp, const std::string& method,
-    const std::string& target, const Bytes& body, HashEra era);
+    const std::string& target, const Bytes& body);
 
 Headers signRequest(const Identity& identity, std::int64_t timestamp,
     const std::string& method, const std::string& target, const Bytes& body);
@@ -84,6 +78,17 @@ std::string authorizeRequest(const Headers& headers, std::int64_t now,
 
 std::string verifyRequest(const Headers& headers, std::int64_t now, const std::string& method,
     const std::string& target, const Bytes& body, ReplayCache& replayCache);
+
+// The signature names the node it is for, so that node cannot pass the call on to another.
+Headers signRequestTo(const Identity& identity, const std::string& audience, std::int64_t timestamp,
+    const std::string& method, const std::string& target, const Bytes& body);
+
+std::string authorizeRequestTo(const Headers& headers, const std::string& audience, std::int64_t now,
+    const std::string& method, const std::string& target, const Bytes& body,
+    const std::vector<std::string>& authorizedFingerprints, ReplayCache& replayCache);
+
+std::string verifyRequestTo(const Headers& headers, const std::string& audience, std::int64_t now,
+    const std::string& method, const std::string& target, const Bytes& body, ReplayCache& replayCache);
 
 // Signed by a device key; the device's certificate rides along and names the account.
 Headers signDeviceRequest(const DeviceCredential& credential, std::int64_t timestamp,

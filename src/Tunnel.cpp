@@ -26,15 +26,9 @@ const char* const kNonceField = "n";
 const char* const kCipherField = "c";
 
 const char* const kHelloType = "h";
-const char* const kEraField = "kdf";
-constexpr int kKeyDigestEra = 2;
 const char* const kTunnelKeyInfo = "bazarish tunnel v2";
 constexpr std::size_t kTunnelKeyBytes = 32;
 
-auth::HashEra eraOf(const nlohmann::json& inner)
-{
-    return inner.value(kEraField, 0) == kKeyDigestEra ? auth::HashEra::eKeyDigest : auth::HashEra::eSha256;
-}
 const char* const kCarryType = "c";
 
 // RFC 8949: an item's head is at most 9 bytes; the slack covers the map and its six keys.
@@ -100,13 +94,10 @@ std::map<std::string, std::string> headersFromJson(const nlohmann::json& value)
 
 }  // namespace
 
-SecretBytes deriveTunnelKey(const SecretBytes& secret, const std::string& sessionId, const auth::HashEra era)
+SecretBytes deriveTunnelKey(const SecretBytes& secret, const std::string& sessionId)
 {
-    if (era == auth::HashEra::eKeyDigest) {
-        return SecretBytes(
-            hkdfSha256(secret.bytes(), Bytes(sessionId.begin(), sessionId.end()), kTunnelKeyInfo, kTunnelKeyBytes));
-    }
-    return SecretBytes(sha256(secretHexLine(secret, "|" + sessionId + "|bazarish tunnel v1").bytes()));
+    return SecretBytes(
+        hkdfSha256(secret.bytes(), Bytes(sessionId.begin(), sessionId.end()), kTunnelKeyInfo, kTunnelKeyBytes));
 }
 
 SecretBytes helloSigned(const SecretBytes& secret, const std::string& serverFingerprint)
@@ -125,7 +116,6 @@ Bytes sealHello(const Hello& hello, const Key& serverSealingPublic)
         {"secret", asBinary(hello.secret.bytes())},
         {"replyKey", asBinary(hello.replyKeyDer)},
         {"sig", headersToJson(hello.signature)},
-        {kEraField, hello.era == auth::HashEra::eKeyDigest ? kKeyDigestEra : 0},
     });
     const SecretBytes encoded(toCbor(inner.value));
     const nlohmann::json frame = {
@@ -148,14 +138,12 @@ Hello openHello(const Bytes& frame, const Key& serverSealingPrivate)
     hello.secret = SecretBytes(fromBinary(inner.value.at("secret")));
     hello.replyKeyDer = fromBinary(inner.value.at("replyKey"));
     hello.signature = headersFromJson(inner.value.at("sig"));
-    hello.era = eraOf(inner.value);
     return hello;
 }
 
 Bytes sealWelcome(const Welcome& welcome, const Key& replyKeyPublic)
 {
-    const nlohmann::json inner
-        = {{"expiresUnix", welcome.expiresUnix}, {kEraField, welcome.era == auth::HashEra::eKeyDigest ? kKeyDigestEra : 0}};
+    const nlohmann::json inner = {{"expiresUnix", welcome.expiresUnix}};
     return hybrid::seal(padToLadder(toCbor(inner)), replyKeyPublic, {});
 }
 
@@ -164,7 +152,6 @@ Welcome openWelcome(const Bytes& sealed, const Key& replyKeyPrivate)
     const nlohmann::json inner = fromCbor(unpadFromLadder(hybrid::unseal(sealed, replyKeyPrivate)).bytes());
     Welcome welcome;
     welcome.expiresUnix = inner.at("expiresUnix").get<std::int64_t>();
-    welcome.era = eraOf(inner);
     return welcome;
 }
 

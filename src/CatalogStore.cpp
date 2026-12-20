@@ -167,22 +167,6 @@ void exec(sqlite3* const db, const char* const sql)
     }
 }
 
-// TEMP until 2026-12-25: listings stored before the protocol hash moved to keyDigest.
-void rehashListings(sqlite3* const db)
-{
-    std::vector<std::pair<std::int64_t, Bytes>> stale;
-    Statement all(db, "SELECT id, hash, wire FROM listings");
-    while (all.row()) {
-        Bytes hash = bazarish::keyDigest(all.bytes(2));
-        if (hash != all.bytes(1)) {
-            stale.emplace_back(all.id(0), std::move(hash));
-        }
-    }
-    for (const auto& [id, hash] : stale) {
-        Statement(db, "UPDATE listings SET hash = ? WHERE id = ?").bind(hash).bind(static_cast<std::uint64_t>(id)).run();
-    }
-}
-
 std::size_t bucketOf(const Bytes& account)
 {
     if (account.empty()) {
@@ -239,7 +223,6 @@ CatalogStore::CatalogStore(const std::filesystem::path& file, registry::OwnerKey
         throw std::runtime_error(std::string("catalog store: ") + sqlite3_errmsg(opened));
     }
     exec(opened, kSchema);
-    rehashListings(opened);
     for (Bytes& bucket : buckets_) {
         bucket.assign(kBucketBytes, 0);
     }

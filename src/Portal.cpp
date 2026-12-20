@@ -209,8 +209,6 @@ std::string signLoginBlob(
         {"n", headers.at(auth::kHeaderNonce)},
         {"c", headers.at(auth::kHeaderSignatureClassical)},
         {"p", headers.at(auth::kHeaderSignaturePq)},
-        {"c2", headers.at(auth::kHeaderSignatureClassicalNext)},
-        {"p2", headers.at(auth::kHeaderSignaturePqNext)},
     };
     const std::string text = blob.dump();
     return toBase64(Bytes(text.begin(), text.end()));
@@ -239,10 +237,6 @@ std::string verifyLoginBlob(
         headers[auth::kHeaderNonce] = parsed.at("n").get<std::string>();
         headers[auth::kHeaderSignatureClassical] = parsed.at("c").get<std::string>();
         headers[auth::kHeaderSignaturePq] = parsed.at("p").get<std::string>();
-        if (parsed.contains("c2") || parsed.contains("p2")) {
-            headers[auth::kHeaderSignatureClassicalNext] = parsed.at("c2").get<std::string>();
-            headers[auth::kHeaderSignaturePqNext] = parsed.at("p2").get<std::string>();
-        }
     } catch (const nlohmann::json::exception&) {
         throw std::runtime_error(kNotASignature);
     }

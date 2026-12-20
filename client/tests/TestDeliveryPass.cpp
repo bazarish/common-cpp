@@ -992,8 +992,8 @@ try {
         CHECK(bob->canWriteTo(alice->fingerprint()));
         {
             std::lock_guard<std::mutex> lock(m.mu);
-            CHECK(m.registered[alice->fingerprint()].size() == 2);
-            CHECK(m.registered[bob->fingerprint()].size() == 2);
+            CHECK(m.registered[alice->fingerprint()].size() == 1);
+            CHECK(m.registered[bob->fingerprint()].size() == 1);
         }
 
         {
@@ -1216,8 +1216,8 @@ try {
             CHECK(alice->canWriteTo(bob->fingerprint()));
             CHECK(bob->canWriteTo(alice->fingerprint()));
             std::lock_guard<std::mutex> lock(m.mu);
-            CHECK(m.registered[alice->fingerprint()].size() == 2);
-            CHECK(m.registered[bob->fingerprint()].size() == 2);
+            CHECK(m.registered[alice->fingerprint()].size() == 1);
+            CHECK(m.registered[bob->fingerprint()].size() == 1);
         }
         alice->sync();
         bob->sync();
@@ -1283,7 +1283,7 @@ try {
                 CHECK(SecretBytes(Bytes(m.sealingFor.at(alice->fingerprint()).begin(),
                           m.sealingFor.at(alice->fingerprint()).end()))
                     == keysBefore.sealingPem);
-                CHECK(m.registered.at(alice->fingerprint()).size() == 2);
+                CHECK(m.registered.at(alice->fingerprint()).size() == 1);
                 const ContactCard moved
                     = ContactCard::verify(fromBase64(m.certFor.at(alice->fingerprint())));
                 CHECK(moved.dest == cardBeforeMove.dest);
@@ -1875,7 +1875,7 @@ try {
 
             alice->setBlocked(bob->fingerprint(), false);
             CHECK(!alice->isBlocked(bob->fingerprint()));
-            CHECK(held() == 2);
+            CHECK(held() == 1);
             CHECK(bob->canWriteTo(alice->fingerprint()));
 
             {
