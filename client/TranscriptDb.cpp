@@ -323,16 +323,17 @@ std::string keptMediaRows()
     return rows;
 }
 
+constexpr std::array kMediaKeyPrefixes{kPictureKeyPrefix, kVoiceKeyPrefix, kFileKeyPrefix, kPosterKeyPrefix};
+
+// The condition repeats once per media kind; its parameters are bound that many times.
 std::string mediaOfRows(const std::string& rowCondition)
 {
-    return std::string("DELETE FROM state WHERE name IN (SELECT '") + kPictureKeyPrefix
-        + "' || e2eId FROM messages WHERE e2eId != '' AND (" + rowCondition
-        + ") UNION ALL SELECT '" + kVoiceKeyPrefix
-        + "' || e2eId FROM messages WHERE e2eId != '' AND (" + rowCondition
-        + ") UNION ALL SELECT '" + kFileKeyPrefix
-        + "' || e2eId FROM messages WHERE e2eId != '' AND (" + rowCondition
-        + ") UNION ALL SELECT '" + kPosterKeyPrefix
-        + "' || e2eId FROM messages WHERE e2eId != '' AND (" + rowCondition + "))";
+    std::string sql = "DELETE FROM state WHERE name IN (";
+    for (std::size_t kind = 0; kind < kMediaKeyPrefixes.size(); ++kind) {
+        sql += std::string(kind == 0 ? "" : " UNION ALL ") + "SELECT '" + kMediaKeyPrefixes[kind]
+            + "' || e2eId FROM messages WHERE e2eId != '' AND (" + rowCondition + ")";
+    }
+    return sql + ")";
 }
 
 }  // namespace
@@ -1816,9 +1817,12 @@ bool TranscriptStore::removeMediaOfPeer(const std::string& peer)
         return true;
     }
     Query query(db_);
-    query.prepare(mediaOfRows("peer = ?"));
-    query.bind(peer);
-    query.bind(peer);
+    if (!query.prepare(mediaOfRows("peer = ?"))) {
+        return false;
+    }
+    for (std::size_t kind = 0; kind < kMediaKeyPrefixes.size(); ++kind) {
+        query.bind(peer);
+    }
     return query.exec() || failed();
 }
 
@@ -1832,7 +1836,7 @@ bool TranscriptStore::removeMediaOfTrimmed(const std::string& peer, const int ke
                                    " WHERE peer = ? ORDER BY id DESC LIMIT ?)"))) {
         return false;
     }
-    for (int half = 0; half < 2; ++half) {
+    for (std::size_t kind = 0; kind < kMediaKeyPrefixes.size(); ++kind) {
         query.bind(peer);
         query.bind(peer);
         query.bind(keep);

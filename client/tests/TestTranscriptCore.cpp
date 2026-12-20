@@ -271,6 +271,9 @@ try {
         account.put(kVoiceKeyPrefix + std::string("v1"), Bytes(16, 0x11));
         CHECK(store.append(line(kOther, "image", "o1")) != 0);
         account.put(kPictureKeyPrefix + std::string("o1"), Bytes(16, 0x22));
+        CHECK(store.append(line(kPeer, "file", "f1")) != 0);
+        account.put(kFileKeyPrefix + std::string("f1"), Bytes(16, 0x33));
+        account.put(kPosterKeyPrefix + std::string("f1"), Bytes(16, 0x44));
         CHECK(store.setReaction(kPeer, "v1", "someone", "+1"));
 
         CHECK(store.removeById(voice));
@@ -282,6 +285,8 @@ try {
         CHECK(store.clearPeer(kPeer));
         CHECK(store.latestMessages(kPeer, 10).empty());
         CHECK(!account.has(kPictureKeyPrefix + std::string("pppppppppp")));
+        CHECK(!account.has(kFileKeyPrefix + std::string("f1")));
+        CHECK(!account.has(kPosterKeyPrefix + std::string("f1")));
         CHECK(store.chatTimer(kPeer) == 60);
         CHECK(account.has(kPictureKeyPrefix + std::string("o1")));
         CHECK(store.latestMessages(kOther, 10).size() == 1);
