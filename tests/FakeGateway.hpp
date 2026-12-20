@@ -254,11 +254,13 @@ public:
         routes.admit
             = [](const http::Request&) -> std::optional<http::Response> { return std::nullopt; };
         routes.opened = [this](const http::SocketPtr& raw, const http::Request&) {
+            const Bytes nonce = randomBytes(gateway::kOpeningNonceBytes);
             {
                 const std::lock_guard<std::mutex> lock(mutex_);
                 ++socketsOpened_;
+                nonces_[raw.get()] = nonce;
             }
-            const Bytes card = cover_.seal(gateway::padded(card_));
+            const Bytes card = cover_.seal(gateway::openingCard(card_, nonce));
             raw->send(std::vector<unsigned char>(card.begin(), card.end()));
         };
         routes.message = [this](const http::SocketPtr& raw, const std::vector<unsigned char>& in) {
@@ -271,6 +273,7 @@ public:
         routes.closed = [this](const http::SocketPtr& raw) {
             const std::lock_guard<std::mutex> lock(mutex_);
             channels_.erase(raw.get());
+            nonces_.erase(raw.get());
         };
         server.upgrade(kFakeGatewayPath, std::move(routes));
         return server.start();
@@ -288,7 +291,15 @@ private:
             }
         }
         if (channel == nullptr) {
-            const std::optional<Key> client = gateway::openHello(cover_, message, sealing_);
+            Bytes nonce;
+            {
+                const std::lock_guard<std::mutex> lock(mutex_);
+                const auto found = nonces_.find(raw.get());
+                if (found != nonces_.end()) {
+                    nonce = found->second;
+                }
+            }
+            const std::optional<Key> client = gateway::openHello(cover_, message, sealing_, nonce);
             if (!client.has_value()) {
                 join(raw, message);
                 return;
@@ -502,6 +513,7 @@ private:
     const gateway::Cover cover_;
     std::mutex mutex_;
     std::map<const http::Socket*, std::shared_ptr<gateway::ChannelSocket>> channels_;
+    std::map<const http::Socket*, Bytes> nonces_;
     std::vector<Bytes> received_;
     std::vector<std::uint32_t> keyedEndpoints_;
     std::vector<std::uint32_t> renewDue_;

@@ -289,12 +289,21 @@ try {
     CHECK(lengths.size() > 1);
     CHECK(widest(coveredCard, cover.open(coveredCard)->bytes()) <= kMaxRecordBytes);
 
-    const Hello hello = makeHello(cover, gatewaySealing);
-    const std::optional<Key> client = openHello(cover, hello.message, gatewaySealing);
+    const Bytes nonce = randomBytes(kOpeningNonceBytes);
+    const OpeningCard opening = readOpeningCard(cover.open(cover.seal(openingCard(card, nonce)))->bytes(), fingerprint);
+    CHECK(opening.nonce == nonce);
+    CHECK(opening.sealing.publicDer() == gatewaySealing.publicDer());
+    CHECK_THROWS(readOpeningCard(openingCard(card, randomBytes(kOpeningNonceBytes + 1)), fingerprint));
+    CHECK_THROWS(readOpeningCard(openingCard(card, nonce), Identity::generate().fingerprint()));
+
+    const Hello hello = makeHello(cover, opening);
+    const std::optional<Key> client = openHello(cover, hello.message, gatewaySealing, nonce);
     CHECK(client.has_value());
     CHECK(client->publicDer() == hello.ephemeral.publicDer());
-    CHECK(!openHello(Cover(Identity::generate().fingerprint()), hello.message, gatewaySealing));
-    CHECK(!openHello(cover, hello.message, Key::generateSealing()));
+    CHECK(!openHello(Cover(Identity::generate().fingerprint()), hello.message, gatewaySealing, nonce));
+    CHECK(!openHello(cover, hello.message, Key::generateSealing(), nonce));
+    CHECK(!openHello(cover, hello.message, gatewaySealing, randomBytes(kOpeningNonceBytes)));
+    CHECK(!openHello(cover, hello.message, gatewaySealing, {}));
 
     Welcome welcome;
     welcome.sessionKey = SecretBytes(randomBytes(kSessionKeyBytes));
@@ -310,7 +319,7 @@ try {
     CHECK(taken.has_value());
     CHECK(taken->sessionKey == welcome.sessionKey);
     CHECK(taken->tickets == welcome.tickets);
-    const Hello other = makeHello(cover, gatewaySealing);
+    const Hello other = makeHello(cover, opening);
     CHECK_THROWS(openWelcome(cover, answer, other.ephemeral, fingerprint));
     const Identity impostor = Identity::generate();
     const Bytes forged = makeWelcome(cover, welcome, *client, impostor);

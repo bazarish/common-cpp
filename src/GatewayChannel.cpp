@@ -22,7 +22,7 @@ constexpr char kCoverInfo[] = "bazarish gateway cover";
 constexpr char kClientSendInfo[] = "bazarish gateway client to gateway";
 constexpr char kGatewaySendInfo[] = "bazarish gateway gateway to client";
 constexpr int kCardVersion = 1;
-constexpr int kHelloVersion = 1;
+constexpr int kHelloVersion = 2;
 constexpr std::size_t kCounterBytes = 8;
 constexpr unsigned kBitsPerByte = 8;
 constexpr unsigned char kJoinedMark = 1;
@@ -181,6 +181,23 @@ Bytes issueCard(const Identity& identity, const Key& sealing)
 {
     return hybrid::signJson({{"v", kCardVersion}, {"sealing", toBase64(sealing.publicDer())}},
         identity);
+}
+
+Bytes openingCard(const Bytes& card, const Bytes& nonce)
+{
+    const std::vector<std::uint8_t> encoded = nlohmann::json::to_cbor(
+        nlohmann::json{{"card", nlohmann::json::binary(card)}, {"nonce", nlohmann::json::binary(nonce)}});
+    return padded(Bytes(encoded.begin(), encoded.end()));
+}
+
+OpeningCard readOpeningCard(const Bytes& opened, const std::string& fingerprint)
+{
+    const nlohmann::json body = parseCbor(unpadded(opened));
+    Bytes nonce = bytesOfBinary(body.at("nonce"));
+    if (nonce.size() != kOpeningNonceBytes) {
+        throw std::runtime_error("the gateway's card carries a socket value of another size");
+    }
+    return OpeningCard{cardSealingKey(bytesOfBinary(body.at("card")), fingerprint), std::move(nonce)};
 }
 
 Key cardSealingKey(const Bytes& card, const std::string& fingerprint)
@@ -407,18 +424,19 @@ std::optional<std::uint8_t> flagsOfPing(const std::string& payload)
     return static_cast<std::uint8_t>(payload.front());
 }
 
-Hello makeHello(const Cover& cover, const Key& gatewaySealing)
+Hello makeHello(const Cover& cover, const OpeningCard& card)
 {
     Key ephemeral = Key::generateSealing();
-    const nlohmann::json body
-        = {{"v", kHelloVersion}, {"ephemeral", nlohmann::json::binary(ephemeral.publicDer())}};
+    const nlohmann::json body = {{"v", kHelloVersion},
+        {"ephemeral", nlohmann::json::binary(ephemeral.publicDer())}, {"nonce", nlohmann::json::binary(card.nonce)}};
     const std::vector<std::uint8_t> encoded = nlohmann::json::to_cbor(body);
     const Bytes message
-        = cover.seal(hybrid::seal(padded(Bytes(encoded.begin(), encoded.end())), gatewaySealing, {}));
+        = cover.seal(hybrid::seal(padded(Bytes(encoded.begin(), encoded.end())), card.sealing, {}));
     return Hello{std::move(ephemeral), message};
 }
 
-std::optional<Key> openHello(const Cover& cover, const Bytes& message, const Key& gatewaySealing)
+std::optional<Key> openHello(
+    const Cover& cover, const Bytes& message, const Key& gatewaySealing, const Bytes& nonce)
 {
     const std::optional<SecretBytes> uncovered = cover.open(message);
     if (!uncovered.has_value()) {
@@ -427,7 +445,8 @@ std::optional<Key> openHello(const Cover& cover, const Bytes& message, const Key
     try {
         const nlohmann::json body
             = parseCbor(unpadded(hybrid::unseal(uncovered->bytes(), gatewaySealing).bytes()));
-        if (body.value("v", kNoVersion) != kHelloVersion || !body.at("ephemeral").is_binary()) {
+        if (body.value("v", kNoVersion) != kHelloVersion || !body.at("ephemeral").is_binary()
+            || nonce.size() != kOpeningNonceBytes || bytesOfBinary(body.at("nonce")) != nonce) {
             return std::nullopt;
         }
         return Key::fromPublicDer(bytesOfBinary(body.at("ephemeral")));
@@ -856,13 +875,13 @@ ChannelOpened openChannel(const http::SocketDial& dial, const std::string& finge
     if (!first.has_value()) {
         return fail("the gateway sent no card");
     }
-    std::optional<Key> sealing;
+    std::optional<OpeningCard> card;
     try {
-        const std::optional<SecretBytes> card = cover.open(*first);
-        if (!card.has_value()) {
+        const std::optional<SecretBytes> opened = cover.open(*first);
+        if (!opened.has_value()) {
             throw WrongGateway("the gateway's card is not sealed for this link");
         }
-        sealing = cardSealingKey(unpadded(card->bytes()), fingerprint);
+        card = readOpeningCard(opened->bytes(), fingerprint);
     } catch (const WrongGateway& error) {
         result.wrongGateway = true;
         return fail(error.what());
@@ -891,7 +910,7 @@ ChannelOpened openChannel(const http::SocketDial& dial, const std::string& finge
         }
     }
     if (records == nullptr) {
-        Hello hello = makeHello(cover, *sealing);
+        Hello hello = makeHello(cover, *card);
         raw->send(std::vector<unsigned char>(hello.message.begin(), hello.message.end()));
         const std::optional<Bytes> answer = nextEarly(*opening);
         if (!answer.has_value()) {

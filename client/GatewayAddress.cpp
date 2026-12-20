@@ -240,7 +240,7 @@ GatewayCheck checkGateway(const GatewayAddress& address)
         return check;
     }
     try {
-        (void)gateway::cardSealingKey(gateway::unpadded(uncovered->bytes()), address.fingerprint);
+        (void)gateway::readOpeningCard(uncovered->bytes(), address.fingerprint);
     } catch (const gateway::WrongGateway& error) {
         check.wrongGateway = true;
         check.error = error.what();

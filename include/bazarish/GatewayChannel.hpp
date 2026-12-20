@@ -77,8 +77,18 @@ public:
     using std::runtime_error::runtime_error;
 };
 
+inline constexpr std::size_t kOpeningNonceBytes = 16;
+
 Bytes issueCard(const Identity& identity, const Key& sealing);
 Key cardSealingKey(const Bytes& card, const std::string& fingerprint);
+
+struct OpeningCard {
+    Key sealing;
+    Bytes nonce;
+};
+
+Bytes openingCard(const Bytes& card, const Bytes& nonce);
+OpeningCard readOpeningCard(const Bytes& opened, const std::string& fingerprint);
 
 // Sealed under a key only a holder of the link has.
 class Cover : public KeyedSeal {
@@ -186,8 +196,9 @@ struct Hello {
     Bytes message;
 };
 
-Hello makeHello(const Cover& cover, const Key& gatewaySealing);
-std::optional<Key> openHello(const Cover& cover, const Bytes& message, const Key& gatewaySealing);
+Hello makeHello(const Cover& cover, const OpeningCard& card);
+std::optional<Key> openHello(
+    const Cover& cover, const Bytes& message, const Key& gatewaySealing, const Bytes& nonce);
 
 Bytes makeWelcome(const Cover& cover, const Welcome& welcome, const Key& clientEphemeral,
     const Identity& gateway);
