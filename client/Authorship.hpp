@@ -13,8 +13,8 @@ namespace bazarish::client {
 
 inline constexpr const char* kAuthorshipField = "auth";
 
-// Names the signing device; a first letter to an account also carries the device's certificate.
-void signAuthorship(nlohmann::json& content, const DeviceCredential& device, bool withCert);
+// Names the signing device and the account the letter is for; a first letter also carries the device's certificate.
+void signAuthorship(nlohmann::json& content, const DeviceCredential& device, bool withCert, const std::string& recipient);
 
 struct Author {
     std::string account;
@@ -27,6 +27,6 @@ std::string authorDevice(const nlohmann::json& content);
 Bytes carriedCert(const nlohmann::json& content);
 
 // Checked against the certificate carried, else against the account's device in `known`.
-Author authorOf(const nlohmann::json& content, const DeviceBook& known);
+Author authorOf(const nlohmann::json& content, const DeviceBook& known, const std::string& recipient);
 
 }  // namespace bazarish::client

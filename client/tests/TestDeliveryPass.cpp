@@ -1777,7 +1777,7 @@ try {
                     }},
             };
             {
-                signAuthorship(saved, aliceIdentity, /*withCert=*/false);
+                signAuthorship(saved, aliceIdentity, /*withCert=*/false, alice->fingerprint());
                 std::lock_guard<std::mutex> lock(m.mu);
                 m.mailbox[alice->fingerprint()].push_back({"saved-echo", "device",
                     sealToEpoch(padToLadder(nlohmann::json::to_cbor(nlohmann::json::array({saved}))),
@@ -1918,7 +1918,7 @@ try {
                 {"from", bob->fingerprint()}, {"sentAt", invitedAt}, {"callId", "declined-call-id"},
                 {"dest", std::string(kB33LabelChars, 'm') + ".b32.i2p"},
                 {"key", toBase64(randomBytes(kAeadKeyBytes))}};
-            signAuthorship(invite, bobIdentity, /*withCert=*/false);
+            signAuthorship(invite, bobIdentity, /*withCert=*/false, alice->fingerprint());
             {
                 std::lock_guard<std::mutex> lock(m.mu);
                 m.mailbox[alice->fingerprint()].push_back({"declined-call", "content",
@@ -1965,7 +1965,7 @@ try {
             nlohmann::json forgedRecord = {{"v", 1}, {"type", kTypeCallRecord}, {"id", record.e2eId},
                 {"from", bob->fingerprint()}, {"sentAt", invitedAt}, {"callId", "declined-call-id"},
                 {"outcome", kCallMarkAnswered}};
-            signAuthorship(forgedRecord, bobIdentity, /*withCert=*/false);
+            signAuthorship(forgedRecord, bobIdentity, /*withCert=*/false, alice->fingerprint());
             {
                 std::lock_guard<std::mutex> lock(m.mu);
                 m.mailbox[alice->fingerprint()].push_back({"forged-record", "content",
@@ -1994,16 +1994,20 @@ try {
             };
 
             nlohmann::json forged = text(strangerFingerprint, "forged-1", "trust me, I am them");
-            signAuthorship(forged, bobIdentity, /*withCert=*/true);
+            signAuthorship(forged, bobIdentity, /*withCert=*/true, alice->fingerprint());
             intoAliceMailbox("forged-1", forged);
             intoAliceMailbox("unsigned-1", text(bob->fingerprint(), "unsigned-1", "no signature"));
             nlohmann::json honest = text(bob->fingerprint(), "honest-1", "this one is mine");
-            signAuthorship(honest, bobIdentity, /*withCert=*/false);
+            signAuthorship(honest, bobIdentity, /*withCert=*/false, alice->fingerprint());
             intoAliceMailbox("honest-1", honest);
+            intoAliceMailbox("honest-1-again", honest);
+            nlohmann::json readdressed = text(bob->fingerprint(), "readdressed-1", "signed for someone else");
+            signAuthorship(readdressed, bobIdentity, /*withCert=*/false, strangerFingerprint);
+            intoAliceMailbox("readdressed-1", readdressed);
             nlohmann::json forgedInBatch = text(strangerFingerprint, "forged-2", "slipped in first");
-            signAuthorship(forgedInBatch, bobIdentity, /*withCert=*/true);
+            signAuthorship(forgedInBatch, bobIdentity, /*withCert=*/true, alice->fingerprint());
             nlohmann::json honestInBatch = text(bob->fingerprint(), "honest-2", "after a forged one");
-            signAuthorship(honestInBatch, bobIdentity, /*withCert=*/false);
+            signAuthorship(honestInBatch, bobIdentity, /*withCert=*/false, alice->fingerprint());
             {
                 std::lock_guard<std::mutex> lock(m.mu);
                 m.mailbox[alice->fingerprint()].push_back({"mixed-1", "content",
@@ -2019,7 +2023,7 @@ try {
                 extra["from"] = bob->fingerprint();
                 extra["sentAt"] = 1;
                 extra["device"] = "not-a-device-of-hers";
-                signAuthorship(extra, bobIdentity, /*withCert=*/false);
+                signAuthorship(extra, bobIdentity, /*withCert=*/false, alice->fingerprint());
                 intoAliceMailbox(id, extra);
             };
             const std::int64_t termBefore = alice->delegationDays();
@@ -2038,7 +2042,11 @@ try {
             bool sawHonest = false;
             bool sawForgedInBatch = false;
             bool sawHonestInBatch = false;
+            bool sawReaddressed = false;
+            std::size_t honestTimes = 0;
             for (const IncomingMessage& item : alice->sync()) {
+                honestTimes += item.text == "this one is mine" ? 1 : 0;
+                sawReaddressed = sawReaddressed || item.text == "signed for someone else";
                 sawForged = sawForged || item.text == "trust me, I am them";
                 sawUnsigned = sawUnsigned || item.text == "no signature";
                 sawHonest = sawHonest || item.text == "this one is mine";
@@ -2047,6 +2055,8 @@ try {
             }
             CHECK(!sawForgedInBatch);
             CHECK(sawHonestInBatch);
+            CHECK(!sawReaddressed);
+            CHECK(honestTimes == 1);
             CHECK(!sawForged);
             CHECK(alice->delegationDays() == termBefore);
             CHECK(!alice->hasContact(plantedPeer));
@@ -2789,7 +2799,7 @@ try {
 
         {
             const auto fromAnotherDevice = [&](nlohmann::json notice) {
-                signAuthorship(notice, aliceIdentity, /*withCert=*/false);
+                signAuthorship(notice, aliceIdentity, /*withCert=*/false, alice->fingerprint());
                 std::lock_guard<std::mutex> lock(m.mu);
                 m.mailbox[alice->fingerprint()].push_back({"self-" + notice.at("id").get<std::string>()
                         + "-" + std::to_string(m.nextId++),
@@ -2805,7 +2815,7 @@ try {
                 extra["v"] = 1;
                 extra["type"] = type;
                 if (!extra.contains("id")) {
-                    extra["id"] = type;
+                    extra["id"] = toHex(randomBytes(kMessageIdBytes));
                 }
                 extra["from"] = alice->fingerprint();
                 if (!extra.contains("sentAt")) {
@@ -2941,10 +2951,10 @@ try {
             nlohmann::json request = {{"v", 1}, {"type", "contact.request"}, {"id", "sneak-request"},
                 {"from", sneak.account()}, {"sentAt", 1}, {"text", "hello"}, {"dn", "Sneak"},
                 {"bootstrap", bootstrap}};
-            signAuthorship(request, sneak, /*withCert=*/true);
+            signAuthorship(request, sneak, /*withCert=*/true, alice->fingerprint());
             nlohmann::json invite = {{"v", 1}, {"type", "call.invite"}, {"id", "sneak-call"},
                 {"from", sneak.account()}, {"sentAt", 1}, {"callId", "sneak-call-id"}};
-            signAuthorship(invite, sneak, /*withCert=*/false);
+            signAuthorship(invite, sneak, /*withCert=*/false, alice->fingerprint());
             const auto deliver = [&](const std::string& id, const std::string& cls,
                                      const std::vector<nlohmann::json>& items) {
                 std::lock_guard<std::mutex> lock(m.mu);
@@ -3035,7 +3045,7 @@ try {
                 nlohmann::json inner = {{"v", 1}, {"type", "presence.schedule"},
                     {"id", toHex(randomBytes(kMessageIdBytes))}, {"from", from.account()},
                     {"sentAt", nowMillis()}, {"days", days}};
-                signAuthorship(inner, from, /*withCert=*/false);
+                signAuthorship(inner, from, /*withCert=*/false, to.fingerprint());
                 {
                     const std::lock_guard<std::mutex> lock(m.mu);
                     m.mailbox[to.fingerprint()].push_back({inner.at("id").get<std::string>(),
@@ -3162,7 +3172,7 @@ try {
                 CHECK(robot->contactPresence(pam->fingerprint()).empty());
 
                 const auto deliverAs = [&](const DeviceCredential& from, nlohmann::json inner, Session& to) {
-                    signAuthorship(inner, from, /*withCert=*/false);
+                    signAuthorship(inner, from, /*withCert=*/false, to.fingerprint());
                     {
                         const std::lock_guard<std::mutex> lock(m.mu);
                         m.mailbox[to.fingerprint()].push_back({toHex(randomBytes(kMessageIdBytes)), "content",
@@ -3521,7 +3531,7 @@ try {
                 nlohmann::json inner = {{"v", 1}, {"type", "text"},
                     {"id", toHex(randomBytes(kMessageIdBytes))}, {"from", hal->fingerprint()},
                     {"sentAt", nowMillis()}, {"text", text}};
-                signAuthorship(inner, halIdentity, /*withCert=*/false);
+                signAuthorship(inner, halIdentity, /*withCert=*/false, gina->fingerprint());
                 const std::lock_guard<std::mutex> lock(m.mu);
                 m.mailbox[gina->fingerprint()].push_back({inner.at("id").get<std::string>(),
                     "content",
@@ -3567,7 +3577,7 @@ try {
                 inner["id"] = toHex(randomBytes(kMessageIdBytes));
                 inner["from"] = gina->fingerprint();
                 inner["sentAt"] = nowMillis();
-                signAuthorship(inner, by, /*withCert=*/false);
+                signAuthorship(inner, by, /*withCert=*/false, to.fingerprint());
                 const Key sealing
                     = Key::fromPrivatePem(AccountDb(toDir, std::string{}).text("device-sealing.pem"));
                 const std::lock_guard<std::mutex> lock(m.mu);
@@ -3611,7 +3621,7 @@ try {
                 nlohmann::json fromTab = {{"v", 1}, {"type", "text"},
                     {"id", toHex(randomBytes(kMessageIdBytes))}, {"from", hal->fingerprint()},
                     {"sentAt", nowMillis()}, {"text", "from hal's new tablet"}};
-                signAuthorship(fromTab, tabKey, /*withCert=*/false);
+                signAuthorship(fromTab, tabKey, /*withCert=*/false, gina->fingerprint());
                 {
                     const std::lock_guard<std::mutex> lock(m.mu);
                     m.mailbox[gina->fingerprint()].push_back({fromTab.at("id").get<std::string>(),
@@ -3635,7 +3645,7 @@ try {
                 nlohmann::json introduced = {{"v", 1}, {"type", kTypeContactKnows},
                     {"id", toHex(randomBytes(kMessageIdBytes))}, {"from", hal->fingerprint()},
                     {"sentAt", nowMillis()}, {kKnowsField, nlohmann::json::array()}};
-                signAuthorship(introduced, tabKey, /*withCert=*/true);
+                signAuthorship(introduced, tabKey, /*withCert=*/true, gina->fingerprint());
                 {
                     const std::lock_guard<std::mutex> lock(m.mu);
                     m.mailbox[gina->fingerprint()].push_back({introduced.at("id").get<std::string>(),
@@ -3999,7 +4009,7 @@ try {
                     {"sentAt", nowMillis()},
                     {kCardField, nlohmann::json::binary(forged.issue(tabletKey.signing()))},
                     {kKnowsField, nlohmann::json::array()}};
-                signAuthorship(offer, tabletKey, /*withCert=*/false);
+                signAuthorship(offer, tabletKey, /*withCert=*/false, ben->fingerprint());
                 sealedTo(ben->fingerprint(), offer, ben->ownEpochs().front());
                 ben->sync();
                 const nlohmann::json held = nlohmann::json::parse(
@@ -4058,7 +4068,7 @@ try {
                 nlohmann::json forged = {{"v", 1}, {"type", "text"},
                     {"id", toHex(randomBytes(kMessageIdBytes))}, {"from", ann->fingerprint()},
                     {"sentAt", nowMillis()}, {"text", "from a revoked tablet"}};
-                signAuthorship(forged, tabletKey, /*withCert=*/true);
+                signAuthorship(forged, tabletKey, /*withCert=*/true, ben->fingerprint());
                 sealedTo(ben->fingerprint(), forged, ben->ownEpochs().front());
                 for (const IncomingMessage& item : ben->sync()) {
                     CHECK(item.text != "from a revoked tablet");

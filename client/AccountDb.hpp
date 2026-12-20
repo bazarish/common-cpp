@@ -7,11 +7,17 @@
 
 #include <nlohmann/json.hpp>
 
+#include <cstdint>
 #include <filesystem>
 #include <optional>
+#include <set>
 #include <string>
+#include <tuple>
 
 namespace bazarish::client {
+
+// A signed letter as its author named it: account, device, id.
+using LetterKey = std::tuple<std::string, std::string, std::string>;
 
 class AccountDb {
 public:
@@ -28,6 +34,10 @@ public:
     bool has(const std::string& name) const;
     // Old versions of overwritten rows wait in the write-ahead log until it is emptied.
     void dropOverwritten();
+
+    bool letterTaken(const LetterKey& letter) const;
+    void keepLetters(const std::set<LetterKey>& letters, std::int64_t atMs);
+    void forgetLettersBefore(std::int64_t atMs);
 
 private:
     Database db_;

@@ -120,6 +120,8 @@ ServerEndpoint endpointOf(const nlohmann::json& json)
 constexpr std::size_t kPassPrefixChars = 12;
 
 constexpr char kStateClockKey[] = "state-clock";
+// A letter opens while its epoch key is kept; past that a replay cannot be read.
+constexpr std::int64_t kLetterMemoryMs = (kEpochSeconds + kEpochKeptAfterEndSeconds) * kMillisPerSecond;
 constexpr char kFormerServersRow[] = "former-servers";
 constexpr char kServerToFollowRow[] = "server-to-follow";
 constexpr char kServedServerRow[] = "served-server";
@@ -884,7 +886,7 @@ std::size_t relayFittingFor(const DeviceCredential& device, const std::vector<Re
     for (const RelayedPost& post : posts) {
         nlohmann::json inner = relayedEnvelopeFrom(device.account(), post);
         inner["group"] = widestBlock;
-        signAuthorship(inner, device, /*withCert=*/true);
+        signAuthorship(inner, device, /*withCert=*/true, device.account());
         items.push_back(std::move(inner));
         if (encodedBatch(items).size() > kMessageCeiling) {
             return items.size() - 1;
@@ -1160,7 +1162,7 @@ Session::ServerNotice Session::serverNotice() const
             {"type", kTypeDeviceAccountServer},
             {"server", endpointJson(client_->endpoint())},
         }));
-    signAuthorship(wiped.value, client_->credential(), false);
+    signAuthorship(wiped.value, client_->credential(), false, fingerprint());
     const SecretBytes plain(encodedBody(wiped.value));
     const std::optional<EpochPublic> epoch = epochFor(ownEpochs(), epochClock_());
     if (!epoch.has_value()) {
@@ -1491,7 +1493,7 @@ std::unique_ptr<Session> Session::open(
     if (session->db_->has(kServerToFollowRow)) {
         session->serverToFollow_ = endpointOf(session->db_->document(kServerToFollowRow));
     }
-    session->signRoutingCarrier();
+    session->buildRoutingCarrier();
     session->eraseEndedEpochKeys();
     return session;
 }
@@ -2187,7 +2189,7 @@ bool Session::storeCard(const PublishResult& result)
     myDest_ = result.dest;
     myServingKeyB64_ = servingKey;
     persistMeta();
-    signRoutingCarrier();
+    buildRoutingCarrier();
     return moved;
 }
 
@@ -2362,7 +2364,7 @@ bool Session::adoptI2pMasterFromOwnMailbox(const std::string& wantedHost)
                     || body.value("from", std::string()) != fingerprint()) {
                     continue;
                 }
-                if (authorOf(body, ownBook_).account != fingerprint()) {
+                if (authorOf(body, ownBook_, fingerprint()).account != fingerprint()) {
                     continue;
                 }
                 const Bytes master = fromBase64(body.at("i2pMaster").get<std::string>());
@@ -3138,7 +3140,7 @@ void Session::submitSignedToDevices(const std::vector<std::string>& devices, nlo
     if (!deviceSync_) {
         return;
     }
-    signAuthorship(wiped.value, client_->credential(), withCert);
+    signAuthorship(wiped.value, client_->credential(), withCert, fingerprint());
     const SecretBytes plain(encodedBody(wiped.value));
     const std::vector<DeliveryWatch> watches = splitWatch(watch, devices.size());
     for (std::size_t i = 0; i < devices.size(); ++i) {
@@ -3408,7 +3410,9 @@ Letter Session::letterFor(const std::uint64_t seq, const OutboxEntry& entry) con
     if (!routingCarrier_.is_null() && entry.deliveryClass == kContentDeliveryClass) {
         std::vector<nlohmann::json> items = decodedBody(entry.plain);
         const JsonWipe itemsWiped(items);
-        items.push_back(routingCarrier_);
+        nlohmann::json carrier = routingCarrier_;
+        signAuthorship(carrier, client_->credential(), false, entry.peer);
+        items.push_back(std::move(carrier));
         Bytes carrying = encodedBatch(items);
         if (carrying.size() + kHybridSealOverheadBytes <= kMaxMessagePayloadBytes) {
             letter.plainWithRouting = std::move(carrying);
@@ -4296,7 +4300,7 @@ void Session::sendContactRequest(const std::string& peerFingerprint,
     });
     nlohmann::json request = payload;
     request[kKnowsField] = nlohmann::json::array();
-    signAuthorship(request, client_->credential(), /*withCert=*/true);
+    signAuthorship(request, client_->credential(), /*withCert=*/true, peerFingerprint);
     OutboxEntry entry;
     entry.peer = peerFingerprint;
     entry.deliveryClass = kContactDeliveryClass;
@@ -4916,15 +4920,13 @@ nlohmann::json Session::cardLetter() const
         {{kCardField, nlohmann::json::binary(fromBase64(cardB64_))}});
 }
 
-void Session::signRoutingCarrier()
+void Session::buildRoutingCarrier()
 {
     routingCarrier_ = nullptr;
     if (!hasOwnRouting() || cardB64_.empty()) {
         return;
     }
-    nlohmann::json carrier = cardLetter();
-    signAuthorship(carrier, client_->credential(), false);
-    routingCarrier_ = std::move(carrier);
+    routingCarrier_ = cardLetter();
 }
 
 void Session::noteExchange(const std::string& peerFingerprint)
@@ -5629,6 +5631,7 @@ std::vector<IncomingMessage> Session::takeIn(
     std::set<std::string> wroteToUs;
     std::set<std::string> movedPeers;
     std::set<std::string> askedToKnow;
+    std::set<LetterKey> lettersTaken;
     bool ownListTaken = false;
     const log::Slow timedItems(
         "taking in " + std::to_string(items.size()) + " mailbox item(s)", kSlowStretch);
@@ -5673,7 +5676,7 @@ std::vector<IncomingMessage> Session::takeIn(
                         std::string refusal;
                         const auto attempt = [&]() {
                             try {
-                                signer = authorOf(body, bookFor(claimed));
+                                signer = authorOf(body, bookFor(claimed), fingerprint());
                             } catch (const std::exception& error) {
                                 refusal = error.what();
                             }
@@ -5713,6 +5716,12 @@ std::vector<IncomingMessage> Session::takeIn(
                             bazarish::log::warn("sync: dropping an item signed by {} claiming to be {}",
                                 bazarish::log::redact(author.account), bazarish::log::redact(claimed));
                             noteWire(false, "item signed by another key", "dropped", {});
+                            continue;
+                        }
+                        const LetterKey letter{claimed, author.device, body.value("id", std::string())};
+                        if (db_->letterTaken(letter) || !lettersTaken.insert(letter).second) {
+                            bazarish::log::info("sync: a letter taken before came again, dropped");
+                            noteWire(false, "letter taken before", "dropped", {});
                             continue;
                         }
                         authorDevice = author.device;
@@ -6409,6 +6418,9 @@ std::vector<IncomingMessage> Session::takeIn(
         }
     }
     persistContacts();
+    const std::int64_t takenAt = nowMillis();
+    db_->keepLetters(lettersTaken, takenAt);
+    db_->forgetLettersBefore(takenAt - kLetterMemoryMs);
 
     for (const std::string& peer : reaskedPeers) {
         try {
@@ -7677,7 +7689,7 @@ void Session::signForContact(nlohmann::json& inner, const std::string& peerFinge
         knowsMe = found->second.knowsMe;
     }
     inner[kKnowsField] = std::move(knows);
-    signAuthorship(inner, client_->credential(), !knowsMe);
+    signAuthorship(inner, client_->credential(), !knowsMe, peerFingerprint);
 }
 
 bool Session::takeCardLetter(const std::string& peerFingerprint, const nlohmann::json& body)

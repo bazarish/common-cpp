@@ -861,7 +861,7 @@ void restoreAfter(const Options& run, Mock& m, const ServerEndpoint& endpoint, c
             DeviceCertificate::issue(c1Root, DevicePublic::of(stray), DeviceRole::ePrimary, nowSeconds()));
         nlohmann::json letter = {{"v", 1}, {"type", "text"}, {"id", newMessageId()}, {"from", c1->fingerprint()},
             {"sentAt", nowMillis()}, {"text", run.tag + ": from a device C1's card does not name"}};
-        signAuthorship(letter, strayKey, false);
+        signAuthorship(letter, strayKey, false, uFp);
         injected(letter, r->ownEpochs().front());
         nlohmann::json elsewhere = letter;
         elsewhere["id"] = newMessageId();

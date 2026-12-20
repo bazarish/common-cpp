@@ -35,6 +35,8 @@ AccountDb::AccountDb(const fs::path& file, const std::string& passphrase)
 {
     db_.run("PRAGMA secure_delete = ON");
     db_.run("CREATE TABLE IF NOT EXISTS state (name TEXT PRIMARY KEY, value BLOB)");
+    db_.run("CREATE TABLE IF NOT EXISTS letters (account TEXT, device TEXT, id TEXT, at INTEGER,"
+            " PRIMARY KEY (account, device, id))");
 }
 
 std::optional<Bytes> AccountDb::get(const std::string& name) const
@@ -92,6 +94,34 @@ void AccountDb::dropOverwritten()
 bool AccountDb::has(const std::string& name) const
 {
     return get(name).has_value();
+}
+
+bool AccountDb::letterTaken(const LetterKey& letter) const
+{
+    Statement statement(db_, "SELECT 1 FROM letters WHERE account = ? AND device = ? AND id = ?");
+    statement.bind(1, std::get<0>(letter));
+    statement.bind(2, std::get<1>(letter));
+    statement.bind(3, std::get<2>(letter));
+    return statement.step();
+}
+
+void AccountDb::keepLetters(const std::set<LetterKey>& letters, const std::int64_t atMs)
+{
+    for (const LetterKey& letter : letters) {
+        Statement statement(db_, "INSERT OR IGNORE INTO letters (account, device, id, at) VALUES (?, ?, ?, ?)");
+        statement.bind(1, std::get<0>(letter));
+        statement.bind(2, std::get<1>(letter));
+        statement.bind(3, std::get<2>(letter));
+        statement.bind(4, atMs);
+        static_cast<void>(statement.step());
+    }
+}
+
+void AccountDb::forgetLettersBefore(const std::int64_t atMs)
+{
+    Statement statement(db_, "DELETE FROM letters WHERE at < ?");
+    statement.bind(1, atMs);
+    static_cast<void>(statement.step());
 }
 
 }  // namespace bazarish::client

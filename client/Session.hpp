@@ -1102,7 +1102,7 @@ private:
     Bytes servingSealingDer() const;
     void registerEveryPass();
     nlohmann::json cardLetter() const;
-    void signRoutingCarrier();
+    void buildRoutingCarrier();
     void noteExchange(const std::string& peerFingerprint);
     void makeCardEpochs();
     ContactCard cardToPublish();
