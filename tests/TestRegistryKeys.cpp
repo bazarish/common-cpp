@@ -70,6 +70,19 @@ void checkOwnerKeys()
     CHECK(cell.sealSeed.size() == kKeySeedBytes);
 }
 
+void checkNameSeed()
+{
+    const Identity root = Identity::generate();
+    const SecretBytes seed = nameSeedOf(root);
+    CHECK(seed.size() == kNameSeedBytes);
+    CHECK(nameSeedOf(Identity::fromPrivatePem(root.privatePem())) == seed);
+
+    const Identity other = Identity::generate();
+    const auto half = [](const Key& key) { return Key::fromPrivatePem(key.privatePem()); };
+    CHECK(nameSeedOf(Identity(half(root.classical()), half(other.pq()))) != seed);
+    CHECK(nameSeedOf(Identity(half(other.classical()), half(root.pq()))) != seed);
+}
+
 void checkSignatures()
 {
     const Identity signer = ownerIdentity(vectorSeed(), deriveSlot(AliasQuery{"alice"}).slot, 0);
@@ -124,6 +137,7 @@ int main()
 try {
     checkSlotVectors();
     checkOwnerKeys();
+    checkNameSeed();
     checkSignatures();
     checkHeadFloor();
     return 0;

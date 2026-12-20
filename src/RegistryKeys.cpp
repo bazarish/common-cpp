@@ -140,8 +140,9 @@ nlohmann::json ownerKeyJson(const OwnerKey& key)
 
 SecretBytes nameSeedOf(const Identity& accountRoot)
 {
-    const SecretBytes classical(accountRoot.classical().rawPrivate());
-    return SecretBytes(hkdfSha256(classical.bytes(), {}, kNameSeedInfo, kNameSeedBytes));
+    SecretBytes both(accountRoot.classical().rawPrivate());
+    both.append(SecretBytes(accountRoot.pq().rawPrivate()).bytes());
+    return SecretBytes(hkdfSha256(both.bytes(), {}, kNameSeedInfo, kNameSeedBytes));
 }
 
 Identity ownerIdentity(const SecretBytes& nameSeed, const SlotRef& slot, const std::uint32_t n)
