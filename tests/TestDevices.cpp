@@ -2,6 +2,7 @@
 #include "bazarish/Devices.hpp"
 
 #include "bazarish/Hybrid.hpp"
+#include "bazarish/Limits.hpp"
 
 #include "TestUtil.hpp"
 
@@ -170,6 +171,25 @@ try {
         CHECK(stored == book);
         CHECK(stored.revoked(tablet.id()));
         CHECK(stored.activeCertDers() == std::vector<Bytes>{phoneCert});
+    }
+
+    {
+        DeviceBook full;
+        std::vector<Bytes> certs;
+        for (std::size_t i = 0; i < kMaxKnownDevices; ++i) {
+            certs.push_back(DeviceCertificate::issue(
+                root, DevicePublic::of(DeviceKeys::generate()), DeviceRole::eSecondary, kNow + static_cast<std::int64_t>(i)));
+        }
+        CHECK(full.take(certs));
+        const std::string first = DeviceCertificate::verify(certs.front()).device;
+        CHECK(!full.take({DeviceCertificate::issue(root, DevicePublic::of(DeviceKeys::generate()), DeviceRole::eSecondary, kNow)}));
+        CHECK(full.active(first).has_value());
+        const Bytes newest = DeviceCertificate::issue(root, DevicePublic::of(DeviceKeys::generate()), DeviceRole::eSecondary,
+            kNow + static_cast<std::int64_t>(kMaxKnownDevices));
+        CHECK(full.take({newest}));
+        CHECK(full.activeDevices().size() == kMaxKnownDevices);
+        CHECK(!full.active(first).has_value());
+        CHECK(full.active(DeviceCertificate::verify(newest).device).has_value());
     }
 
     return 0;

@@ -3,6 +3,7 @@
 
 #include "bazarish/Certificates.hpp"
 #include "bazarish/Hybrid.hpp"
+#include "bazarish/Limits.hpp"
 
 #include "SignedDocument.hpp"
 
@@ -347,6 +348,15 @@ bool DeviceBook::take(const std::vector<Bytes>& certDers, const std::optional<Re
         next.requireRoot(cert.root);
         if (next.revoked(cert.device) || next.certs_.contains(cert.device)) {
             continue;
+        }
+        if (next.certs_.size() >= kMaxKnownDevices) {
+            const auto oldest = std::min_element(next.certs_.begin(), next.certs_.end(),
+                [](const auto& a, const auto& b) { return a.second.issuedAt < b.second.issuedAt; });
+            if (oldest->second.issuedAt >= cert.issuedAt) {
+                continue;
+            }
+            next.certDers_.erase(oldest->first);
+            next.certs_.erase(oldest);
         }
         next.certDers_[cert.device] = der;
         next.certs_.emplace(cert.device, std::move(cert));
