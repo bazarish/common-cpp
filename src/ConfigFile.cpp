@@ -7,6 +7,7 @@
 #include <cctype>
 #include <optional>
 #include <stdexcept>
+#include <string_view>
 #include <utility>
 
 namespace bazarish {
@@ -171,6 +172,39 @@ std::size_t rootObject(const std::string& text)
         throw std::runtime_error("config is not a JSON object");
     }
     return at;
+}
+
+constexpr std::size_t kMaxHostChars = 253;
+constexpr std::size_t kMaxLabelChars = 63;
+constexpr std::string_view kLabelChars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-";
+constexpr std::string_view kIpv6Chars = "0123456789abcdefABCDEF:.";
+
+bool isDnsName(const std::string_view host)
+{
+    std::size_t from = 0;
+    for (;;) {
+        const std::size_t dot = host.find('.', from);
+        const std::string_view label = host.substr(from, dot == std::string_view::npos ? std::string_view::npos : dot - from);
+        if (label.empty() || label.size() > kMaxLabelChars || label.front() == '-' || label.back() == '-'
+            || label.find_first_not_of(kLabelChars) != std::string_view::npos) {
+            return false;
+        }
+        if (dot == std::string_view::npos) {
+            return true;
+        }
+        from = dot + 1;
+    }
+}
+
+bool isHost(const std::string& host)
+{
+    if (host.empty() || host.size() > kMaxHostChars) {
+        return false;
+    }
+    if (host.find(':') != std::string::npos) {
+        return host.find_first_not_of(kIpv6Chars) == std::string::npos;
+    }
+    return isDnsName(host);
 }
 
 }  // namespace
@@ -343,8 +377,8 @@ void readEndpointInto(
     const nlohmann::json& endpoint = body.at(key);
     const std::string wantedHost = endpoint.value("host", host);
     const int wantedPort = endpoint.value("port", port);
-    if (wantedHost.empty()) {
-        throw std::invalid_argument("a " + key + " address needs a host");
+    if (!isHost(wantedHost)) {
+        throw std::invalid_argument("a " + key + " address needs a host name or an IP address");
     }
     if (wantedPort < kMinPort || wantedPort > kMaxPort) {
         throw std::invalid_argument("a port is between " + std::to_string(kMinPort) + " and "

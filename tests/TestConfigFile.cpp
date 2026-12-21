@@ -165,6 +165,24 @@ try {
     testReadingSettings();
     testSettingKeepsTheFileMode();
     std::printf("TestConfigFile: all checks passed\n");
+    {
+        const auto endpoint = [](const nlohmann::json& host) {
+            std::string kept = "127.0.0.1";
+            int port = 1;
+            readEndpointInto(nlohmann::json{{"listen", {{"host", host}, {"port", 80}}}}, "listen", kept, port);
+            return kept;
+        };
+        CHECK(endpoint("relay.example") == "relay.example");
+        CHECK(endpoint("10.0.0.1") == "10.0.0.1");
+        CHECK(endpoint("::1") == "::1");
+        CHECK(endpoint("localhost") == "localhost");
+        CHECK_THROWS(endpoint(""));
+        CHECK_THROWS(endpoint("a; include /etc/x"));
+        CHECK_THROWS(endpoint("-bad.example"));
+        CHECK_THROWS(endpoint("a..b"));
+        CHECK_THROWS(endpoint("[::1]"));
+    }
+
     return 0;
 } catch (...) {
     return testutil::failed();
