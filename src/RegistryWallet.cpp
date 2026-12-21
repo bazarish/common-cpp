@@ -834,7 +834,7 @@ void RegistryWallet::accept(const AliasQuery& name, const Bytes& offerBytes)
     const OfferBody body = decodeOfferBody(offer.body);
     const std::optional<std::uint32_t> n = indexOf(name, slot.slot, body.to);
     if (!n.has_value() || body.slot != slot.slot) {
-        throw RegistryRefused("REFUSED", "the offer is not for this account and name", nullptr);
+        throw RegistryRefused("FOREIGN_OFFER", "the offer is not for this account and name", nullptr);
     }
     const Identity next = ownerIdentity(nameSeed_, slot.slot, *n);
     (void)runJournaled("slot.accept",
