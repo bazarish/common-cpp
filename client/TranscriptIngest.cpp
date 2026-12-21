@@ -268,7 +268,8 @@ bool TranscriptIngest::takeIn(const IncomingMessage& message)
     }
     if (type == kTypeEdit) {
         const std::int64_t localId = localIdOf(message);
-        if (localId != 0 && store_.messageById(localId).type != kTypeSystem) {
+        const std::string edited = localId == 0 ? std::string() : store_.messageById(localId).type;
+        if (edited == kTypeText || edited == kTypeImage || edited == kTypeFile) {
             if (!store_.editContent(localId, message.text, message.keyboardJson)) {
                 return false;
             }
