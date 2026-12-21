@@ -825,25 +825,10 @@ public:
         std::uint64_t seconds = 0;
     };
 
-    AliasDeposit aliasOpenDeposit();
-    AliasQuote aliasDepositQuote(const std::string& id);
-    AliasDeposit aliasDepositState(const std::string& id);
-    std::vector<AliasDeposit> aliasDeposits();
-    void aliasRemoveDeposit(const std::string& id);
-    std::uint64_t aliasRedeem(const std::string& id);
-    std::uint64_t aliasBalanceUsd();
-    bool aliasWalletReady();
-    void aliasBuy(const std::string& nameWithWord, std::uint64_t years);
-    void aliasRenew(const std::string& alias, std::uint64_t years);
-    void setAliasBinding(const std::string& alias, bool on);
-    std::string aliasReceivingCode(const std::string& alias);
-    std::string aliasOffer(const std::string& alias, const std::string& receivingCode);
-    void aliasAccept(const std::string& alias, const std::string& offerCode);
-    std::string aliasGiveTokens(std::uint64_t usd);
-    std::uint64_t aliasTakeTokens(const std::string& code);
-    std::vector<AliasGift> aliasGifts();
-    std::string aliasGiftCode(const std::string& id);
-    std::uint64_t aliasTakeBack(const std::string& id);
+    using AliasHold = std::function<void(const std::function<void(Session&)>&)>;
+    class AliasWork;
+    AliasWork aliasWork();
+
     static std::uint64_t aliasPriceUsd(const std::string& nameWithWord);
 
     AliasErrandContext aliasErrandContext() const;
@@ -851,13 +836,6 @@ public:
     void applyAliasErrand(const AliasErrandResult& result);
 
     bool aliasUpdatePending() const;
-    bool pushAliasDescriptor();
-    std::size_t refreshAliasTokens();
-    bool writeAliasCellIfDue();
-    bool rereadAliasCellIfDue();
-    bool aliasRereadNow();
-    bool aliasFinishOpen();
-    bool settleOfferedAliases();
 
     bool aliasServicingDue() const;
     // UTC second the aliases are next due for servicing; none while there is nothing to service.
@@ -1380,17 +1358,12 @@ private:
     RoutingFanoutFn routingFanoutSink_;
 
     nlohmann::json aliasNamesToJson() const;
-    registry::RegistryLink registryLink() const;
     std::shared_ptr<registry::HeadFloor> registryFloor() const;
-    std::unique_ptr<registry::RegistryWallet> openWallet();
     void takeWalletNames(const registry::RegistryWallet& wallet);
     AliasQuery heldQuery(const std::string& alias) const;
     void tellDevicesOurAliases();
-    void cellWrittenByHand(registry::RegistryWallet& wallet);
-    bool finishOpenAliasOps(registry::RegistryWallet& wallet);
     void tellDevicesRereadCell(std::uint64_t writtenAt);
     void takeCellRereadNote(const nlohmann::json& body);
-    bool rereadCellRoundRobin(registry::RegistryWallet& wallet, std::uint64_t notBefore);
     void takeDevicesAliases(const nlohmann::json& body);
     std::string aliasDescriptorText() const;
     void scheduleNextAliasCheck(std::int64_t from);
@@ -1662,6 +1635,64 @@ private:
     Bytes i2pTransient_;
 
     void persistI2pBlob(const std::string& filename, const Bytes& blob) const;
+};
+
+// One work at a time per account: two wallets over one stored row lose each other's saves.
+class Session::AliasWork {
+public:
+    explicit AliasWork(AliasHold hold);
+
+    bool primary() const { return primary_; }
+
+    bool aliasFinishOpen();
+    bool rereadAliasCellIfDue();
+    bool aliasRereadNow();
+    bool settleOfferedAliases();
+    bool pushAliasDescriptor();
+    std::size_t refreshAliasTokens();
+    bool writeAliasCellIfDue();
+
+    AliasDeposit aliasOpenDeposit();
+    AliasQuote aliasDepositQuote(const std::string& id);
+    AliasDeposit aliasDepositState(const std::string& id);
+    std::vector<AliasDeposit> aliasDeposits();
+    void aliasRemoveDeposit(const std::string& id);
+    std::uint64_t aliasRedeem(const std::string& id);
+    std::uint64_t aliasBalanceUsd();
+    bool aliasWalletReady();
+    void aliasBuy(const std::string& nameWithWord, std::uint64_t years);
+    void aliasRenew(const std::string& alias, std::uint64_t years);
+    void setAliasBinding(const std::string& alias, bool on);
+    std::string aliasReceivingCode(const std::string& alias);
+    std::string aliasOffer(const std::string& alias, const std::string& receivingCode);
+    void aliasAccept(const std::string& alias, const std::string& offerCode);
+    std::string aliasGiveTokens(std::uint64_t usd);
+    std::uint64_t aliasTakeTokens(const std::string& code);
+    std::vector<AliasGift> aliasGifts();
+    std::string aliasGiftCode(const std::string& id);
+    std::uint64_t aliasTakeBack(const std::string& id);
+
+private:
+    const SecretBytes& nameSeed() const;
+    registry::RegistryLink link() const;
+    registry::RegistryWallet& wallet();
+    bool hasWallet() const;
+    AliasQuery heldQuery(const std::string& alias) const;
+    bool resumeOpenOps();
+    bool rereadCell(std::uint64_t notBefore);
+    void dropCellReread(std::uint64_t notBefore);
+    void takeNames();
+    void cellWrittenByHand();
+    void tellAliases();
+
+    AliasHold hold_;
+    bool primary_ = false;
+    std::optional<SecretBytes> nameSeed_;
+    RegistryLinkMaker registry_;
+    std::shared_ptr<registry::HeadFloor> floor_;
+    bazarish::i2p::Privacy privacy_ = bazarish::i2p::Privacy::eMax;
+    std::string accountLabel_;
+    std::unique_ptr<registry::RegistryWallet> wallet_;
 };
 
 }  // namespace bazarish::client
