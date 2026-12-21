@@ -529,7 +529,10 @@ try {
             return item && item->state.phase == i2p::TorrentPhase::eStopped;
         }));
         CHECK(testutil::waitFor([&]() { return saved.text().find("\"stopped\":true") != std::string::npos; }));
-        lapsing.seedAsked(seen.find("f2")->ticket.infoHash);
+        lapsing.seedAsked(seen.find("f2")->ticket.infoHash, "eve");
+        CHECK(itemOf(lapsing, "f2")->state.phase == i2p::TorrentPhase::eStopped);
+        std::printf("TestTorrentShelf: only the peer the file was shared with can ask to seed it\n");
+        lapsing.seedAsked(seen.find("f2")->ticket.infoHash, "bob");
         CHECK(events.saw("f2", TransferStage::eSeeding));
         CHECK(testutil::waitFor([&]() {
             const std::optional<TorrentItem> item = itemOf(lapsing, "f2");
@@ -541,20 +544,20 @@ try {
         CHECK(passed->ticket.infoHash == seen.find("f2")->ticket.infoHash);
         CHECK(passed->ticket.peers == seen.find("f2")->ticket.peers);
         lapsing.pause("f2");
-        lapsing.seedAsked(seen.find("f2")->ticket.infoHash);
+        lapsing.seedAsked(seen.find("f2")->ticket.infoHash, "bob");
         CHECK(itemOf(lapsing, "f2")->state.phase == i2p::TorrentPhase::eStopped);
         lapsing.resume("f2");
         CHECK(itemOf(lapsing, "f2")->state.phase != i2p::TorrentPhase::eStopped);
         std::printf("TestTorrentShelf: a peer's ask to seed does not undo a pause\n");
         std::filesystem::remove(lapse);
-        lapsing.seedAsked(seen.find("f2")->ticket.infoHash);
+        lapsing.seedAsked(seen.find("f2")->ticket.infoHash, "bob");
         CHECK(events.saw("f2", TransferStage::eFileMissing));
         CHECK(itemOf(lapsing, "f2")->state.phase == i2p::TorrentPhase::eStopped);
         lapsing.seedAgain("f2");
         const std::optional<TorrentItem> gone = itemOf(lapsing, "f2");
         CHECK(gone && gone->state.phase == i2p::TorrentPhase::eStopped);
         CHECK(lapsing.drop("f2"));
-        lapsing.seedAsked(seen.find("f2")->ticket.infoHash);
+        lapsing.seedAsked(seen.find("f2")->ticket.infoHash, "bob");
         CHECK(!itemOf(lapsing, "f2").has_value());
         std::printf("TestTorrentShelf: an ask to seed a deleted or removed file starts nothing\n");
     }

@@ -146,7 +146,7 @@ public:
     std::optional<SharedFile> pass(const std::string& id);
     // A torrent shared in a chat is seeded again for a while when its data is still there.
     void seedAgain(const std::string& fileId);
-    void seedAsked(const std::string& infoHash);
+    void seedAsked(const std::string& infoHash, const std::string& asker);
     // Seeded while its data is there, or back to a term that ends an hour from now.
     void seedForever(const std::string& fileId, bool on);
     void setSwitchedOff(bool off);

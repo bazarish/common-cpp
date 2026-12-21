@@ -1135,14 +1135,15 @@ void TorrentShelf::seedAgain(const std::string& fileId)
     reseed(*entry, nowMillis());
 }
 
-void TorrentShelf::seedAsked(const std::string& infoHash)
+void TorrentShelf::seedAsked(const std::string& infoHash, const std::string& asker)
 {
     const std::lock_guard<std::mutex> busy(busy_);
     std::shared_ptr<Entry> entry;
     {
         const std::lock_guard<std::mutex> lock(mutex_);
-        const auto found = std::find_if(entries_.begin(), entries_.end(),
-            [&](const auto& listed) { return listed.second->ticket.infoHash == infoHash; });
+        const auto found = std::find_if(entries_.begin(), entries_.end(), [&](const auto& listed) {
+            return listed.second->ticket.infoHash == infoHash && listed.second->peer == asker;
+        });
         if (found == entries_.end()) {
             bazarish::log::info("torrents: asked to seed a torrent this device does not hold");
             return;
