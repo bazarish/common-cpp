@@ -1792,6 +1792,9 @@ bool TorrentShelf::settle(const std::shared_ptr<Entry>& entry, const std::int64_
                                linkCause(LinkFailure::eServerMalformed)});
             return true;
         }
+        if (entry->stored) {
+            noteStoredMediaHave(*vault_, entry->path, entry->size);
+        }
         finishFetch(*entry, nowMs);
         return true;
     }
@@ -1903,7 +1906,6 @@ bool TorrentShelf::settle(const std::shared_ptr<Entry>& entry, const std::int64_
     }
     entry->work = std::make_shared<Work>();
     if (entry->stored) {
-        noteStoredMediaHave(*vault_, entry->path, entry->size);
         entry->worker = std::jthread([work = entry->work, vault = vault_, file = entry->path, key = entry->ticket.key,
                                          size = entry->size, sha256 = entry->sha256](const std::stop_token& stop) {
             runWork(work,

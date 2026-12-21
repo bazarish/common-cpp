@@ -350,6 +350,82 @@ try {
     }
     std::printf("TestGatewayTorrentHost: bytes the gateway forged neither reach a reader nor become the files\n");
 
+    {
+        const auto vault = std::make_shared<Bytes>(kTorrentBytes, 0);
+        const auto vaultMutex = std::make_shared<std::mutex>();
+        auto store = std::make_shared<i2p::TorrentStore>();
+        store->read = [vault, vaultMutex](const std::uint64_t offset, const ByteBuffer out) {
+            const std::lock_guard<std::mutex> lock(*vaultMutex);
+            std::copy_n(vault->begin() + static_cast<std::ptrdiff_t>(offset), out.size(), out.begin());
+            return true;
+        };
+        store->write = [vault, vaultMutex](const std::uint64_t offset, const ByteView in) {
+            const std::lock_guard<std::mutex> lock(*vaultMutex);
+            std::copy(in.begin(), in.end(), vault->begin() + static_cast<std::ptrdiff_t>(offset));
+            return true;
+        };
+        i2p::GatewayTorrentHost vaulted(gateway.calls(), i2p::TorrentHostConfig{}, i2p::Keys::generate());
+        const std::uint32_t vaultedId = vaulted.open();
+        i2p::TorrentAdd stored;
+        stored.torrentFile = torrent;
+        stored.infoHash = hash;
+        stored.store = store;
+        vaulted.add(stored);
+        const auto storeWrite = [&](const std::size_t at, Bytes data) {
+            StorageWrite chunk;
+            chunk.host = vaultedId;
+            chunk.infoHash = hash;
+            chunk.offset = at;
+            chunk.data = std::move(data);
+            writeRef += 2;
+            vaulted.tookStorageWrite(decode(encodeStorageWrite(writeRef, chunk)));
+            return bodyJson(gateway.answerTo(writeRef)).value("fault", std::string());
+        };
+        for (std::size_t at = 0; at < kTorrentBytes; at += kStorageChunkBytes) {
+            const std::size_t end = std::min(at + kStorageChunkBytes, kTorrentBytes);
+            Bytes chunk(sealed.begin() + static_cast<std::ptrdiff_t>(at), sealed.begin() + static_cast<std::ptrdiff_t>(end));
+            if (at <= kPieceBytes && kPieceBytes < end) {
+                chunk[kPieceBytes - at] ^= 0x01;
+            }
+            CHECK(storeWrite(at, std::move(chunk)).empty());
+        }
+        i2p::TorrentState claimed = state;
+        claimed.phase = i2p::TorrentPhase::eDownloading;
+        claimed.left = 1;
+        claimed.prefix = kTorrentBytes;
+        vaulted.tookStates({{"ready", true}, {"torrents", nlohmann::json::array({torrentStateJson(claimed)})}});
+        CHECK(testutil::waitFor([&]() { return vaulted.states().front().prefix == kPieceBytes; }));
+        CHECK(vaulted.states().front().have == Bytes{kFirstPieceBit});
+        CHECK(storeWrite(0, Bytes(kStorageChunkBytes, 0)) == kStorageFaultUnwritable);
+        for (std::size_t at = kPieceBytes; at < 2 * kPieceBytes; at += kStorageChunkBytes) {
+            const std::size_t end = std::min(at + kStorageChunkBytes, 2 * kPieceBytes);
+            CHECK(storeWrite(at, Bytes(sealed.begin() + static_cast<std::ptrdiff_t>(at),
+                                     sealed.begin() + static_cast<std::ptrdiff_t>(end)))
+                      .empty());
+        }
+        vaulted.tookStates({{"ready", true}, {"torrents", nlohmann::json::array({torrentStateJson(state)})}});
+        CHECK(testutil::waitFor([&]() {
+            vaulted.tookStates({{"ready", true}, {"torrents", nlohmann::json::array({torrentStateJson(state)})}});
+            return vaulted.states().front().phase == i2p::TorrentPhase::eSeeding;
+        }));
+        CHECK(storeWrite(kTorrentBytes - kStorageChunkBytes, Bytes(kStorageChunkBytes, 0)) == kStorageFaultUnwritable);
+        i2p::GatewayTorrentHost resumed(gateway.calls(), i2p::TorrentHostConfig{}, i2p::Keys::generate());
+        const std::uint32_t resumedId = resumed.open();
+        i2p::TorrentAdd held = stored;
+        held.have = Bytes{kFirstPieceBit};
+        resumed.add(held);
+        StorageWrite over;
+        over.host = resumedId;
+        over.infoHash = hash;
+        over.data = Bytes(kStorageChunkBytes, 0);
+        writeRef += 2;
+        resumed.tookStorageWrite(decode(encodeStorageWrite(writeRef, over)));
+        CHECK(bodyJson(gateway.answerTo(writeRef)).value("fault", std::string()) == kStorageFaultUnwritable);
+        const std::lock_guard<std::mutex> lock(*vaultMutex);
+        CHECK(*vault == sealed);
+    }
+    std::printf("TestGatewayTorrentHost: a stored torrent is checked here and its checked bytes are not written again\n");
+
     std::filesystem::remove(kept / "b.bin");
     host.tookStorageRead(decode(encodeJson(FrameType::eStorageRead, writeRef + 2,
         {{"host", kHostId}, {"infohash", i2p::torrentHashText(hash)}, {"offset", kReadAt},

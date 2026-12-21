@@ -403,6 +403,41 @@ void GatewayTorrentHost::measure(Held& held)
     }
 }
 
+bool GatewayTorrentHost::vaulted(const Held& held, const std::uint64_t index)
+{
+    const std::uint64_t byte = index / kBitsPerByte;
+    return byte < held.add.have.size() && (held.add.have[byte] & (kFirstPieceBit >> (index % kBitsPerByte))) != 0;
+}
+
+bool GatewayTorrentHost::vaultedAny(const Held& held, const std::uint64_t from, const std::uint64_t to)
+{
+    if (held.pieceLength == 0) {
+        return false;
+    }
+    for (std::uint64_t index = from / held.pieceLength; index * held.pieceLength < to; ++index) {
+        if (vaulted(held, index)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+Bytes GatewayTorrentHost::checkedPieces(const Held& held)
+{
+    Bytes bits;
+    if (held.pieceLength == 0) {
+        return bits;
+    }
+    const std::uint64_t pieces = (held.length + held.pieceLength - 1) / held.pieceLength;
+    bits.assign(static_cast<std::size_t>((pieces + kBitsPerByte - 1) / kBitsPerByte), 0);
+    for (std::uint64_t index = 0; index < pieces; ++index) {
+        if (std::min(held.length, (index + 1) * held.pieceLength) <= held.checkedPrefix || vaulted(held, index)) {
+            bits[static_cast<std::size_t>(index / kBitsPerByte)] |= static_cast<std::uint8_t>(kFirstPieceBit >> (index % kBitsPerByte));
+        }
+    }
+    return bits;
+}
+
 void GatewayTorrentHost::knowPieces(Held& held, const Bytes& bitfield)
 {
     if (held.pieceLength == 0) {
@@ -460,7 +495,7 @@ bool GatewayTorrentHost::mayWrite(const Held& held, const std::uint64_t offset, 
         return false;
     }
     if (held.add.store != nullptr) {
-        return !held.add.whole;
+        return !held.add.whole && !vaultedAny(held, offset, offset + size);
     }
     return !held.files.empty() && !anyDone(held.files, offset, offset + size);
 }
@@ -552,14 +587,17 @@ std::vector<TorrentState> GatewayTorrentHost::states() const
             continue;
         }
         TorrentState state = *held.state;
-        if (held.add.store != nullptr) {
-            states.push_back(std::move(state));
-            continue;
-        }
         if (!held.checkedWhole && state.phase == TorrentPhase::eSeeding) {
             state.phase = TorrentPhase::eChecking;
         }
         state.prefix = std::min(state.prefix, held.checkedPrefix);
+        if (!held.checkedWhole) {
+            state.have = checkedPieces(held);
+        }
+        if (held.add.store != nullptr) {
+            states.push_back(std::move(state));
+            continue;
+        }
         state.root = held.root;
         state.folder = held.folder;
         for (const Placed& file : held.files) {
@@ -657,7 +695,7 @@ void GatewayTorrentHost::tookStates(const nlohmann::json& body)
                 state.phase = TorrentPhase::eFailed;
                 state.error = held.refusal;
             }
-            if (held.add.store == nullptr && held.refusal.empty() && !held.torrentFile.empty()) {
+            if (held.refusal.empty() && !held.torrentFile.empty()) {
                 if (state.length > 0 && state.left == 0 && state.phase == TorrentPhase::eSeeding && !held.checkedWhole
                     && !held.finishing) {
                     held.finishing = true;
@@ -736,6 +774,9 @@ void GatewayTorrentHost::finishArrived(const TorrentHash& infoHash)
         if (found->second.state.has_value()) {
             found->second.checkedPrefix = found->second.state->length;
         }
+    }
+    if (held.add.store != nullptr) {
+        return;
     }
     try {
         completeFiles(held);

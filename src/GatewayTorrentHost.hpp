@@ -105,6 +105,9 @@ private:
     static bool anyPart(const Held& held);
     static void measure(Held& held);
     static void knowPieces(Held& held, const Bytes& bitfield);
+    static bool vaulted(const Held& held, std::uint64_t index);
+    static bool vaultedAny(const Held& held, std::uint64_t from, std::uint64_t to);
+    static Bytes checkedPieces(const Held& held);
     // Only the torrent's own bytes go back: a cipher over anything else hands out its keystream.
     static bool mayRead(const Held& held, std::uint64_t offset, std::uint64_t size);
     // Only into parts, never over what was checked here.
