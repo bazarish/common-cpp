@@ -8158,7 +8158,7 @@ void Session::handleCallSignal(const std::string& type, const std::string& from,
                 arrivedAt - sentAt);
             return;
         }
-        if (std::find(endedCalls_.begin(), endedCalls_.end(), message.callId)
+        if (std::find(endedCalls_.begin(), endedCalls_.end(), std::make_pair(from, message.callId))
             != endedCalls_.end()) {
             bazarish::log::info("call invite ignored: that call is already over");
             return;
@@ -8169,8 +8169,9 @@ void Session::handleCallSignal(const std::string& type, const std::string& from,
         }
         if (!acceptCalls_ || !contactCalls(from)) {
             try {
-                sendCallSignal(
-                    from, "call.decline", {{"callId", message.callId}, {"reason", "refused"}});
+                if (showPresence_) {
+                    sendCallSignal(from, "call.decline", {{"callId", message.callId}, {"reason", "refused"}});
+                }
             } catch (const std::exception& error) {
                 bazarish::log::warn("refusal not delivered: {}", error.what());
             }
@@ -8180,8 +8181,9 @@ void Session::handleCallSignal(const std::string& type, const std::string& from,
         }
         if (call_.state != CallState::eIdle) {
             try {
-                sendCallSignal(
-                    from, "call.decline", {{"callId", message.callId}, {"reason", "busy"}});
+                if (showPresence_) {
+                    sendCallSignal(from, "call.decline", {{"callId", message.callId}, {"reason", "busy"}});
+                }
             } catch (const std::exception& error) {
                 bazarish::log::warn("busy signal not delivered: {}", error.what());
             }
@@ -8214,7 +8216,9 @@ void Session::handleCallSignal(const std::string& type, const std::string& from,
         call_.invitedAtMs = sentAt;
         call_.answerByMs = *answerBy;
         try {
-            sendCallSignal(from, "call.ring", {{"callId", message.callId}});
+            if (showPresence_) {
+                sendCallSignal(from, "call.ring", {{"callId", message.callId}});
+            }
         } catch (const std::exception& error) {
             bazarish::log::warn("ring signal not delivered: {}", error.what());
         }
@@ -8254,7 +8258,7 @@ void Session::handleCallSignal(const std::string& type, const std::string& from,
     }
 
     if (!message.callId.empty()) {
-        endedCalls_.push_back(message.callId);
+        endedCalls_.emplace_back(from, message.callId);
         if (endedCalls_.size() > kEndedCallsRemembered) {
             endedCalls_.pop_front();
         }

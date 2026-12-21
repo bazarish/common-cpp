@@ -1529,7 +1529,7 @@ private:
     };
     std::map<std::string, CardTries> cardTries_;
     std::string deliveryIdSeed_;
-    std::deque<std::string> endedCalls_;
+    std::deque<std::pair<std::string, std::string>> endedCalls_;
     std::set<std::string> awaitingAck_;
     struct ServerAnswered {
         std::mutex mutex;
