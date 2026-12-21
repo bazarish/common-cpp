@@ -254,7 +254,10 @@ try {
         for (std::size_t i = 0; i < auth::kReplayCacheEntries; ++i) {
             CHECK(cache.checkAndRecord(std::to_string(i), kNow, kNow));
         }
+        CHECK(cache.checkAndRecord("one more", kNow, kNow));
         CHECK(!cache.checkAndRecord("one more", kNow, kNow));
+        CHECK(cache.checkAndRecord("0", kNow, kNow));
+        CHECK(!cache.checkAndRecord(std::to_string(auth::kReplayCacheEntries - 1), kNow, kNow));
     }
 
     return 0;

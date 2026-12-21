@@ -311,11 +311,17 @@ bool ReplayCache::checkAndRecord(
             }
         }
         lastSweep_ = now;
+        std::erase_if(order_, [this](const std::string& held) { return !seen_.contains(held); });
     }
-    if (seen_.size() >= kReplayCacheEntries) {
+    if (!seen_.emplace(nonce, timestamp).second) {
         return false;
     }
-    return seen_.emplace(nonce, timestamp).second;
+    order_.push_back(nonce);
+    if (order_.size() > kReplayCacheEntries) {
+        seen_.erase(order_.front());
+        order_.pop_front();
+    }
+    return true;
 }
 
 std::string verifyRequest(const Headers& headers, const std::int64_t now,

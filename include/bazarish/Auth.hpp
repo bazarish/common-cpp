@@ -7,6 +7,7 @@
 #include "bazarish/SecretBytes.hpp"
 
 #include <cstdint>
+#include <deque>
 #include <map>
 #include <mutex>
 #include <string>
@@ -71,6 +72,7 @@ public:
 private:
     std::mutex mutex_;
     std::unordered_map<std::string, std::int64_t> seen_;
+    std::deque<std::string> order_;
     std::int64_t lastSweep_ = 0;
 };
 
