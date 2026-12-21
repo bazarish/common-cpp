@@ -23,6 +23,7 @@ enum class LinkFailure {
     eServerMalformed,
     eAddressNotFound,
     eSamUnreachable,
+    eServerMismatch,
 };
 
 enum class LinkStage {
@@ -119,6 +120,7 @@ inline std::string_view linkFailureName(const LinkFailure failure)
         case LinkFailure::eServerRefused: return "the server refused";
         case LinkFailure::eServerMalformed: return "the server answered malformed";
         case LinkFailure::eAddressNotFound: return "the facade's address was not found";
+        case LinkFailure::eServerMismatch: return "the facade leads to another server";
     }
     return "unknown";
 }

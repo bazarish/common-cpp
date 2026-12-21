@@ -219,12 +219,12 @@ try {
             } catch (const ApiError&) {
                 return false;
             } catch (const LinkError& error) {
-                return error.failure == LinkFailure::eServerMalformed;
+                return error.failure == LinkFailure::eServerMismatch;
             }
             return false;
         };
         CHECK(ownCheckFailed());
-        CHECK(api.linkFailure() == LinkFailure::eServerMalformed);
+        CHECK(api.linkFailure() == LinkFailure::eServerMismatch);
         CHECK(ownCheckFailed());
     }
 

@@ -256,8 +256,8 @@ void ApiClient::ensureSealingKeyLocked(Tunnel& tunnel)
         }
     }();
     if (card.server != endpoint_.serverFingerprint) {
-        linkFailure_.store(LinkFailure::eServerMalformed);
-        throw LinkError(LinkFailure::eServerMalformed,
+        linkFailure_.store(LinkFailure::eServerMismatch);
+        throw LinkError(LinkFailure::eServerMismatch,
             "the server card names another server than the one we joined");
     }
     tunnel.sealingKeyDer = card.sealingPublicKeyDer;
