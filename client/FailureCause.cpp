@@ -36,7 +36,8 @@ std::optional<FailureCause> carriedCause(const std::exception& error)
     if (dynamic_cast<const registry::RegistryUnavailable*>(&error) != nullptr) {
         return linkCause(LinkFailure::eServerUnreachable);
     }
-    if (dynamic_cast<const registry::RegistryConflict*>(&error) != nullptr) {
+    if (dynamic_cast<const registry::RegistryConflict*>(&error) != nullptr
+        || dynamic_cast<const registry::RegistryStale*>(&error) != nullptr) {
         return linkCause(LinkFailure::eServerMalformed);
     }
     if (dynamic_cast<const registry::RegistryRefused*>(&error) != nullptr) {
