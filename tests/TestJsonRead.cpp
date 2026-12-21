@@ -75,6 +75,11 @@ try {
     CHECK(refusedAsParseError([] { return parseJson("{\"a\":"); }));
     CHECK(refusedAsParseError([] { return parseCbor(Bytes{kCborArrayOfOne}); }));
     CHECK(parseJsonOrDiscarded("{\"a\":").is_discarded());
+    CHECK(refusedAsParseError([] { return parseJson("{\"a\":1,\"a\":2}"); }));
+    CHECK(refusedAsParseError([] { return parseJson("[{\"b\":{\"a\":1,\"a\":1}}]"); }));
+    CHECK(parseJsonOrDiscarded("{\"a\":1,\"a\":2}").is_discarded());
+    CHECK(parseJson("[{\"a\":1},{\"a\":2}]").size() == 2);
+    CHECK(parseJson("{\"a\":{\"a\":1}}").at("a").at("a") == 1);
     CHECK(parseCborOrDiscarded(Bytes{kCborArrayOfOne}).is_discarded());
     {
         nlohmann::json held = {{"pem", "secret text"}, {"key", nlohmann::json::binary(Bytes{1, 2, 3})},
