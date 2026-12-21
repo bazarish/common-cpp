@@ -46,6 +46,7 @@ thread_local bool tOnSocketThread = false;
 
 constexpr int kHttpVersion = 11;
 constexpr std::size_t kKeptAnswerMaxBytes = 16 * 1024 * 1024;
+constexpr std::size_t kMaxQueuedBytes = 64 * 1024 * 1024;
 constexpr int kHttpPort = 80;
 constexpr int kHttpsPort = 443;
 // A farewell not written by then is not waited for: closing must not hang on a stuck link.
@@ -247,8 +248,21 @@ public:
     void send(std::vector<unsigned char> message) override
     {
         bool start = false;
+        bool overflowed = false;
         {
             // Under the lock ended() takes: a write is never posted to a loop that has stopped.
+            const std::lock_guard<std::mutex> lock(mutex_);
+            if (!open_.load() || finishing_) {
+                return;
+            }
+            overflowed = queued_ + message.size() > kMaxQueuedBytes && open_.exchange(false);
+        }
+        if (overflowed) {
+            bazarish::log::warn("websocket: more than {} bytes wait to be sent; the socket is closed", kMaxQueuedBytes);
+            shutDown();
+            return;
+        }
+        {
             const std::lock_guard<std::mutex> lock(mutex_);
             if (!open_.load() || finishing_) {
                 return;
@@ -283,13 +297,17 @@ public:
             wasOpen = open_.exchange(false);
         }
         if (wasOpen) {
-            asio::post(*loop_, [self = this->shared_from_this()]() {
-                boost::system::error_code ignored;
-                beast::get_lowest_layer(*self->stream_).socket().shutdown(
-                    tcp::socket::shutdown_both, ignored);
-            });
+            shutDown();
         }
         awaitLoop();
+    }
+
+    void shutDown()
+    {
+        asio::post(*loop_, [self = this->shared_from_this()]() {
+            boost::system::error_code ignored;
+            beast::get_lowest_layer(*self->stream_).socket().shutdown(tcp::socket::shutdown_both, ignored);
+        });
     }
 
     void closeWhenSent() override

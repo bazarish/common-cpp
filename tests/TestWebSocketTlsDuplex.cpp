@@ -32,7 +32,7 @@ namespace {
 constexpr const char* kLoopback = "127.0.0.1";
 constexpr const char* kPath = "/duplex";
 constexpr const char* kProtocol = "test/1";
-constexpr int kMessages = 20000;
+constexpr int kMessages = 8000;
 constexpr std::size_t kMessageBytes = 4096;
 constexpr int kPatienceSeconds = 60;
 constexpr std::size_t kPumpBytes = 16384;

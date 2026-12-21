@@ -30,6 +30,7 @@ constexpr int kNoVersion = 0;
 constexpr std::uint64_t kByteMask = 0xFF;
 // How much torrent data may sit in the socket ahead of a message: four storage frames.
 constexpr std::size_t kBulkBacklogBytes = 64 * 1024;
+constexpr std::size_t kMaxHeldBulkBytes = 64 * 1024 * 1024;
 
 std::size_t drawPad()
 {
@@ -659,6 +660,11 @@ void ChannelSocket::send(std::vector<unsigned char> message)
     }
     const std::uint8_t flags = hooks_.flags ? hooks_.flags() : 0;
     if (isStorage(message)) {
+        if (lane_->heldBytes.load() > kMaxHeldBulkBytes) {
+            log::warn("gateway: more than {} bytes of storage wait to be sent; the channel is closed", kMaxHeldBulkBytes);
+            raw_->close();
+            return;
+        }
         lane_->hold(padRecord(frame, flags, random_));
         lane_->release(kBulkBacklogBytes);
     } else {
