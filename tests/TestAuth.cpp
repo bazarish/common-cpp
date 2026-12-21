@@ -249,6 +249,14 @@ try {
         CHECK_THROWS(auth::verifyRequestTo(toA, {}, kNow, "POST", "/ui/admins/join", body, cacheA));
     }
 
+    {
+        auth::ReplayCache cache;
+        for (std::size_t i = 0; i < auth::kReplayCacheEntries; ++i) {
+            CHECK(cache.checkAndRecord(std::to_string(i), kNow, kNow));
+        }
+        CHECK(!cache.checkAndRecord("one more", kNow, kNow));
+    }
+
     return 0;
 } catch (...) {
     return testutil::failed();

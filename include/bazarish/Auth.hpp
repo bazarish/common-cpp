@@ -62,6 +62,8 @@ Headers signRequest(const Identity& identity, std::int64_t timestamp,
 std::string verifyRequest(const Headers& headers, std::int64_t now, const std::string& method,
     const std::string& target, const Bytes& body);
 
+inline constexpr std::size_t kReplayCacheEntries = 1 << 16;
+
 class ReplayCache {
 public:
     bool checkAndRecord(const std::string& nonce, std::int64_t timestamp, std::int64_t now);

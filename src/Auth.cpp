@@ -17,7 +17,7 @@ namespace {
 const std::string& requireHeader(const bazarish::auth::Headers& headers, const char* const name)
 {
     const auto found = headers.find(name);
-    if (found == headers.end()) {
+    if (found == headers.end() || found->second.empty()) {
         throw std::runtime_error(std::string("missing auth header: ") + name);
     }
     return found->second;
@@ -312,7 +312,9 @@ bool ReplayCache::checkAndRecord(
         }
         lastSweep_ = now;
     }
-
+    if (seen_.size() >= kReplayCacheEntries) {
+        return false;
+    }
     return seen_.emplace(nonce, timestamp).second;
 }
 
