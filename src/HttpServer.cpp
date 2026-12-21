@@ -61,11 +61,17 @@ Response noSuchRoute()
     return errorResponse(kNotFound, ErrorCode::eRequestFailed, "no such route");
 }
 
+constexpr std::string_view kSchemeEnd = "://";
+constexpr const char* kBrowserFacePolicy = "default-src 'self'; img-src 'self' data:; object-src 'none'; "
+                                           "base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
+
 void denyFraming(const bool deny, Response& response)
 {
     if (deny) {
         response.headers["X-Frame-Options"] = "DENY";
-        response.headers["Content-Security-Policy"] = "frame-ancestors 'none'";
+        response.headers["Content-Security-Policy"] = kBrowserFacePolicy;
+        response.headers["X-Content-Type-Options"] = "nosniff";
+        response.headers["Referrer-Policy"] = "no-referrer";
     }
 }
 
@@ -460,13 +466,24 @@ std::string hostName(const std::string& hostHeader)
 }
 
 // Fetch Metadata: the browser names where a request came from, and no page can forge it.
-bool crossSiteWrite(const Request& request)
+bool foreignOrigin(const Request& request, const std::vector<std::string>& hosts)
+{
+    const std::string origin = request.header("Origin");
+    if (hosts.empty() || origin.empty() || request.header("Cookie").empty()) {
+        return false;
+    }
+    const std::size_t scheme = origin.find(kSchemeEnd);
+    return scheme == std::string::npos
+        || std::find(hosts.begin(), hosts.end(), hostName(origin.substr(scheme + kSchemeEnd.size()))) == hosts.end();
+}
+
+bool crossSiteWrite(const Request& request, const std::vector<std::string>& hosts)
 {
     if (request.method == "GET" || request.method == "HEAD" || request.method == "OPTIONS") {
         return false;
     }
     const std::string site = request.header("Sec-Fetch-Site");
-    return site == "cross-site" || site == "same-site";
+    return site == "cross-site" || site == "same-site" || foreignOrigin(request, hosts);
 }
 
 }  // namespace
@@ -598,8 +615,15 @@ struct Server::Impl : std::enable_shared_from_this<Server::Impl> {
     asio::awaitable<void> serveOn(Stream stream);
     asio::awaitable<void> serve(tcp::socket socket);
     asio::awaitable<void> serveTls(tcp::socket socket);
+    bool answersHost(const Request& request) const;
     asio::awaitable<void> accept();
 };
+
+bool Server::Impl::answersHost(const Request& request) const
+{
+    return options.hosts.empty()
+        || std::find(options.hosts.begin(), options.hosts.end(), hostName(request.header("Host"))) != options.hosts.end();
+}
 
 std::optional<Resolved> Server::Impl::resolve(const Request& request) const
 {
@@ -612,12 +636,10 @@ std::optional<Resolved> Server::Impl::resolve(const Request& request) const
     if (request.target.size() > options.maxTargetBytes) {
         return refusal(kUriTooLong, "the request target is too long");
     }
-    if (!options.hosts.empty()
-        && std::find(options.hosts.begin(), options.hosts.end(), hostName(request.header("Host")))
-            == options.hosts.end()) {
+    if (!answersHost(request)) {
         return refusal(kMisdirected, "this server does not answer for that host");
     }
-    if (crossSiteWrite(request)) {
+    if (crossSiteWrite(request, options.hosts)) {
         return refusal(kForbidden, "a cross-site write is refused");
     }
     const std::lock_guard<std::mutex> lock(routesMutex);
@@ -677,7 +699,11 @@ asio::awaitable<void> Server::Impl::serveOn(Stream stream)
                 }
                 if (matched) {
                     std::optional<Response> refusal;
-                    if (chosen.admit) {
+                    if (!answersHost(request)) {
+                        refusal = errorResponse(kMisdirected, ErrorCode::eRequestFailed, "this server does not answer for that host");
+                    } else if (foreignOrigin(request, options.hosts)) {
+                        refusal = errorResponse(kForbidden, ErrorCode::eRequestFailed, "a cross-site socket is refused");
+                    } else if (chosen.admit) {
                         try {
                             refusal = chosen.admit(request);
                         } catch (const std::exception& error) {

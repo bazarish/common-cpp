@@ -113,7 +113,10 @@ try {
         const Answer odd = ask(page, "OPTIONS", "/anything");
         CHECK(odd.status == kOk);
         CHECK(odd.headers.at("X-Frame-Options") == "DENY");
-        CHECK(odd.headers.at("Content-Security-Policy") == "frame-ancestors 'none'");
+        CHECK(odd.headers.at("Content-Security-Policy").find("frame-ancestors 'none'") != std::string::npos);
+        CHECK(odd.headers.at("Content-Security-Policy").find("default-src 'self'") != std::string::npos);
+        CHECK(odd.headers.at("X-Content-Type-Options") == "nosniff");
+        CHECK(odd.headers.at("Referrer-Policy") == "no-referrer");
     }
 
     CHECK(ask(server, "PUT", "/any/path?x=1").status == kOk);
@@ -161,6 +164,28 @@ try {
     CHECK(askHost("[::1]:8440") == kOk);
     CHECK(askHost("rebound.example") == kMisdirected);
     CHECK(askHost("") == kMisdirected);
+
+    named.post("/ui/write", echo(captured));
+    const auto write = [&named](const std::string& origin, const std::string& cookie) {
+        http::Request request;
+        request.method = "POST";
+        request.path = "/ui/write";
+        request.target = request.path;
+        request.headers["host"] = "127.0.0.1:8440";
+        request.headers["origin"] = origin;
+        request.headers["cookie"] = cookie;
+        int status = 0;
+        named.dispatch(request, [&status](http::Response response) { status = response.status; });
+        return status;
+    };
+    CHECK(write("http://bot.example", "session=a") == kOk);
+    CHECK(write("http://127.0.0.1:8440", "session=a") == kOk);
+    CHECK(write("http://[::1]:8440", "session=a") == kOk);
+    CHECK(write("", "session=a") == kOk);
+    CHECK(write("http://evil.example", "") == kOk);
+    CHECK(write("http://evil.example", "session=a") == kForbidden);
+    CHECK(write("http://bot.example.evil.example", "session=a") == kForbidden);
+    CHECK(write("null", "session=a") == kForbidden);
 
     http::Request tossed;
     tossed.headers["cookie"] = "session=theirs; lang=en; session=mine";
