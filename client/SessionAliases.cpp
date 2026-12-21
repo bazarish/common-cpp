@@ -55,7 +55,9 @@ Session::AliasSeen seenOnRegistry(const registry::RegistryLink& link, const Secr
     Session::AliasSeen seen;
     seen.alias = query.name;
     if (answer.leaf.has_value() && answer.leaf->term.has_value()) {
-        seen.ours = answer.leaf->term->owner == registry::publicKeyOf(registry::ownerIdentity(nameSeed, slot.slot, 0));
+        for (std::uint32_t n = 0; n < registry::kOwnerScanGap && !seen.ours; ++n) {
+            seen.ours = answer.leaf->term->owner == registry::publicKeyOf(registry::ownerIdentity(nameSeed, slot.slot, n));
+        }
         seen.notAfter = static_cast<std::int64_t>(answer.leaf->term->expiresAt);
     }
     seen.live = answer.state == registry::NameState::eDescriptor && answer.descriptor == descriptor;

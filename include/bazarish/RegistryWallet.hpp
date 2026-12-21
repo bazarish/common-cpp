@@ -14,6 +14,8 @@
 
 namespace bazarish::registry {
 
+inline constexpr std::uint32_t kOwnerScanGap = 8;
+
 inline constexpr std::size_t kMaxDeposits = 10;
 
 struct RegistryLink {

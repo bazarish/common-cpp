@@ -17,7 +17,6 @@ namespace bazarish::registry {
 
 namespace {
 
-constexpr std::uint32_t kOwnerScanGap = 8;
 constexpr std::uint64_t kCellWriteDelayMaxSeconds = 6 * 60 * 60;
 constexpr std::size_t kCellRereadCycles = 2;
 constexpr std::uint64_t kCellKeepaliveSeconds = 90 * kDaySeconds;
