@@ -55,7 +55,7 @@ struct PresenceWatch {
     std::int64_t sentAt = 0;
 };
 
-// Sealed to the watched account's current epoch; signed by the Ed25519 half of the device key alone.
+// Sealed to the watched account's current epoch; signed by both halves of the device key.
 Bytes presenceWatchFrame(const PresenceWatch& watch, const Identity& signer, const EpochPublic& recipient);
 
 bazarish::i2p::EndpointConfig presenceEndpointShape();

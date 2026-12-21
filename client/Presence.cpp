@@ -261,8 +261,11 @@ struct Outgoing {
     PresenceState state;
 };
 
+constexpr std::size_t kMaxWatchesPerDevice = 4;
+
 struct Incoming {
     std::string peer;
+    std::string device;
     std::string reply;
     Bytes id;
     SecretBytes key;
@@ -713,6 +716,7 @@ struct Presence::Impl {
         }
         Incoming sub;
         sub.peer = from;
+        sub.device = device->first;
         sub.reply = content.at("reply").get<std::string>();
         sub.id = subscriptionId;
         sub.key = SecretBytes(fromBase64(content.at("key").get<std::string>()));
@@ -722,7 +726,21 @@ struct Presence::Impl {
         sub.salt = randomBytes(kStateSaltBytes);
         sub.stateKey = stateKeyFor(sub.key, sub.salt);
         sub.expires = now + timings.subscriptionLife;
-        Incoming& stored = lane.incoming[subscriptionOf(subscriptionId)] = std::move(sub);
+        const std::uint64_t slot = subscriptionOf(subscriptionId);
+        const auto sameDevice = [&sub, slot](const auto& held) {
+            return held.first != slot && held.second.peer == sub.peer && held.second.device == sub.device;
+        };
+        if (static_cast<std::size_t>(std::count_if(lane.incoming.begin(), lane.incoming.end(), sameDevice))
+            >= kMaxWatchesPerDevice) {
+            auto oldest = lane.incoming.end();
+            for (auto held = lane.incoming.begin(); held != lane.incoming.end(); ++held) {
+                if (sameDevice(*held) && (oldest == lane.incoming.end() || held->second.expires < oldest->second.expires)) {
+                    oldest = held;
+                }
+            }
+            lane.incoming.erase(oldest);
+        }
+        Incoming& stored = lane.incoming[slot] = std::move(sub);
         tell(lane, stored, now, false);
         activePeers.insert(from);
     }
