@@ -3,6 +3,7 @@
 #include "LinkFailure.hpp"
 
 
+#include <bazarish/Bytes.hpp>
 #include <bazarish/Clock.hpp>
 #include <bazarish/Devices.hpp>
 #include <bazarish/Errors.hpp>
@@ -20,7 +21,6 @@
 #include <algorithm>
 #include <ctime>
 #include <stdexcept>
-#include <random>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -42,9 +42,8 @@ struct HeldWait {
 
 HeldWait drawHeldWait()
 {
-    thread_local std::mt19937 random(std::random_device{}());
-    const std::int64_t seconds = std::uniform_int_distribution<std::int64_t>(
-        kHeldWaitMinSeconds, kHeldWaitMaxSeconds)(random);
+    const auto seconds = static_cast<std::int64_t>(randomBetween(
+        static_cast<std::uint64_t>(kHeldWaitMinSeconds), static_cast<std::uint64_t>(kHeldWaitMaxSeconds)));
     return {std::string(kEventsHoldQuery) + "&" + kHeldWaitKey + "=" + std::to_string(seconds),
         static_cast<int>(seconds + kHeldAnswerSlackSeconds)};
 }

@@ -9,7 +9,6 @@
 #include <functional>
 #include <mutex>
 #include <optional>
-#include <random>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -69,9 +68,8 @@ inline constexpr std::chrono::milliseconds kLongestReaskPause{800};
 
 inline std::chrono::milliseconds reaskPause()
 {
-    thread_local std::mt19937 random(std::random_device{}());
     return std::chrono::milliseconds(
-        std::uniform_int_distribution<std::int64_t>(0, kLongestReaskPause.count())(random));
+        static_cast<std::int64_t>(randomBetween(0, static_cast<std::uint64_t>(kLongestReaskPause.count()))));
 }
 
 inline constexpr std::chrono::seconds kServerDownFirstPause{1};

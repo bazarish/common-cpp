@@ -5,6 +5,7 @@
 #include "LinkFailure.hpp"
 #include "PresenceSeed.hpp"
 
+#include <bazarish/Bytes.hpp>
 #include <bazarish/Clock.hpp>
 #include <bazarish/Log.hpp>
 #include <bazarish/RegistryAnchors.hpp>
@@ -13,11 +14,20 @@
 #include <algorithm>
 #include <future>
 #include <map>
-#include <random>
+#include <utility>
+#include <vector>
 
 namespace bazarish::client {
 
 namespace {
+
+template <typename T>
+void shuffleSecurely(std::vector<T>& items)
+{
+    for (std::size_t i = items.size(); i > 1; --i) {
+        std::swap(items[i - 1], items[static_cast<std::size_t>(randomBelow(i))]);
+    }
+}
 
 constexpr char kCatalogLabel[] = "catalog search";
 constexpr int kStatusOk = 200;
@@ -141,7 +151,7 @@ std::vector<CatalogHit> rankHits(
             hits.push_back(CatalogHit{std::move(listing), medianOf(ages[fingerprint])});
         }
     }
-    std::shuffle(hits.begin(), hits.end(), std::mt19937_64(std::random_device{}()));
+    shuffleSecurely(hits);
     std::stable_sort(hits.begin(), hits.end(), [](const CatalogHit& a, const CatalogHit& b) {
         if (a.listing.aliasWeight != b.listing.aliasWeight) {
             return a.listing.aliasWeight > b.listing.aliasWeight;
@@ -193,7 +203,7 @@ CatalogSearch searchCatalogOverI2p(i2p::Router& router, const i2p::Privacy priva
     for (std::size_t i = 0; i < order.size(); ++i) {
         order[i] = i;
     }
-    std::shuffle(order.begin(), order.end(), std::mt19937_64(std::random_device{}()));
+    shuffleSecurely(order);
     order.erase(order.begin() + static_cast<std::ptrdiff_t>(std::min(order.size(), catalog::kSearchNodes)), order.end());
 
     peer::Client client(router.backend() == i2p::Backend::eGateway ? peer::Padding::eBuckets : peer::Padding::eNone);

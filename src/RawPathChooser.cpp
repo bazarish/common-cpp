@@ -1,21 +1,19 @@
 // Bazarish project (c) 2026
 #include "bazarish/RawPathChooser.hpp"
+#include "bazarish/Bytes.hpp"
 
 #include <algorithm>
 #include <cmath>
-#include <random>
+#include <limits>
 
 namespace bazarish::i2p {
 
 namespace {
 
-constexpr int kWordBits = 32;
-
 // Echoes are matched by id across every peer of a destination.
 std::uint64_t firstProbeId()
 {
-    std::random_device device;
-    return (static_cast<std::uint64_t>(device()) << kWordBits) | device();
+    return randomBelow(std::numeric_limits<std::uint64_t>::max());
 }
 
 }  // namespace
