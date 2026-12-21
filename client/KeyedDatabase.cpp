@@ -142,9 +142,10 @@ void reencryptKeyed(
     {
         Statement attach(source, "ATTACH DATABASE ? AS rekeyed KEY ?");
         attach.bind(1, utf8OfPath(to));
-        std::string keySpec = "x'" + toHex(toKey.bytes()) + "'";
-        attach.bind(2, keySpec);
-        OPENSSL_cleanse(keySpec.data(), keySpec.size());
+        const std::string_view head = "x'";
+        SecretBytes keySpec(Bytes(head.begin(), head.end()));
+        keySpec.append(secretHexLine(toKey, "'").bytes());
+        attach.bindSecret(2, keySpec);
         static_cast<void>(attach.step());
     }
     source.run("PRAGMA rekeyed.auto_vacuum = INCREMENTAL");
@@ -207,6 +208,15 @@ void Statement::bind(const int index, const std::string& text)
 {
     if (sqlite3_bind_text(statement_.get(), index, text.data(), static_cast<int>(text.size()),
             SQLITE_TRANSIENT)
+        != SQLITE_OK) {
+        throw StorageError(label_ + ": cannot bind a value");
+    }
+}
+
+void Statement::bindSecret(const int index, const SecretBytes& text)
+{
+    if (sqlite3_bind_text(statement_.get(), index, reinterpret_cast<const char*>(text.bytes().data()),
+            static_cast<int>(text.size()), SQLITE_STATIC)
         != SQLITE_OK) {
         throw StorageError(label_ + ": cannot bind a value");
     }

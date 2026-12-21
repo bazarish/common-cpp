@@ -64,6 +64,8 @@ public:
 
     void bind(int index, const std::string& text);
     void bind(int index, std::int64_t value);
+    // The text must outlive the statement's next step: SQLite keeps no copy of it.
+    void bindSecret(int index, const SecretBytes& text);
     void bind(int index, const Bytes& blob);
     bool step();
     std::string text(int index) const;
