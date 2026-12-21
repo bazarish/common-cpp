@@ -34,9 +34,8 @@ using gateway::Frame;
 using gateway::FrameType;
 
 constexpr std::chrono::seconds kCallTimeout{60};
-// A delegation runs to the end of today; a renewal also covers the next day.
-constexpr int kFirstDelegationDays = 1;
-constexpr int kRenewedDelegationDays = 2;
+// A delegation runs to the end of the next day, so one made just before midnight still lives.
+constexpr int kDelegationDays = 2;
 constexpr std::chrono::milliseconds kCoverTick{200};
 constexpr std::size_t kControlSocketsKept = 2;
 constexpr std::chrono::milliseconds kQuietBeforeChurn{1000};
@@ -788,7 +787,7 @@ void GatewayEndpoint::renewDelegation()
         return;
     }
     link_->send(gateway::encodeJson(FrameType::eEndpointDelegate, id_,
-        {{"keys", master_->issueTransient(kRenewedDelegationDays).privateBase64()}}));
+        {{"keys", master_->issueTransient(kDelegationDays).privateBase64()}}));
 }
 
 GatewayEndpoint::~GatewayEndpoint()
@@ -1925,7 +1924,7 @@ std::shared_ptr<EndpointBackend> GatewayRouter::createEndpoint(const EndpointCon
         ask["target"] = config.target;
     }
     if (config.keys.has_value()) {
-        ask["keys"] = config.keys->issueTransient(kFirstDelegationDays).privateBase64();
+        ask["keys"] = config.keys->issueTransient(kDelegationDays).privateBase64();
         nlohmann::json readers = nlohmann::json::array();
         for (const Bytes& reader : config.leaseSetReaders) {
             readers.push_back(leaseSetKeyBase64(reader));
