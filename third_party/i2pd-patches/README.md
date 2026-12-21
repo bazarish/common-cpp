@@ -115,3 +115,7 @@ file here.
   reads the user's `i2pd.conf` with it: a typo there must refuse the router, not exit
   the program around it, and the names let it refuse what only i2pd's daemon applies.
   Drop this patch if/when an equivalent is merged upstream.
+- `0010-libi2pd-cleanse-private-keys.patch` - `PrivateKeys` and `B33OfflineKeys` wipe
+  their private bytes with `OPENSSL_cleanse` when destroyed or overwritten, and the
+  blinded private key of an encrypted leaseset is wiped the same way instead of by a
+  `memset` the compiler may drop. Drop this patch if/when upstream wipes them.

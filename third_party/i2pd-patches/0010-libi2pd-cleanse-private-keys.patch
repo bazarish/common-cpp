@@ -1,0 +1,87 @@
+diff --git a/libi2pd/Identity.cpp b/libi2pd/Identity.cpp
+index 6be0da35..bbd0e45a 100644
+--- a/libi2pd/Identity.cpp
++++ b/libi2pd/Identity.cpp
+@@ -575,14 +575,37 @@ namespace data
+ 		return *this;
+ 	}
+ 
++	B33OfflineKeys& B33OfflineKeys::operator= (const B33OfflineKeys& other)
++	{
++		if (this != &other)
++		{
++			OPENSSL_cleanse (m_Buf.data (), m_Buf.size ());
++			m_Buf = other.m_Buf;
++		}
++		return *this;
++	}
++
++	B33OfflineKeys::~B33OfflineKeys ()
++	{
++		OPENSSL_cleanse (m_Buf.data (), m_Buf.size ());
++	}
++
++	PrivateKeys::~PrivateKeys ()
++	{
++		OPENSSL_cleanse (m_PrivateKey, sizeof (m_PrivateKey));
++		OPENSSL_cleanse (m_SigningPrivateKey.data (), m_SigningPrivateKey.size ());
++	}
++
+ 	PrivateKeys& PrivateKeys::operator=(const PrivateKeys& other)
+ 	{
++		if (this == &other) return *this;
+ 		m_Public = std::make_shared<IdentityEx>(*other.m_Public);
+ 		memcpy (m_PrivateKey, other.m_PrivateKey, 256); // 256
+ 		m_OfflineSignature = other.m_OfflineSignature;
+ 		m_TransientSignatureLen = other.m_TransientSignatureLen;
+ 		m_TransientSigningPrivateKeyLen = other.m_TransientSigningPrivateKeyLen;
+ 		m_B33OfflineKeys = other.m_B33OfflineKeys;
++		OPENSSL_cleanse (m_SigningPrivateKey.data (), m_SigningPrivateKey.size ());
+ 		m_SigningPrivateKey = other.m_SigningPrivateKey;
+ 		m_Signer = nullptr;
+ 		CreateSigner ();
+@@ -725,6 +748,7 @@ namespace data
+ 	void PrivateKeys::UpdateOfflineSignature (const PrivateKeys& other)
+ 	{
+ 		// same identity (m_Public): refresh only the transient material and the signer
++		OPENSSL_cleanse (m_SigningPrivateKey.data (), m_SigningPrivateKey.size ());
+ 		m_SigningPrivateKey = other.m_SigningPrivateKey;
+ 		m_OfflineSignature = other.m_OfflineSignature;
+ 		m_TransientSignatureLen = other.m_TransientSignatureLen;
+diff --git a/libi2pd/Identity.h b/libi2pd/Identity.h
+index 80d7263a..ec250e71 100644
+--- a/libi2pd/Identity.h
++++ b/libi2pd/Identity.h
+@@ -168,6 +168,10 @@ namespace data
+ 
+ 			size_t GetLen () const { return m_Buf.size (); };
+ 			const uint8_t * GetBuffer () const { return m_Buf.data (); };
++			B33OfflineKeys () = default;
++			B33OfflineKeys (const B33OfflineKeys&) = default;
++			B33OfflineKeys& operator= (const B33OfflineKeys& other);
++			~B33OfflineKeys ();
+ 			bool operator== (const B33OfflineKeys& other) const { return m_Buf == other.m_Buf; };
+ 			size_t FromBuffer (const uint8_t * buf, size_t len, const IdentHash& ident);
+ 			size_t ToBuffer (uint8_t * buf, size_t len) const;
+@@ -186,7 +190,7 @@ namespace data
+ 			PrivateKeys (const Keys& keys) { *this = keys; };
+ 			PrivateKeys& operator=(const Keys& keys);
+ 			PrivateKeys& operator=(const PrivateKeys& other);
+-			~PrivateKeys () = default;
++			~PrivateKeys ();
+ 
+ 			std::shared_ptr<const IdentityEx> GetPublic () const { return m_Public; };
+ 			const uint8_t * GetPrivateKey () const { return m_PrivateKey; };
+diff --git a/libi2pd/LeaseSet.cpp b/libi2pd/LeaseSet.cpp
+index f776a8b1..562b07bc 100644
+--- a/libi2pd/LeaseSet.cpp
++++ b/libi2pd/LeaseSet.cpp
+@@ -1008,7 +1008,7 @@ namespace data
+ 		{
+ 			publicKeyLen = blindedKey.BlindPrivateKey (keys.GetSigningPrivateKey (), date, blindedPriv, blindedPub);
+ 			blindedSigner.reset (i2p::data::PrivateKeys::CreateSigner (blindedKey.GetBlindedSigType (), blindedPriv));
+-			memset (blindedPriv, 0, sizeof (blindedPriv)); // it would give the destination's key away
++			OPENSSL_cleanse (blindedPriv, sizeof (blindedPriv)); // it would give the destination's key away
+ 		}
+ 		if (!publicKeyLen || (!blindedSigner && !offlineKeys.IsOfflineSignature ()))
+ 		{
