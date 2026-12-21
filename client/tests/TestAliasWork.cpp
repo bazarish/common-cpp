@@ -55,6 +55,7 @@ try {
             gate->changed.wait(lock, [&gate] { return gate->released; });
             return std::nullopt;
         };
+        link.freshPath = [] {};
         link.readHosts = {"registry-host"};
         link.root = registry::builtInRoot();
         link.floor = std::make_shared<registry::HeadFloor>(0, 0, [](std::uint64_t, std::uint64_t) {});

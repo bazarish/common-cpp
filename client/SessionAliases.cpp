@@ -251,6 +251,7 @@ Session::AliasWork::AliasWork(AliasHold hold)
         floor_ = session.registryFloor();
         privacy_ = tunnelPrivacy();
         accountLabel_ = session.accountLabel();
+        stop_ = session.registryStop_.get_token();
     });
 }
 
@@ -267,7 +268,7 @@ registry::RegistryLink Session::AliasWork::link() const
     if (registry_) {
         return registry_();
     }
-    return registryLinkOverI2p(readySharedI2pRouter(), privacy_, accountLabel_, floor_);
+    return registryLinkOverI2p(readySharedI2pRouter(), privacy_, accountLabel_, floor_, stop_);
 }
 
 registry::RegistryWallet& Session::AliasWork::wallet()
@@ -735,6 +736,7 @@ Session::AliasErrandContext Session::aliasErrandContext() const
     context.registryFloor = registryFloor();
     context.privacy = tunnelPrivacy();
     context.accountLabel = accountLabel();
+    context.stop = registryStop_.get_token();
     for (const AliasHolding& holding : aliasNames_) {
         context.names.push_back(AliasQuery{holding.alias, holding.word});
     }
@@ -753,7 +755,7 @@ Session::AliasErrandResult Session::runAliasErrand(const AliasErrandContext& con
             const registry::RegistryLink link = context.registry
                 ? context.registry()
                 : registryLinkOverI2p(
-                    readySharedI2pRouter(), context.privacy, context.accountLabel, context.registryFloor);
+                    readySharedI2pRouter(), context.privacy, context.accountLabel, context.registryFloor, context.stop);
             out.seen.push_back(seenOnRegistry(link, nameSeed, query, context.descriptor));
         }
         out.ok = true;

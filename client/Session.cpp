@@ -5411,6 +5411,11 @@ void Session::releaseI2pLinks()
     client_->releaseI2pLink();
 }
 
+void Session::stopRegistryWork()
+{
+    registryStop_.request_stop();
+}
+
 nlohmann::json Session::envelope(
     const std::string& type, const std::string& id, nlohmann::json payload) const
 {

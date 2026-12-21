@@ -676,6 +676,7 @@ public:
         std::string accountLabel;
         std::vector<AliasQuery> names;
         std::string descriptor;
+        std::stop_token stop;
     };
 
     struct AliasSeen {
@@ -936,6 +937,7 @@ public:
     void unsend(const std::string& e2eId);
 
     void releaseI2pLinks();
+    void stopRegistryWork();
 
     enum class CallState {
         eIdle,
@@ -1343,6 +1345,7 @@ private:
 
     std::unique_ptr<Client> client_;
     RegistryLinkMaker registryLinkMaker_;
+    std::stop_source registryStop_;
     bool walletRestored_ = false;
     std::vector<std::string> aliasGone_;
     std::map<std::string, std::int64_t> aliasOffered_;
@@ -1692,6 +1695,7 @@ private:
     std::shared_ptr<registry::HeadFloor> floor_;
     bazarish::i2p::Privacy privacy_ = bazarish::i2p::Privacy::eMax;
     std::string accountLabel_;
+    std::stop_token stop_;
     std::unique_ptr<registry::RegistryWallet> wallet_;
 };
 

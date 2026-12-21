@@ -59,6 +59,6 @@ std::optional<SiteReply> askSiteOverI2p(bazarish::i2p::Endpoint& endpoint, const
 std::shared_ptr<registry::HeadFloor> registryFloorIn(const std::filesystem::path& dir);
 
 registry::RegistryLink registryLinkOverI2p(bazarish::i2p::Router& router, bazarish::i2p::Privacy privacy,
-    const std::string& accountLabel, std::shared_ptr<registry::HeadFloor> floor);
+    const std::string& accountLabel, std::shared_ptr<registry::HeadFloor> floor, const std::stop_token& stop = {});
 
 }  // namespace bazarish::client

@@ -156,6 +156,9 @@ RegistryWallet::RegistryWallet(SecretBytes nameSeed, RegistryLink link, WalletSt
     if (!link_.floor) {
         throw std::invalid_argument("a registry link names the floor of the heads it takes");
     }
+    if (!link_.freshPath) {
+        throw std::invalid_argument("a registry link says how it starts an operation on a fresh path");
+    }
     const std::optional<Bytes> saved = store_.load();
     state_ = saved.has_value() ? parseCanonicalCbor(*saved) : emptyState();
     for (const char* const list : {"gifts", "removed"}) {
@@ -163,6 +166,18 @@ RegistryWallet::RegistryWallet(SecretBytes nameSeed, RegistryLink link, WalletSt
             state_[list] = json::array();
         }
     }
+}
+
+RegistryWallet::Operation::Operation(RegistryWallet& wallet) : wallet_(wallet), lock_(wallet.mutex_)
+{
+    if (wallet_.operationDepth_++ == 0) {
+        wallet_.link_.freshPath();
+    }
+}
+
+RegistryWallet::Operation::~Operation()
+{
+    --wallet_.operationDepth_;
 }
 
 void RegistryWallet::save()
@@ -360,7 +375,7 @@ json RegistryWallet::sendEntry(json& entry)
 
 DepositView RegistryWallet::openDeposit()
 {
-    const std::lock_guard lock(mutex_);
+    const Operation operation(*this);
     if (state_.at("deposits").size() >= kMaxDeposits) {
         throw RegistryRefused("LIMIT", "a wallet holds at most " + std::to_string(kMaxDeposits) + " deposits", nullptr);
     }
@@ -385,7 +400,7 @@ DepositView RegistryWallet::openDeposit()
 
 DepositView RegistryWallet::depositState(const Bytes& depositId)
 {
-    const std::lock_guard lock(mutex_);
+    const Operation operation(*this);
     for (const json& deposit : state_.at("deposits")) {
         if (!deposit.contains("depositId") || bytesOf(deposit.at("depositId")) != depositId) {
             continue;
@@ -401,7 +416,7 @@ DepositView RegistryWallet::depositState(const Bytes& depositId)
 
 std::vector<DepositView> RegistryWallet::deposits()
 {
-    const std::lock_guard lock(mutex_);
+    const Operation operation(*this);
     std::vector<DepositView> views;
     for (const json& deposit : state_.at("deposits")) {
         if (deposit.contains("depositId")) {
@@ -413,7 +428,7 @@ std::vector<DepositView> RegistryWallet::deposits()
 
 void RegistryWallet::removeDeposit(const Bytes& depositId)
 {
-    const std::lock_guard lock(mutex_);
+    const Operation operation(*this);
     const DepositView view = depositState(depositId);
     if (view.creditedMicroUsd != view.redeemedMicroUsd) {
         throw RegistryRefused("REFUSED", "the deposit still holds money", nullptr);
@@ -523,7 +538,7 @@ std::string xmrText(const std::uint64_t piconero)
 
 std::uint64_t RegistryWallet::redeem(const Bytes& depositId)
 {
-    const std::lock_guard lock(mutex_);
+    const Operation operation(*this);
     const DepositView view = depositState(depositId);
     const std::uint64_t fee = cellFeeDueUsd();
     const std::uint64_t taken = takeableUsd(view);
@@ -556,7 +571,7 @@ std::uint64_t RegistryWallet::cellFeeDueUsd() const
 
 DepositQuote RegistryWallet::quote(const Bytes& depositId)
 {
-    const std::lock_guard lock(mutex_);
+    const Operation operation(*this);
     for (const json& deposit : state_.at("deposits")) {
         if (!deposit.contains("depositId") || bytesOf(deposit.at("depositId")) != depositId) {
             continue;
@@ -738,7 +753,7 @@ void RegistryWallet::noteName(
 
 void RegistryWallet::buy(const AliasQuery& name, const std::uint64_t years)
 {
-    const std::lock_guard lock(mutex_);
+    const Operation operation(*this);
     if (!hasCell()) {
         throw RegistryRefused("NO_CELL", "the account's cell comes with its first deposit", nullptr);
     }
@@ -758,7 +773,7 @@ void RegistryWallet::buy(const AliasQuery& name, const std::uint64_t years)
 
 void RegistryWallet::renew(const AliasQuery& name, const std::uint64_t years)
 {
-    const std::lock_guard lock(mutex_);
+    const Operation operation(*this);
     const NameSlot slot = deriveSlot(name);
     const Leaf leaf = currentLeaf(slot);
     const std::uint32_t n = holderIndex(name, slot, leaf);
@@ -773,7 +788,7 @@ void RegistryWallet::renew(const AliasQuery& name, const std::uint64_t years)
 
 void RegistryWallet::bind(const AliasQuery& name, const std::optional<std::string>& descriptor)
 {
-    const std::lock_guard lock(mutex_);
+    const Operation operation(*this);
     const NameSlot slot = deriveSlot(name);
     const Leaf leaf = currentLeaf(slot);
     const std::uint32_t n = holderIndex(name, slot, leaf);
@@ -788,7 +803,7 @@ void RegistryWallet::bind(const AliasQuery& name, const std::optional<std::strin
 
 OwnerKey RegistryWallet::receivingKey(const AliasQuery& name)
 {
-    const std::lock_guard lock(mutex_);
+    const Operation operation(*this);
     const NameSlot slot = deriveSlot(name);
     const NameAnswer answer = resolveSlot(slot, link_.readHosts, link_.get, link_.root, link_.clock(), *link_.floor);
     return publicKeyOf(ownerIdentity(nameSeed_, slot.slot, nextIndex(name, slot, answer)));
@@ -796,7 +811,7 @@ OwnerKey RegistryWallet::receivingKey(const AliasQuery& name)
 
 Bytes RegistryWallet::offer(const AliasQuery& name, const OwnerKey& to, const std::uint64_t expiresAt)
 {
-    const std::lock_guard lock(mutex_);
+    const Operation operation(*this);
     const NameSlot slot = deriveSlot(name);
     const Leaf leaf = currentLeaf(slot);
     const Identity owner = ownerIdentity(nameSeed_, slot.slot, holderIndex(name, slot, leaf));
@@ -810,7 +825,7 @@ Bytes RegistryWallet::offer(const AliasQuery& name, const OwnerKey& to, const st
 
 void RegistryWallet::revokeOffer(const AliasQuery& name)
 {
-    const std::lock_guard lock(mutex_);
+    const Operation operation(*this);
     const NameSlot slot = deriveSlot(name);
     const Leaf leaf = currentLeaf(slot);
     if (!leaf.offer.has_value()) {
@@ -825,7 +840,7 @@ void RegistryWallet::revokeOffer(const AliasQuery& name)
 
 void RegistryWallet::accept(const AliasQuery& name, const Bytes& offerBytes)
 {
-    const std::lock_guard lock(mutex_);
+    const Operation operation(*this);
     if (!hasCell()) {
         throw RegistryRefused("NO_CELL", "the account's cell comes with its first deposit", nullptr);
     }
@@ -858,7 +873,7 @@ std::vector<HeldName> RegistryWallet::names() const
 
 std::size_t RegistryWallet::resumeOpen()
 {
-    const std::lock_guard lock(mutex_);
+    const Operation operation(*this);
     std::size_t settled = 0;
     for (json& entry : state_["journal"]) {
         if (!entry.at("open").get<bool>()) {
@@ -879,7 +894,7 @@ std::size_t RegistryWallet::resumeOpen()
 
 std::size_t RegistryWallet::refreshAgingTokens()
 {
-    const std::lock_guard lock(mutex_);
+    const Operation operation(*this);
     const std::size_t returned = returnExpiringGifts();
     const std::uint64_t now = link_.clock();
     std::vector<Bytes> aging;
@@ -909,7 +924,7 @@ std::size_t RegistryWallet::refreshAgingTokens()
 
 Bytes RegistryWallet::give(const std::uint64_t valueUsd)
 {
-    const std::lock_guard lock(mutex_);
+    const Operation operation(*this);
     if (valueUsd == 0) {
         throw RegistryRefused("REFUSED", "nothing to give", nullptr);
     }
@@ -980,7 +995,7 @@ std::uint64_t RegistryWallet::exchangeIn(const std::vector<std::pair<Bytes, std:
 
 std::uint64_t RegistryWallet::take(const Bytes& handed)
 {
-    const std::lock_guard lock(mutex_);
+    const Operation operation(*this);
     const json parsed = parseCanonicalCbor(handed);
     if (!parsed.is_object() || !parsed.contains("tokens") || !parsed.at("tokens").is_array()
         || parsed.at("tokens").empty()) {
@@ -1077,7 +1092,7 @@ Bytes RegistryWallet::giftCode(const Bytes& giftId) const
 
 std::uint64_t RegistryWallet::takeBack(const Bytes& giftId)
 {
-    const std::lock_guard lock(mutex_);
+    const Operation operation(*this);
     std::vector<std::pair<Bytes, std::uint64_t>> outgoing;
     for (const json& gift : state_.at("gifts")) {
         if (bytesOf(gift.at("giftId")) != giftId) {
@@ -1139,7 +1154,7 @@ std::optional<std::uint64_t> RegistryWallet::cellDueAt(const Bytes& saved)
 
 bool RegistryWallet::writeCellIfDue()
 {
-    const std::lock_guard lock(mutex_);
+    const Operation operation(*this);
     const std::optional<std::uint64_t> due = cellDueAt(canonicalCbor(state_));
     if (!due.has_value() || link_.clock() < *due) {
         return false;
@@ -1185,7 +1200,7 @@ void RegistryWallet::writeCell()
 
 std::uint64_t RegistryWallet::writeCellNow()
 {
-    const std::lock_guard lock(mutex_);
+    const Operation operation(*this);
     writeCell();
     return state_.at("cellWrittenAt").get<std::uint64_t>();
 }
@@ -1198,7 +1213,7 @@ std::uint64_t RegistryWallet::cellWrittenAt() const
 
 bool RegistryWallet::rereadCellFrom(const std::string& host, const std::uint64_t notBefore)
 {
-    const std::lock_guard lock(mutex_);
+    const Operation operation(*this);
     const CellKeys keys = cellKeys(nameSeed_);
     const CellAnswer answer = readCell(keys.cellId, {host}, link_.get, link_.root, link_.clock(), *link_.floor);
     if (!answer.cell.has_value()) {
@@ -1243,7 +1258,7 @@ bool RegistryWallet::rereadCell(const std::uint64_t notBefore)
 
 bool RegistryWallet::restoreFromCell()
 {
-    const std::lock_guard lock(mutex_);
+    const Operation operation(*this);
     const CellKeys keys = cellKeys(nameSeed_);
     const CellAnswer answer = readCell(keys.cellId, link_.readHosts, link_.get, link_.root, link_.clock(), *link_.floor);
     if (!answer.cell.has_value()) {

@@ -58,7 +58,8 @@ void sayStage(const FetchStage stage)
 std::shared_ptr<bazarish::i2p::Endpoint> takeThrowawayDest(bazarish::i2p::Router& router,
     const bazarish::i2p::Privacy privacy, const std::string& accountLabel,
     const std::string& target,
-    const char* const label = kContactLookupLabel)
+    const char* const label = kContactLookupLabel,
+    const std::stop_token& stop = {})
 {
     std::shared_ptr<bazarish::i2p::Endpoint> endpoint = acquireWarmDest(privacy);
     if (endpoint) {
@@ -74,7 +75,10 @@ std::shared_ptr<bazarish::i2p::Endpoint> takeThrowawayDest(bazarish::i2p::Router
     config.accountLabel = accountLabel;
     config.target = target;
     endpoint = router.createEndpoint(config);
-    if (!endpoint->waitReady(std::chrono::seconds(kOwnTunnelsSeconds))) {
+    if (!endpoint->waitReady(std::chrono::seconds(kOwnTunnelsSeconds), stop)) {
+        if (stop.stop_requested()) {
+            throw std::runtime_error("federation fetch: the work was stopped");
+        }
         throw LinkError(
             LinkFailure::eTunnelsBuilding, "federation fetch: this device has no I2P tunnels yet");
     }
@@ -298,6 +302,49 @@ std::optional<Bytes> askRegistryHost(bazarish::i2p::Endpoint& endpoint, const st
     return Bytes(response->body.begin(), response->body.end());
 }
 
+class RegistryPath {
+public:
+    RegistryPath(bazarish::i2p::Router& router, const bazarish::i2p::Privacy privacy, std::string accountLabel,
+        std::stop_token stop)
+        : router_(router), privacy_(privacy), accountLabel_(std::move(accountLabel)), stop_(std::move(stop))
+    {
+    }
+
+    std::shared_ptr<bazarish::i2p::Endpoint> endpoint()
+    {
+        const std::lock_guard<std::mutex> lock(mutex_);
+        if (!endpoint_) {
+            endpoint_ = takeThrowawayDest(router_, privacy_, accountLabel_, std::string(), kRegistryLabel, stop_);
+            if (stop_.stop_requested()) {
+                endpoint_->stop();
+            }
+        }
+        return endpoint_;
+    }
+
+    void fresh()
+    {
+        const std::lock_guard<std::mutex> lock(mutex_);
+        endpoint_.reset();
+    }
+
+    void stop()
+    {
+        const std::lock_guard<std::mutex> lock(mutex_);
+        if (endpoint_) {
+            endpoint_->stop();
+        }
+    }
+
+private:
+    bazarish::i2p::Router& router_;
+    const bazarish::i2p::Privacy privacy_;
+    const std::string accountLabel_;
+    const std::stop_token stop_;
+    std::mutex mutex_;
+    std::shared_ptr<bazarish::i2p::Endpoint> endpoint_;
+};
+
 std::optional<Bytes> askRegistryPeer(bazarish::i2p::Endpoint& endpoint, peer::Client& peers, const std::string& addressText,
     const std::string& method, const std::string& target, const Bytes& body)
 {
@@ -340,21 +387,22 @@ std::shared_ptr<registry::HeadFloor> registryFloorIn(const std::filesystem::path
 }
 
 registry::RegistryLink registryLinkOverI2p(bazarish::i2p::Router& router, const bazarish::i2p::Privacy privacy,
-    const std::string& accountLabel, std::shared_ptr<registry::HeadFloor> floor)
+    const std::string& accountLabel, std::shared_ptr<registry::HeadFloor> floor, const std::stop_token& stop)
 {
-    const std::shared_ptr<bazarish::i2p::Endpoint> reader
-        = takeThrowawayDest(router, privacy, accountLabel, std::string(), kRegistryLabel);
+    const auto path = std::make_shared<RegistryPath>(router, privacy, accountLabel, stop);
+    const auto pathStop
+        = std::make_shared<std::stop_callback<std::function<void()>>>(stop, std::function<void()>([path] { path->stop(); }));
     const auto cards = std::make_shared<peer::Client>(
         router.backend() == bazarish::i2p::Backend::eGateway ? peer::Padding::eBuckets : peer::Padding::eNone);
     registry::RegistryLink link;
-    link.get = [reader, cards](const std::string& address, const std::string& target) {
-        return askRegistryPeer(*reader, *cards, address, "GET", target, {});
+    link.get = [path, pathStop, cards](const std::string& address, const std::string& target) {
+        return askRegistryPeer(*path->endpoint(), *cards, address, "GET", target, {});
     };
-    link.postSealed = [&router, privacy, accountLabel, cards](const Bytes& sealed) {
-        const std::shared_ptr<bazarish::i2p::Endpoint> writer
-            = takeThrowawayDest(router, privacy, accountLabel, registry::kMasterAddress, kRegistryLabel);
-        return askRegistryPeer(*writer, *cards, registry::masterPeerAddress(), "POST", kRegistrySealedPath, sealed);
+    link.postSealed = [path, pathStop, cards](const Bytes& sealed) {
+        return askRegistryPeer(
+            *path->endpoint(), *cards, registry::masterPeerAddress(), "POST", kRegistrySealedPath, sealed);
     };
+    link.freshPath = [path] { path->fresh(); };
     link.readHosts = registry::builtInHosts();
     link.relayHosts.assign(std::begin(registry::kRelayAddresses), std::end(registry::kRelayAddresses));
     link.root = registry::builtInRoot();

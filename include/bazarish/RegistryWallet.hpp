@@ -21,6 +21,7 @@ struct RegistryLink {
     std::vector<std::string> readHosts;
     std::vector<std::string> relayHosts;
     std::function<std::optional<Bytes>(const Bytes& sealed)> postSealed;
+    std::function<void()> freshPath;
     OwnerKey root;
     std::shared_ptr<HeadFloor> floor;
     std::function<std::uint64_t()> clock;
@@ -119,6 +120,18 @@ public:
     static std::optional<std::uint64_t> cellDueAt(const Bytes& saved);
 
 private:
+    class Operation {
+    public:
+        explicit Operation(RegistryWallet& wallet);
+        ~Operation();
+        Operation(const Operation&) = delete;
+        Operation& operator=(const Operation&) = delete;
+
+    private:
+        RegistryWallet& wallet_;
+        const std::lock_guard<std::recursive_mutex> lock_;
+    };
+
     nlohmann::json ask(const std::string& op, const nlohmann::json& body);
     nlohmann::json runJournaled(const std::string& op, nlohmann::json body, const std::vector<Bytes>& inputs,
         const std::vector<std::uint64_t>& outputs);
@@ -150,6 +163,7 @@ private:
     nlohmann::json state_;
     std::optional<CheckedHead> head_;
     mutable std::recursive_mutex mutex_;
+    std::size_t operationDepth_ = 0;
 };
 
 std::vector<std::uint64_t> splitIntoDenominations(std::uint64_t valueUsd, std::vector<std::uint64_t> available);
