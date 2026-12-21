@@ -115,8 +115,3 @@ file here.
   reads the user's `i2pd.conf` with it: a typo there must refuse the router, not exit
   the program around it, and the names let it refuse what only i2pd's daemon applies.
   Drop this patch if/when an equivalent is merged upstream.
-- `0010-libi2pd-outgoing-stream-keeps-early-packets.patch` - an outgoing stream that gets
-  a follow-on packet before the reply SYN keeps it and waits for the resent SYN. Upstream
-  resets any stream after `SYN_TIMEOUT` (200 ms) there, so one lost reply SYN ended the
-  request with no bytes read. Incoming streams keep the 200 ms wait.
-  Drop this patch if/when an equivalent is merged upstream.
