@@ -122,6 +122,9 @@ constexpr std::size_t kPassPrefixChars = 12;
 constexpr char kStateClockKey[] = "state-clock";
 // A letter opens while its epoch key is kept; past that a replay cannot be read.
 constexpr const char* kI2pMasterAtKey = "i2p-master-at";
+const std::string kRoutingSlotPrefix = "routing:";
+constexpr unsigned char kFirstPrintableByte = 0x20;
+constexpr unsigned char kDeleteByte = 0x7f;
 constexpr std::int64_t kLetterMemoryMs = (kEpochSeconds + kEpochKeptAfterEndSeconds) * kMillisPerSecond;
 constexpr char kFormerServersRow[] = "former-servers";
 constexpr char kServerToFollowRow[] = "server-to-follow";
@@ -149,6 +152,12 @@ bool isAvatarPicture(const Bytes& data, const std::string& mime)
 {
     return (mime == "image/png" && opensWith(data, kPngSignature))
         || (mime == "image/jpeg" && opensWith(data, kJpegSignature));
+}
+
+bool isControlByte(const char c)
+{
+    const auto byte = static_cast<unsigned char>(c);
+    return byte < kFirstPrintableByte || byte == kDeleteByte;
 }
 
 }  // namespace
@@ -1626,6 +1635,9 @@ void Session::setDisplayName(const std::string& name)
     if (isBlank(name)) {
         throw std::invalid_argument("an account needs a name");
     }
+    if (std::any_of(name.begin(), name.end(), isControlByte)) {
+        throw std::invalid_argument("an account name holds no control characters");
+    }
     if (name.size() > kMaxAccountNameBytes) {
         throw std::invalid_argument("an account name may be at most "
             + std::to_string(kMaxAccountNameBytes) + " bytes");
@@ -2582,6 +2594,7 @@ bool acceptableStatus(const std::string_view text)
     return codePoints <= kStatusMaxChars;
 }
 
+
 std::string safeContactName(const std::string& proposed)
 {
     std::string folded;
@@ -2598,7 +2611,10 @@ std::string safeContactName(const std::string& proposed)
     for (char& c : reserved) {
         c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
     }
-    return trimmed == reserved ? kContactNamePrefix + proposed : proposed;
+    std::string shown;
+    std::copy_if(proposed.begin(), proposed.end(), std::back_inserter(shown),
+        [](const char c) { return !isControlByte(c); });
+    return trimmed == reserved ? kContactNamePrefix + shown : shown;
 }
 
 void Session::requireSwitchedOn() const
@@ -2984,6 +3000,9 @@ void Session::removeContact(const std::string& peerFingerprint)
     db_->erase("avatar-" + peerFingerprint);
     forgetSentFilesFor(peerFingerprint);
     persistContacts();
+    if (stateClock_.erase(kRoutingSlotPrefix + peerFingerprint) > 0) {
+        db_->putText(kStateClockKey, nlohmann::json(stateClock_).dump());
+    }
     if (botMenus_.forget(peerFingerprint)) {
         db_->putText("bot-menus", botMenus_.toJson().dump());
     }
@@ -5738,6 +5757,11 @@ std::vector<IncomingMessage> Session::takeIn(
                             noteWire(false, "item signed by another key", "dropped", {});
                             continue;
                         }
+                        if (claimed == fingerprint() && author.device == deviceId()) {
+                            bazarish::log::info("sync: a letter of this device came back to it, dropped");
+                            noteWire(false, "own letter", "dropped", {});
+                            continue;
+                        }
                         const LetterKey letter{claimed, author.device, body.value("id", std::string())};
                         if (db_->letterTaken(letter) || !lettersTaken.insert(letter).second) {
                             bazarish::log::info("sync: a letter taken before came again, dropped");
@@ -5793,6 +5817,17 @@ std::vector<IncomingMessage> Session::takeIn(
                         && (isBlocked(message.fromFingerprint) || (!known && !asking))) {
                         continue;
                     }
+                    if (!fromOurselves && !known && asking
+                        && static_cast<std::size_t>(std::count_if(contacts_.begin(), contacts_.end(),
+                               [this](const auto& held) {
+                                   return !held.second.issuedToThem && !bootstrapQueued(held.first);
+                               }))
+                            >= kMaxPendingContactRequests) {
+                        bazarish::log::info("sync: a contact request dropped: {} wait for an answer already",
+                            kMaxPendingContactRequests);
+                        noteWire(false, "contact request over the waiting limit", "dropped", {});
+                        continue;
+                    }
                     if (!fromOurselves && type != kTypeStory && storyHeld(message.e2eId)) {
                         bazarish::log::warn("{} from {} names the id of a story; dropped", type,
                             bazarish::log::redact(message.fromFingerprint));
@@ -5815,7 +5850,7 @@ std::vector<IncomingMessage> Session::takeIn(
 
                     if (body.contains("bootstrap")) {
                         Contact& peer = contacts_[message.fromFingerprint];
-                        if (newerState("routing:" + message.fromFingerprint, message.sentAt)) {
+                        if (newerState(kRoutingSlotPrefix + message.fromFingerprint, message.sentAt)) {
                             if (!introducedCert.empty()) {
                                 peer.devices.take({introducedCert}, std::nullopt);
                             }
@@ -5847,7 +5882,7 @@ std::vector<IncomingMessage> Session::takeIn(
                         reaskedPeers.insert(message.fromFingerprint);
                     }
 
-                    if (body.contains("group")) {
+                    if (body.contains("group") && known && sender->second.kind == AccountKind::eChat) {
                         message.group = groupBlockFromJson(body.at("group"));
                         message.author = body.value("author", std::string());
                         message.contactable = body.value("contactable", false);
@@ -6344,7 +6379,7 @@ std::vector<IncomingMessage> Session::takeIn(
                         message.contentType = type;
                         message.refId = body.at("infohash").get<std::string>();
                         if (!fromOurselves && torrents_ != nullptr) {
-                            torrents_->seedAsked(message.refId);
+                            torrents_->seedAsked(message.refId, message.fromFingerprint);
                         }
                     } else if (type == kTypePresenceSchedule) {
                         message.contentType = type;
@@ -7745,6 +7780,10 @@ bool Session::takeContactCard(
     const std::string& peerFingerprint, Contact& contact, const ContactCard& card, const Bytes& der)
 {
     if (!contact.card.empty() && card.issuedAt <= ContactCard::verify(contact.card).issuedAt) {
+        return false;
+    }
+    if (card.issuedAt > epochClock_() + kClockSkewSeconds) {
+        bazarish::log::warn("contact {} sent a card from the future, ignored", bazarish::log::redact(peerFingerprint));
         return false;
     }
     contact.devices.take({}, card.revocation);

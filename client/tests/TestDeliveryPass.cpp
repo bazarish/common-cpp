@@ -813,6 +813,10 @@ try {
         const fs::path earlyBundle = scratch / "bz-pass-early.bundle";
         fs::remove(earlyBundle);
         alice->exportAccount(earlyBundle, "bundle-password");
+        const fs::path otherDeviceDir = scratch / "bz-pass-other-device.db";
+        fs::remove(otherDeviceDir);
+        Session::importAccount(earlyBundle, otherDeviceDir, "bundle-password");
+        const DeviceCredential otherDevice = deviceOf(otherDeviceDir);
         {
             std::lock_guard<std::mutex> lock(m.mu);
             m.destFor[alice->fingerprint()] = "dlkbeyqjykssca6o7qlbwgq4fr2hry7kw2ursn2sh3lt3acox6gqaaaa.b32.i2p";
@@ -1523,11 +1527,34 @@ try {
         }
 
         {
+            const fs::path gDir = scratch / "bz-pass-group";
+            fs::remove(gDir);
+            const std::unique_ptr<Session> group = Session::create(gDir, AccountKind::eChat, endpoint, std::string{});
+            {
+                std::lock_guard<std::mutex> lock(m.mu);
+                m.destFor[group->fingerprint()] = "klkbeyqjykssca6o7qlbwgq4fr2hry7kw2ursn2sh3lt3acox6gqaaaa.b32.i2p";
+            }
+            group->registerAccount();
+            group->setFetchTransport(directDial);
+            group->setOutboundLinks(courierFor());
+            addByInvite(*bob, group->inviteUri(), "join");
+            CHECK(testutil::waitFor([&]() {
+                group->sync();
+                return group->contactIsPending(bob->fingerprint());
+            }));
+            group->acceptContactRequest(bob->fingerprint());
+            std::set<std::string> welcome;
+            CHECK(testutil::waitFor([&]() {
+                for (const IncomingMessage& item : bob->sync()) {
+                    welcome.insert(item.contentType);
+                }
+                return welcome.contains("contact.accept") && welcome.contains("account.card");
+            }));
             constexpr std::int64_t kCrowd = 2500;
             constexpr std::int64_t kMembers = 7;
             constexpr std::int64_t kBlockAt = 1234;
             constexpr std::int64_t kPostSentAt = 1111;
-            alice->setGroupBlockSource([&](const std::string& peer) {
+            group->setGroupBlockSource([&](const std::string& peer) {
                 CHECK(peer == bob->fingerprint());
                 return GroupBlock{GroupKind::eChannel, kMembers, false, true, kBlockAt};
             });
@@ -1563,7 +1590,7 @@ try {
             widest.members.names.assign(
                 kMaxMemberNamesPerLetter, std::string(kMaxGroupNameBytes, 'n'));
             widest.members.you.clear();
-            CHECK(alice->relayFitter()({widest}) == 1);
+            CHECK(group->relayFitter()({widest}) == 1);
             RelayedPost widestFile = post;
             widestFile.type = kTypeFile;
             widestFile.id = std::string(kMaxMessageIdBytes, 'i');
@@ -1574,17 +1601,17 @@ try {
             widestFile.mediaName = std::string(kMaxMediaNameBytes, 'f');
             widestFile.mime = std::string(kMaxMediaMimeBytes, 'm');
             widestFile.sentAt = std::numeric_limits<std::int64_t>::max();
-            CHECK(alice->relayFitter()({widestFile}) == 1);
+            CHECK(group->relayFitter()({widestFile}) == 1);
             RelayedPost file = post;
             file.type = kTypeFile;
             file.id = "group-file-1";
             file.media = Bytes{'n', 'o', 't', 'e', 's'};
             file.mediaName = "notes.txt";
             file.mime = "text/plain";
-            CHECK(alice->relayFitter()({post, hostPost, counts, roster, file}) == 5);
-            alice->relayPosts(bob->fingerprint(), {post, hostPost, counts, roster, file});
-            alice->sendGroupState(bob->fingerprint());
-            alice->sendMessage(bob->fingerprint(), "plain");
+            CHECK(group->relayFitter()({post, hostPost, counts, roster, file}) == 5);
+            group->relayPosts(bob->fingerprint(), {post, hostPost, counts, roster, file});
+            group->sendGroupState(bob->fingerprint());
+            group->sendMessage(bob->fingerprint(), "plain");
 
             std::map<std::string, IncomingMessage> seen;
             std::vector<std::string> order;
@@ -1607,10 +1634,10 @@ try {
             CHECK(list->names == (std::vector<std::string>{"Ann", "Bob Two"}));
             CHECK(list->total == 2 && list->part == 1 && list->parts == 1);
             CHECK(list->you == "Bob Two");
-            bob->askGroupMembers(alice->fingerprint());
+            bob->askGroupMembers(group->fingerprint());
             bool asked = false;
             CHECK(testutil::waitFor([&]() {
-                for (const IncomingMessage& item : alice->sync()) {
+                for (const IncomingMessage& item : group->sync()) {
                     asked = asked || item.contentType == "group.members.ask";
                 }
                 return asked;
@@ -1646,11 +1673,11 @@ try {
             oversized.media = Bytes(kMaxMessagePayloadBytes, 0);
             oversized.mediaName = "big.png";
             oversized.mime = "image/png";
-            CHECK(alice->relayFitter()({oversized}) == 0);
-            CHECK(alice->relayFitter()({post, oversized, hostPost}) == 1);
+            CHECK(group->relayFitter()({oversized}) == 0);
+            CHECK(group->relayFitter()({post, oversized, hostPost}) == 1);
             RelayedPost third = oversized;
             third.media = Bytes(kMaxMessagePayloadBytes / 3, 0);
-            CHECK(alice->relayFitter()({third, third, third, post}) == 2);
+            CHECK(group->relayFitter()({third, third, third, post}) == 2);
 
             RelayedPost again = post;
             again.id = "group-post-3";
@@ -1658,8 +1685,8 @@ try {
             RelayedPost later = post;
             later.id = "group-post-4";
             later.text = "only in the longer one";
-            alice->relayPosts(bob->fingerprint(), {post, again});
-            alice->relayPosts(bob->fingerprint(), {post, again, later});
+            group->relayPosts(bob->fingerprint(), {post, again});
+            group->relayPosts(bob->fingerprint(), {post, again, later});
             bool sawLater = false;
             CHECK(testutil::waitFor([&]() {
                 for (const IncomingMessage& item : bob->sync()) {
@@ -1669,7 +1696,7 @@ try {
             }));
             CHECK(sawLater);
 
-            alice->setGroupBlockSource([](const std::string&) {
+            group->setGroupBlockSource([](const std::string&) {
                 return GroupBlock{GroupKind::eGroup, kCrowd, true, false, kBlockAt};
             });
             std::vector<std::string> crowd;
@@ -1699,9 +1726,9 @@ try {
             }
             std::size_t envelopes = 0;
             for (std::vector<RelayedPost> left = letters; !left.empty(); ++envelopes) {
-                const std::size_t fits = alice->relayFitter()(left);
+                const std::size_t fits = group->relayFitter()(left);
                 CHECK(fits > 0);
-                alice->relayPosts(bob->fingerprint(),
+                group->relayPosts(bob->fingerprint(),
                     std::vector<RelayedPost>(left.begin(), left.begin() + static_cast<std::ptrdiff_t>(fits)));
                 left.erase(left.begin(), left.begin() + static_cast<std::ptrdiff_t>(fits));
             }
@@ -1727,13 +1754,29 @@ try {
             }
             std::vector<std::string> sorted = crowd;
             std::sort(sorted.begin(), sorted.end());
-            CHECK(listStore.memberListState(alice->fingerprint()) == MemberListState::eHeld);
-            CHECK(listStore.groupMembers(alice->fingerprint()) == sorted);
-            CHECK(listStore.groupContactable(alice->fingerprint()) == sorted);
-            CHECK(listStore.ownGroupName(alice->fingerprint()) == crowd.front());
+            CHECK(listStore.memberListState(group->fingerprint()) == MemberListState::eHeld);
+            CHECK(listStore.groupMembers(group->fingerprint()) == sorted);
+            CHECK(listStore.groupContactable(group->fingerprint()) == sorted);
+            CHECK(listStore.ownGroupName(group->fingerprint()) == crowd.front());
 
+            alice->setGroupBlockSource([](const std::string&) {
+                return GroupBlock{GroupKind::eGroup, kMembers, true, false, kBlockAt};
+            });
+            alice->sendMessage(bob->fingerprint(), "not a group");
             alice->setGroupBlockSource({});
-            alice->sendMessage(bob->fingerprint(), "no longer a group");
+            bool fromPerson = false;
+            CHECK(testutil::waitFor([&]() {
+                for (const IncomingMessage& item : bob->sync()) {
+                    if (item.text == "not a group") {
+                        fromPerson = true;
+                        CHECK(!item.group.has_value());
+                    }
+                }
+                return fromPerson;
+            }));
+
+            group->setGroupBlockSource({});
+            group->sendMessage(bob->fingerprint(), "no longer a group");
             bool plain = false;
             CHECK(testutil::waitFor([&]() {
                 for (const IncomingMessage& item : bob->sync()) {
@@ -1777,7 +1820,7 @@ try {
                     }},
             };
             {
-                signAuthorship(saved, aliceIdentity, /*withCert=*/false, alice->fingerprint());
+                signAuthorship(saved, otherDevice, /*withCert=*/true, alice->fingerprint());
                 std::lock_guard<std::mutex> lock(m.mu);
                 m.mailbox[alice->fingerprint()].push_back({"saved-echo", "device",
                     sealToEpoch(padToLadder(nlohmann::json::to_cbor(nlohmann::json::array({saved}))),
@@ -1788,10 +1831,24 @@ try {
                 if (item.fromFingerprint == alice->fingerprint() && item.text == "note to self") {
                     sawSaved = true;
                     CHECK(item.sentByUs);
-                    CHECK(item.fromDevice == aliceIdentity.device());
+                    CHECK(item.fromDevice == otherDevice.device());
                 }
             }
             CHECK(sawSaved);
+            saved["id"] = "saved-2";
+            saved["message"]["id"] = "kept-2";
+            saved["message"]["text"] = "own echo";
+            saved.erase(kAuthorshipField);
+            {
+                signAuthorship(saved, aliceIdentity, /*withCert=*/false, alice->fingerprint());
+                std::lock_guard<std::mutex> lock(m.mu);
+                m.mailbox[alice->fingerprint()].push_back({"saved-own", "device",
+                    sealToEpoch(padToLadder(nlohmann::json::to_cbor(nlohmann::json::array({saved}))),
+                        alice->ownEpochs().front())});
+            }
+            for (const IncomingMessage& item : alice->sync()) {
+                CHECK(item.text != "own echo");
+            }
 
             const fs::path tooBig = scratch / "bz-pass-saved-big.bin";
             std::ofstream(tooBig, std::ios::binary) << std::string(kMaxMediaBytes + 1, 'b');
@@ -2799,7 +2856,7 @@ try {
 
         {
             const auto fromAnotherDevice = [&](nlohmann::json notice) {
-                signAuthorship(notice, aliceIdentity, /*withCert=*/false, alice->fingerprint());
+                signAuthorship(notice, otherDevice, /*withCert=*/true, alice->fingerprint());
                 std::lock_guard<std::mutex> lock(m.mu);
                 m.mailbox[alice->fingerprint()].push_back({"self-" + notice.at("id").get<std::string>()
                         + "-" + std::to_string(m.nextId++),
