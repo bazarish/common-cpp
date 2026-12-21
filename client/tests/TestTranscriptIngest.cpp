@@ -532,6 +532,11 @@ try {
             }
         }
         CHECK(noted);
+        IncomingMessage overNote = incoming(kTypeEdit, "over-note", composedAt + 1);
+        overNote.refId = "sealed-elsewhere";
+        overNote.text = "forged";
+        CHECK(ingest.takeIn(overNote));
+        CHECK(store.messageById(store.idForKey(kPeer, "sealed-elsewhere", false)).text == "unreadable");
 
         IncomingMessage theirs = incoming(kTypeText, "theirs", composedAt + 2);
         theirs.fromDevice = kPeerDevice;
