@@ -117,6 +117,7 @@ private:
     bool readStored(const Held& held, std::uint64_t offset, Bytes& out) const;
     bool writeStored(const Held& held, std::uint64_t offset, Bytes data) const;
     void post(std::function<void()> work);
+    bool storageBacklogged();
     void work();
 
     const GatewayCalls calls_;

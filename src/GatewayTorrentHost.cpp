@@ -23,6 +23,8 @@ namespace {
 using Ranges = std::map<std::uint64_t, std::uint64_t>;
 
 constexpr unsigned kBitsPerByte = 8;
+constexpr std::size_t kMaxQueuedStorageBytes = 64 * 1024 * 1024;
+constexpr std::size_t kMaxQueuedStorageWork = kMaxQueuedStorageBytes / gateway::kStorageChunkBytes;
 // A BitTorrent bitfield names its first piece by the high bit of the first byte.
 constexpr std::uint8_t kFirstPieceBit = 0x80;
 
@@ -848,6 +850,10 @@ bool GatewayTorrentHost::writeStored(const Held& held, const std::uint64_t offse
 
 void GatewayTorrentHost::tookStorageRead(const gateway::Frame& frame)
 {
+    if (storageBacklogged()) {
+        calls_.send(gateway::encodeJson(gateway::FrameType::eStorageDone, frame.ref, {{"fault", gateway::kStorageFaultMissing}}));
+        return;
+    }
     post([this, frame]() {
         const nlohmann::json body = gateway::bodyJson(frame);
         const TorrentHash hash = torrentHashFromText(body.at("infohash").get<std::string>());
@@ -876,6 +882,10 @@ void GatewayTorrentHost::tookStorageRead(const gateway::Frame& frame)
 
 void GatewayTorrentHost::tookStorageWrite(const gateway::Frame& frame)
 {
+    if (storageBacklogged()) {
+        calls_.send(gateway::encodeJson(gateway::FrameType::eStorageDone, frame.ref, {{"fault", gateway::kStorageFaultUnwritable}}));
+        return;
+    }
     post([this, frame]() {
         gateway::StorageWrite write = gateway::decodeStorageWrite(frame);
         const std::uint64_t size = write.data.size();
@@ -902,6 +912,16 @@ void GatewayTorrentHost::tookStorageWrite(const gateway::Frame& frame)
         calls_.send(gateway::encodeJson(gateway::FrameType::eStorageDone, frame.ref,
             written ? nlohmann::json::object() : nlohmann::json{{"fault", gateway::kStorageFaultUnwritable}}));
     });
+}
+
+bool GatewayTorrentHost::storageBacklogged()
+{
+    const std::lock_guard<std::mutex> lock(queueMutex_);
+    if (queue_.size() < kMaxQueuedStorageWork) {
+        return false;
+    }
+    bazarish::log::warn("i2p: the gateway asked for more storage work than {} at once; refused", kMaxQueuedStorageWork);
+    return true;
 }
 
 void GatewayTorrentHost::post(std::function<void()> work)
