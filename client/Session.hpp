@@ -1638,6 +1638,8 @@ private:
     Bytes i2pTransient_;
 
     void persistI2pBlob(const std::string& filename, const Bytes& blob) const;
+    bool newerI2pMaster(const nlohmann::json& letter) const;
+    void noteI2pMasterAt(std::int64_t atMs);
 };
 
 // One work at a time per account: two wallets over one stored row lose each other's saves.

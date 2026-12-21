@@ -121,6 +121,7 @@ constexpr std::size_t kPassPrefixChars = 12;
 
 constexpr char kStateClockKey[] = "state-clock";
 // A letter opens while its epoch key is kept; past that a replay cannot be read.
+constexpr const char* kI2pMasterAtKey = "i2p-master-at";
 constexpr std::int64_t kLetterMemoryMs = (kEpochSeconds + kEpochKeptAfterEndSeconds) * kMillisPerSecond;
 constexpr char kFormerServersRow[] = "former-servers";
 constexpr char kServerToFollowRow[] = "server-to-follow";
@@ -2267,6 +2268,17 @@ void Session::persistI2pBlob(const std::string& name, const Bytes& blob) const
     persistSealedBlob(name, blob);
 }
 
+bool Session::newerI2pMaster(const nlohmann::json& letter) const
+{
+    const std::string kept = db_->text(kI2pMasterAtKey);
+    return letter.at("sentAt").get<std::int64_t>() > (kept.empty() ? 0 : std::stoll(kept));
+}
+
+void Session::noteI2pMasterAt(const std::int64_t atMs)
+{
+    db_->putText(kI2pMasterAtKey, std::to_string(atMs));
+}
+
 std::string Session::ensureI2pDestination()
 {
     if (i2pMaster_.empty()) {
@@ -2274,6 +2286,7 @@ std::string Session::ensureI2pDestination()
         i2pMaster_ = master.privateKeys;
         i2pAddress_ = master.host;
         persistI2pBlob("i2p-master", i2pMaster_);
+        noteI2pMasterAt(nowMillis());
         issueAddressKeys();
     }
     return i2pAddress_;
@@ -2318,6 +2331,7 @@ std::string Session::loadI2pDestination(const Bytes& privateKeysDat)
     i2pMaster_ = master.privateKeys;
     i2pAddress_ = master.host;
     persistI2pBlob("i2p-master", i2pMaster_);
+    noteI2pMasterAt(nowMillis());
     issueAddressKeys();
     return i2pAddress_;
 }
@@ -2363,7 +2377,7 @@ bool Session::adoptI2pMasterFromOwnMailbox(const std::string& wantedHost)
                     || body.value("from", std::string()) != fingerprint()) {
                     continue;
                 }
-                if (authorOf(body, ownBook_, fingerprint()).account != fingerprint()) {
+                if (authorOf(body, ownBook_, fingerprint()).account != fingerprint() || !newerI2pMaster(body)) {
                     continue;
                 }
                 const Bytes master = fromBase64(body.at("i2pMaster").get<std::string>());
@@ -2371,6 +2385,7 @@ bool Session::adoptI2pMasterFromOwnMailbox(const std::string& wantedHost)
                     continue;
                 }
                 replaceI2pMaster(master, secretText(body.at("addressSealing")));
+                noteI2pMasterAt(body.at("sentAt").get<std::int64_t>());
                 log::info("adopted this account's address from another of its devices");
                 return true;
             }
@@ -5026,6 +5041,7 @@ void Session::replaceOwnAddress()
     i2pMaster_ = master.privateKeys;
     i2pAddress_ = master.host;
     persistI2pBlob("i2p-master", i2pMaster_);
+    noteI2pMasterAt(nowMillis());
     issueAddressKeys();
     const std::int64_t expires = renewI2pTransient(static_cast<int>(delegationDays_));
     DestinationInfo serving
@@ -6066,20 +6082,26 @@ std::vector<IncomingMessage> Session::takeIn(
                         }
                     } else if (type == "device.i2p-master") {
                         message.contentType = type;
-                        if (message.fromFingerprint == fingerprint()) {
+                        if (message.fromFingerprint == fingerprint() && !newerI2pMaster(body)) {
+                            log::info("ignoring an address letter no newer than the one this device holds");
+                        } else if (message.fromFingerprint == fingerprint()) {
                             try {
                                 const Bytes master
                                     = fromBase64(body.at("i2pMaster").get<std::string>());
                                 const SecretBytes sealingPem
                                     = secretText(body.at("addressSealing"));
+                                const std::int64_t sentAt = body.at("sentAt").get<std::int64_t>();
                                 if (i2pMaster_.empty()) {
                                     replaceI2pMaster(master, sealingPem);
+                                    noteI2pMasterAt(sentAt);
                                 } else if (master == i2pMaster_) {
                                     adoptAddressKeys(sealingPem);
+                                    noteI2pMasterAt(sentAt);
                                 } else {
                                     const std::string offered = i2pRoutingHost(master);
                                     if (client_->myDestination().dest == offered) {
                                         replaceI2pMaster(master, sealingPem);
+                                        noteI2pMasterAt(sentAt);
                                         log::info("this account's address is now {}", offered);
                                     } else {
                                         log::info("ignoring an address another device sent: the "
