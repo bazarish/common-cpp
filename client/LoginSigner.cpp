@@ -21,6 +21,19 @@ namespace {
 
 constexpr std::size_t kMaxServerAnswerBytes = 256 * 1024 * 1024;
 
+// A restarted host left the leases held here; without a new lookup they are used until they expire.
+void lookUpAgain(bazarish::i2p::Router& router, const bazarish::i2p::Endpoint& link, const std::string& host)
+{
+    if (!router.capabilities().leaseSetRefresh || link.lost()) {
+        return;
+    }
+    try {
+        (void)router.refreshLeaseSet(link.routingHost(), host);
+    } catch (const std::exception& error) {
+        log::info("the lease set of {} was not looked up: {}", log::redact(host), error.what());
+    }
+}
+
 }  // namespace
 
 LoginSigner::LoginSigner(Identity identity, std::string accountLabel, std::filesystem::path i2pDataDir)
@@ -135,10 +148,13 @@ std::optional<SiteReply> LoginSigner::askServer(const std::string& address, cons
         identity_, host.fingerprint, static_cast<std::int64_t>(std::time(nullptr)), method, target, bytes);
     request.headers.insert(signedHeaders.begin(), signedHeaders.end());
     request.contentType = contentType;
-    const peer::RawAsk raw = [&link](const std::string& to, const std::string& rawMethod, const std::string& path,
+    const peer::RawAsk raw = [&link, &router](const std::string& to, const std::string& rawMethod, const std::string& path,
                                  const Bytes& rawBody) -> std::optional<Bytes> {
         const std::optional<SiteReply> reply = askSiteOverI2p(*link, to, rawMethod, path, {},
             std::string(rawBody.begin(), rawBody.end()), kMaxServerAnswerBytes);
+        if (!reply.has_value()) {
+            lookUpAgain(router, *link, to);
+        }
         if (!reply.has_value() || !answeredWell(reply->status)) {
             return std::nullopt;
         }
