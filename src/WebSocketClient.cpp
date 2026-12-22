@@ -593,9 +593,15 @@ template <class Start>
 boost::system::error_code awaited(asio::io_context& loop, Start&& start)
 {
     boost::system::error_code result;
-    start([&result](const boost::system::error_code& error, auto&&...) { result = error; });
+    bool done = false;
+    start([&result, &done](const boost::system::error_code& error, auto&&...) {
+        result = error;
+        done = true;
+    });
     loop.restart();
-    loop.run();
+    // Beast leaves the handshake timer armed after a refusal: run() would sit it out.
+    while (!done && loop.run_one() != 0) {
+    }
     return result;
 }
 

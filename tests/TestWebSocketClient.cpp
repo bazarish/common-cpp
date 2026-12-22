@@ -30,6 +30,8 @@ constexpr int kDeadlineSeconds = 1;
 constexpr int kPatienceSeconds = 10;
 constexpr const char* kAnswerPath = "/answer";
 constexpr int kKeptRounds = 3;
+constexpr const char* kUnknownPath = "/nothing";
+constexpr int kPromptSeconds = 3;
 
 class MuteListener {
 public:
@@ -209,6 +211,27 @@ try {
                 lock, std::chrono::seconds(kPatienceSeconds), [&]() { return echoed; }));
         }
         dialled.socket->close();
+        server.stop();
+    }
+
+    {
+        Server::Options options;
+        options.port = 0;
+        Server server(options);
+        SocketRoutes routes;
+        routes.subprotocol = kProtocol;
+        server.upgrade(kPath, routes);
+        SocketDial dial = dialTo(server.start());
+        dial.path = kUnknownPath;
+        dial.connectTimeout = std::chrono::seconds(kPatienceSeconds);
+        SocketDialResult refused;
+        const int took = secondsTaken([&]() {
+            refused = openSocket(
+                dial, [](const SocketPtr&, const std::vector<unsigned char>&) {}, [](const SocketPtr&) {});
+        });
+        CHECK(refused.socket == nullptr);
+        CHECK(!refused.error.empty());
+        CHECK(took < kPromptSeconds);
         server.stop();
     }
 
