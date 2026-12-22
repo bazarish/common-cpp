@@ -272,5 +272,6 @@ std::string leaseSetKeyBase64(const Bytes& raw);
 Bytes issueTransientBlob(const Bytes& master, int days);
 std::optional<std::int64_t> offlineExpires(const Bytes& blob);
 bool b33OfflineKeysCover(const Bytes& blob, std::int64_t fromUnix, std::int64_t untilUnix);
+bool signsAsIdentity(const Bytes& blob);
 
 }  // namespace bazarish::i2p::backend

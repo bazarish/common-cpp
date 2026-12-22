@@ -195,6 +195,11 @@ std::string Keys::publicBase64() const
         toBase64(Bytes(impl_->blob.begin(), impl_->blob.begin() + identity)));
 }
 
+bool Keys::signsAsIdentity() const
+{
+    return backend::signsAsIdentity(impl_->blob);
+}
+
 bool Keys::isOffline() const
 {
     return backend::offlineExpires(impl_->blob).has_value();

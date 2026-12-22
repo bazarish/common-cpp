@@ -2065,6 +2065,27 @@ std::optional<std::int64_t> offlineExpires(const Bytes& blob)
     return static_cast<std::int64_t>(bufbe32toh(signature.data()));
 }
 
+bool signsAsIdentity(const Bytes& blob)
+{
+    constexpr std::size_t kProbeBytes = 32;
+    const i2pd::data::PrivateKeys keys = parseKeys(blob);
+    const Bytes probe = randomBytes(kProbeBytes);
+    Bytes signature(keys.GetSignatureLen());
+    keys.Sign(probe.data(), static_cast<int>(probe.size()), signature.data());
+    const std::shared_ptr<const i2pd::data::IdentityEx> identity = keys.GetPublic();
+    if (!keys.IsOfflineSignature()) {
+        return identity->Verify(probe.data(), probe.size(), signature.data());
+    }
+    // ProcessOfflineSignature reads the block from inside a longer buffer: one byte must follow it.
+    Bytes framed = keys.GetOfflineSignature();
+    framed.push_back(0);
+    std::size_t offset = 0;
+    const std::shared_ptr<i2pd::crypto::Verifier> transient
+        = i2pd::data::ProcessOfflineSignature(identity, framed.data(), framed.size(), offset);
+    return transient != nullptr && offset + 1 == framed.size()
+        && transient->Verify(probe.data(), probe.size(), signature.data());
+}
+
 bool b33OfflineKeysCover(const Bytes& blob, const std::int64_t fromUnix, const std::int64_t untilUnix)
 {
     const i2pd::data::PrivateKeys keys = parseKeys(blob);

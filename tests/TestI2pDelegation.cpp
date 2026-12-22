@@ -18,6 +18,15 @@ constexpr int kTermDays = 3;
 constexpr int kLongTermDays = 30;
 constexpr std::int64_t kSecondsPerDay = 24 * 60 * 60;
 constexpr std::int64_t kInsideLapseSeconds = 30;
+constexpr std::size_t kPrivateKeyBytes = 2 * 32;
+
+i2p::Keys strangerUnder(const i2p::Keys& owner, const Bytes& stranger)
+{
+    const Bytes own = owner.blob();
+    Bytes forged(own.begin(), own.end() - static_cast<std::ptrdiff_t>(kPrivateKeyBytes));
+    forged.insert(forged.end(), stranger.begin() + static_cast<std::ptrdiff_t>(forged.size()), stranger.end());
+    return i2p::Keys::fromBlob(forged);
+}
 
 i2p::Keys todayOnly(const i2p::Keys& master)
 {
@@ -61,6 +70,14 @@ try {
     const i2p::Keys renewed = master.issueTransient(kTermDays);
     CHECK(renewed.blob() != delegation.blob());
     CHECK(renewed.publicBase64() == master.publicBase64());
+
+    const i2p::Keys stranger = i2p::Keys::generate();
+    CHECK(master.signsAsIdentity());
+    CHECK(delegation.signsAsIdentity());
+    const i2p::Keys borrowed = strangerUnder(master, stranger.blob());
+    CHECK(borrowed.publicBase64() == master.publicBase64());
+    CHECK(!borrowed.signsAsIdentity());
+    CHECK_THROWS(strangerUnder(master, stranger.issueTransient(kTermDays).blob()).signsAsIdentity());
 
     CHECK_THROWS(delegation.issueTransient(kTermDays));
     CHECK_THROWS(master.issueTransient(0));

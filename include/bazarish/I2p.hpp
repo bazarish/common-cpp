@@ -72,6 +72,7 @@ public:
     bool isOffline() const;
     std::int64_t transientExpires() const;
     bool b33OfflineKeysCover(std::int64_t fromUnix, std::int64_t untilUnix) const;
+    bool signsAsIdentity() const;
 
     Keys issueTransient(int days) const;
 
