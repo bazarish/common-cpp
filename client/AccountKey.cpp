@@ -45,7 +45,11 @@ constexpr std::uint32_t kLanes = 1;
 constexpr std::size_t kSidecarBytes = sizeof kMagic + 2 * sizeof(std::uint32_t) + kSaltBytes
     + kNonceBytes + kKeyBytes + kTagBytes;
 
+#if defined(__ANDROID__)
+constexpr std::uint32_t kMaxMemoryKiB = 256 * 1024;
+#else
 constexpr std::uint32_t kMaxMemoryKiB = 1024 * 1024;
+#endif
 constexpr std::uint32_t kMaxPasses = 16;
 
 constexpr char kBackupMagic[4] = {'B', 'Z', 'E', '1'};
