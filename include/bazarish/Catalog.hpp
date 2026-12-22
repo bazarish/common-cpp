@@ -42,6 +42,11 @@ public:
     using std::runtime_error::runtime_error;
 };
 
+class EarlyListing : public std::runtime_error {
+public:
+    using std::runtime_error::runtime_error;
+};
+
 enum class Kind { eBot, eGroup };
 
 std::string kindName(Kind kind);

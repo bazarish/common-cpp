@@ -58,11 +58,23 @@ void checkRanking()
     CHECK(hits[2].listing.fingerprint == second.root.fingerprint());
 }
 
+constexpr std::size_t kB32Label = 52;
+constexpr std::size_t kBase32Letters = 26;
+
+std::string b32Host(const char first, const std::size_t second = 0)
+{
+    std::string label(kB32Label, 'q');
+    label[0] = first;
+    label[1] = static_cast<char>('a' + second);
+    return label + ".b32.i2p";
+}
+
 void checkKnown()
 {
-    const std::string a = "aaaa.b32.i2p#" + Account(kFirstAccount).root.fingerprint();
-    const std::string b = "bbbb.b32.i2p#" + Account(kSecondAccount).root.fingerprint();
-    std::vector<KnownNode> known = client::keepKnown({}, {a, a, "not an address", b});
+    const std::string a = b32Host('a') + "#" + Account(kFirstAccount).root.fingerprint();
+    const std::string b = b32Host('b') + "#" + Account(kSecondAccount).root.fingerprint();
+    const std::string clear = "node.example#" + Account(kSecondAccount).root.fingerprint();
+    std::vector<KnownNode> known = client::keepKnown({}, {a, a, "not an address", clear, b});
     CHECK(known.size() == 2);
     known[0].failures = kNodeFailures;
     known = client::keepKnown(known, {});
@@ -72,7 +84,8 @@ void checkKnown()
 
     std::vector<std::string> many;
     for (std::size_t i = 0; i < kKnownNodes + 1; ++i) {
-        many.push_back(std::to_string(i) + ".b32.i2p#" + Account(kFirstAccount).root.fingerprint());
+        many.push_back(b32Host(static_cast<char>('a' + i % kBase32Letters), i / kBase32Letters) + "#"
+            + Account(kFirstAccount).root.fingerprint());
     }
     CHECK(client::keepKnown({}, many).size() == kKnownNodes);
 }

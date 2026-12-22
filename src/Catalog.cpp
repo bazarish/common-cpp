@@ -300,7 +300,7 @@ CheckedListing checkListing(const Bytes& wire, const registry::OwnerKey& registr
         throw BadListing("a listing's signature does not hold");
     }
     checked.wire = wire;
-    checked.hash = keyDigest(wire);
+    checked.hash = keyDigest(body);
     checked.fingerprintRaw = registry::keyIdOf(key);
     checked.fingerprint = toBase32(checked.fingerprintRaw);
     checked.pow = powDigest(checked.fingerprintRaw, nonce);
@@ -312,7 +312,7 @@ CheckedListing checkListing(const Bytes& wire, const registry::OwnerKey& registr
         throw BadListing("a listing's seq starts at 1");
     }
     if (listed.issuedAt > now + kClockSkewSeconds) {
-        throw BadListing("a listing from the future");
+        throw EarlyListing("a listing from the future");
     }
     if (expiresAt(listed) <= now) {
         throw BadListing("a listing past its life");

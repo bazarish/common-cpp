@@ -7,6 +7,7 @@
 
 #include <bazarish/Bytes.hpp>
 #include <bazarish/Clock.hpp>
+#include <bazarish/I2pAddress.hpp>
 #include <bazarish/Log.hpp>
 #include <bazarish/RegistryAnchors.hpp>
 #include <bazarish/SealedPeer.hpp>
@@ -132,6 +133,9 @@ std::vector<CatalogHit> rankHits(
             } catch (const catalog::BadListing& error) {
                 log::info("catalog: a node gave a listing that does not check out: {}", error.what());
                 continue;
+            } catch (const catalog::EarlyListing& error) {
+                log::info("catalog: a node gave a listing ahead of this clock: {}", error.what());
+                continue;
             }
             const std::string fingerprint = checked->fingerprint;
             const auto held = newest.find(fingerprint);
@@ -178,7 +182,9 @@ std::vector<KnownNode> keepKnown(std::vector<KnownNode> known, const std::vector
             known.begin(), known.end(), [&address](const KnownNode& node) { return node.address == address; });
         if (!held) {
             try {
-                static_cast<void>(peer::parseAddress(address));
+                if (!isB32I2pHost(peer::parseAddress(address).host)) {
+                    throw std::invalid_argument("a catalog node is reached at a .b32.i2p host: " + address);
+                }
             } catch (const std::invalid_argument& error) {
                 log::info("catalog: a node is named badly: {}", error.what());
                 continue;

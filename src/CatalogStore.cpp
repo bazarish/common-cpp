@@ -306,6 +306,8 @@ PublishAnswer CatalogStore::take(const Bytes& wire, const std::uint64_t now)
         checked = checkListing(wire, registryRoot_, now);
     } catch (const BadListing& error) {
         return PublishAnswer{false, kRefusedBad, error.what(), std::nullopt};
+    } catch (const EarlyListing& error) {
+        return PublishAnswer{false, kRefusedEarly, error.what(), std::nullopt};
     }
 
     const std::lock_guard<std::mutex> lock(mutex_);

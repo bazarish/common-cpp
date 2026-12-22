@@ -36,7 +36,13 @@ void checkPlainListing(const Registry& registry)
     CHECK_THROWS(checkListing(issueListing(account.root, weak), registry.root(), kNow));
 
     CHECK_THROWS(checkListing(wire, registry.root(), kNow + kListingLifetimeSeconds));
-    CHECK_THROWS(checkListing(wire, registry.root(), kNow - catalog::kClockSkewSeconds - 1));
+    bool early = false;
+    try {
+        static_cast<void>(checkListing(wire, registry.root(), kNow - catalog::kClockSkewSeconds - 1));
+    } catch (const EarlyListing&) {
+        early = true;
+    }
+    CHECK(early);
 
     ListingParts foreign = account.parts();
     foreign.body.invite = Account(kSecondAccount).invite();
@@ -200,6 +206,9 @@ void checkArrival(const Registry& registry)
     twinParts.body.about = "Another about";
     const CheckedListing twin = checkListing(issueListing(account.root, twinParts), registry.root(), kNow);
     CHECK(twin.hash != held.hash);
+    const Bytes resigned = issueListing(account.root, account.parts(1));
+    CHECK(resigned != held.wire);
+    CHECK(compareArrival(heldOf(held), checkListing(resigned, registry.root(), kNow)) == Arrival::eSame);
     CHECK(compareArrival(heldOf(held), twin) == (twin.hash < held.hash ? Arrival::eNewer : Arrival::eOlder));
     CHECK(compareArrival(heldOf(twin), held) == (held.hash < twin.hash ? Arrival::eNewer : Arrival::eOlder));
 

@@ -45,6 +45,7 @@ inline constexpr std::size_t kInfoHashBytes = 20;
 inline constexpr char kRefusedBad[] = "bad";
 inline constexpr char kRefusedStale[] = "stale";
 inline constexpr char kRefusedSoon[] = "soon";
+inline constexpr char kRefusedEarly[] = "early";
 inline constexpr char kRefusedFull[] = "full";
 
 i2p::TorrentHash catalogHash();
