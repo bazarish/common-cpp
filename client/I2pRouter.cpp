@@ -424,7 +424,7 @@ bool repointGatewayTransport(const GatewayAddress& address)
     setGatewayTransport(address);
     if (running.has_value()) {
         running->get().repointGateway(
-            {address.host, address.port, address.path, address.fingerprint, address.tls});
+            {address.host, address.port, address.path, address.fingerprint, address.pin, address.tls});
     }
     return true;
 }
@@ -461,6 +461,7 @@ bazarish::i2p::RouterConfig routerConfigFor(const std::filesystem::path& dataDir
         config.gatewayPort = gateway->port;
         config.gatewayPath = gateway->path;
         config.gatewayFingerprint = gateway->fingerprint;
+        config.gatewayPin = gateway->pin;
         config.gatewayTls = gateway->tls;
         return config;
     }

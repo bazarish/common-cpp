@@ -24,9 +24,10 @@ struct SocketDial {
     std::chrono::seconds idleTimeout{45};
     std::size_t maxMessageBytes = 64 * 1024;
     // Empty leaves keepalive to Beast's pings at half idleTimeout; else it draws each quiet spell's wait.
-    std::function<std::chrono::milliseconds()> silenceBeforePing;
-    std::chrono::seconds pongTimeout{0};
-    std::function<std::string()> pingPayload;
+    std::function<std::chrono::milliseconds()> silenceBeforeProbe;
+    std::chrono::seconds probeTimeout{0};
+    // tls::pinOf the front's certificate; empty takes any. Checked before the request is sent.
+    std::string pin;
     // Nonzero: the system drops the connection once sent bytes stay unacknowledged this long.
     std::chrono::seconds unacknowledgedLimit{0};
 };
@@ -34,6 +35,7 @@ struct SocketDial {
 struct SocketDialResult {
     SocketPtr socket;
     std::string error;
+    bool wrongCertificate = false;
 };
 
 SocketDialResult openSocket(const SocketDial& dial,

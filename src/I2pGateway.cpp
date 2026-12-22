@@ -974,16 +974,13 @@ http::SocketDial GatewayRouter::dialLocked() const
     dial.path = config_.gatewayPath;
     dial.tls = config_.gatewayTls;
     dial.maxMessageBytes = gateway::kMaxRecordBytes;
-    dial.silenceBeforePing = []() {
+    dial.pin = config_.gatewayPin;
+    dial.silenceBeforeProbe = []() {
         shape::SystemRandom random;
         return gateway::drawIdleKeepalive(random, backend::appForeground());
     };
-    dial.pongTimeout = gateway::kPongTimeout;
+    dial.probeTimeout = gateway::kProbeTimeout;
     dial.unacknowledgedLimit = gateway::kUnacknowledgedLimit;
-    dial.pingPayload = [traffic = traffic_]() {
-        shape::SystemRandom random;
-        return gateway::pingCarrying(recordFlags(*traffic), random);
-    };
     return dial;
 }
 
@@ -1046,6 +1043,7 @@ void GatewayRouter::repointGateway(const GatewayTarget& target)
         config_.gatewayPort = target.port;
         config_.gatewayPath = target.path;
         config_.gatewayFingerprint = target.fingerprint;
+        config_.gatewayPin = target.pin;
         config_.gatewayTls = target.tls;
         ++targetGeneration_;
     }
@@ -1390,7 +1388,7 @@ void GatewayRouter::abandon()
         stranded.size());
 }
 
-// The wait before the next ping follows whether the app is in front.
+// The wait before the next probe follows whether the app is in front.
 void GatewayRouter::foregroundMoved()
 {
     const bool now = backend::appForeground();

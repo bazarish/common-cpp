@@ -33,7 +33,7 @@ constexpr std::size_t kMailWaitBytes = 1300;
 constexpr std::size_t kAnswerBytes = 500;
 constexpr std::size_t kDistinctLengths = 200;
 // Half the lengths a ping can take, met over the drawn pings.
-constexpr std::size_t kDistinctPingLengths = kMaxPingPayloadBytes / 2;
+constexpr std::size_t kDistinctIdleLengths = 20;
 constexpr std::uint32_t kAnyRef = 7;
 constexpr std::uint64_t kAnyCredit = 123456;
 constexpr std::size_t kVoiceBytes = 160;
@@ -160,17 +160,16 @@ void checkRecordPadding(const SecretBytes& sessionKey, const Bytes& salt)
     std::fill_n(lying.begin() + kRecordFlagsBytes, kRecordLengthBytes,
         std::numeric_limits<std::uint8_t>::max());
     CHECK(!unpadRecord(lying).has_value());
-    std::set<std::size_t> pingLengths;
+    std::set<std::size_t> idleLengths;
     for (int i = 0; i < kRecords; ++i) {
-        const std::string ping = pingCarrying(kRecordActive, random);
-        CHECK(ping.size() >= kRecordFlagsBytes && ping.size() <= kMaxPingPayloadBytes);
-        CHECK(flagsOfPing(ping) == kRecordActive);
-        pingLengths.insert(ping.size());
+        const Bytes idle = idleRecord(kRecordActive | kRecordAsks, random);
+        CHECK(idle.size() >= kRecordPadFloor && idle.size() <= kRecordPadCeiling);
+        const std::optional<RecordBody> body = unpadRecord(idle);
+        CHECK(body.has_value() && isFiller(*body));
+        CHECK(body->flags == (kRecordActive | kRecordAsks));
+        idleLengths.insert(idle.size());
     }
-    CHECK(pingLengths.size() > kDistinctPingLengths);
-    CHECK(flagsOfPing(pingCarrying(0, random)) == 0);
-    CHECK(!flagsOfPing(std::string()).has_value());
-    CHECK(!flagsOfPing(std::string(kMaxPingPayloadBytes + 1, '\0')).has_value());
+    CHECK(idleLengths.size() > kDistinctIdleLengths);
 
     const std::shared_ptr<Captured> captured = std::make_shared<Captured>();
     std::size_t told = 0;
@@ -234,7 +233,7 @@ void checkStorageYields(const SecretBytes& sessionKey, const Bytes& salt)
 void checkIdleKeepalive(const bool foreground)
 {
     CHECK(kForegroundKeepaliveMax < kBackgroundKeepaliveMin);
-    CHECK(kBackgroundKeepaliveMax + kPongTimeout < kSilenceLimit);
+    CHECK(kBackgroundKeepaliveMax + kProbeTimeout < kSilenceLimit);
     SeededRandom random(kSeed);
     const std::chrono::milliseconds least
         = foreground ? kForegroundKeepaliveMin : kBackgroundKeepaliveMin;
@@ -247,7 +246,7 @@ void checkIdleKeepalive(const bool foreground)
         const std::chrono::milliseconds wait = drawIdleKeepalive(random, foreground);
         CHECK(wait >= least);
         CHECK(wait <= most);
-        CHECK(wait + kPongTimeout + kSilenceMargin <= kSilenceLimit);
+        CHECK(wait + kProbeTimeout + kSilenceMargin <= kSilenceLimit);
         distinct.insert(wait.count());
         const auto bin = static_cast<std::size_t>(static_cast<double>((wait - least).count()) / binWidth);
         ++bins.at(std::min(bin, bins.size() - 1));

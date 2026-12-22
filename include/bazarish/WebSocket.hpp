@@ -23,7 +23,9 @@ public:
     // Closes once every message sent before it is written.
     virtual void closeWhenSent() = 0;
     virtual bool open() const = 0;
-    // A socket that pings draws the silence before its next ping afresh.
+    // Called once the link has been silent for a drawn wait; whatever is heard next answers it.
+    virtual void setProbe(std::function<void()>) {}
+    // A socket that probes draws the silence before its next probe afresh.
     virtual void redrawKeepalive() {}
     // Told after each message leaves the queue, on the socket's own thread.
     virtual void setWritten(std::function<void()> written) = 0;
@@ -40,7 +42,6 @@ struct SocketRoutes {
     std::chrono::seconds idleTimeout{45};
     // Nonzero: this side never pings, answers pings, and drops a socket silent this long.
     std::chrono::seconds silenceLimit{0};
-    std::function<void(const SocketPtr&, const std::string&)> pinged;
     std::size_t maxMessageBytes = 64 * 1024;
 };
 

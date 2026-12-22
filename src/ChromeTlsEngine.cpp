@@ -94,11 +94,12 @@ int decompressBrotli(SSL*, CRYPTO_BUFFER** out, const std::size_t uncompressedLe
     return 1;
 }
 
-// The gateway is authenticated by its own key inside the channel; TLS here is cover.
-ssl_verify_result_t acceptChain(SSL*, std::uint8_t*)
-{
-    return ssl_verify_ok;
-}
+struct Dialled {
+    std::string sessionKey;
+    LeafCheck leafCheck;
+};
+
+ssl_verify_result_t checkLeaf(SSL* ssl, std::uint8_t* alert);
 
 bool expired(const SSL_SESSION& session)
 {
@@ -154,17 +155,17 @@ int sessionArrived(SSL* ssl, SSL_SESSION* session);
 class Context {
 public:
     Context()
-        : keyIndex_(SSL_get_ex_new_index(0, nullptr, nullptr, nullptr, nullptr))
+        : dialledIndex_(SSL_get_ex_new_index(0, nullptr, nullptr, nullptr, nullptr))
         , context_(SSL_CTX_new(TLS_with_buffers_method()))
     {
-        if (keyIndex_ < 0) {
-            throw std::runtime_error("tls: no room for a session key beside a connection");
+        if (dialledIndex_ < 0) {
+            throw std::runtime_error("tls: no room for a dial beside a connection");
         }
         if (!context_) {
             throw std::runtime_error("tls: cannot make a context");
         }
         SSL_CTX* const context = context_.get();
-        SSL_CTX_set_custom_verify(context, SSL_VERIFY_PEER, acceptChain);
+        SSL_CTX_set_custom_verify(context, SSL_VERIFY_PEER, checkLeaf);
         SSL_CTX_set_session_cache_mode(
             context, SSL_SESS_CACHE_CLIENT | SSL_SESS_CACHE_NO_INTERNAL);
         SSL_CTX_sess_set_new_cb(context, sessionArrived);
@@ -179,11 +180,15 @@ public:
     }
 
     SSL_CTX* get() const { return context_.get(); }
-    int keyIndex() const { return keyIndex_; }
+    const Dialled* dialledOf(const SSL* const ssl) const
+    {
+        return static_cast<const Dialled*>(SSL_get_ex_data(ssl, dialledIndex_));
+    }
+    int dialledIndex() const { return dialledIndex_; }
     SessionCache& sessions() { return sessions_; }
 
 private:
-    const int keyIndex_;
+    const int dialledIndex_;
     const bssl::UniquePtr<SSL_CTX> context_;
     SessionCache sessions_;
 };
@@ -197,13 +202,32 @@ Context& context()
 
 int sessionArrived(SSL* const ssl, SSL_SESSION* const session)
 {
-    const std::string* const key
-        = static_cast<const std::string*>(SSL_get_ex_data(ssl, context().keyIndex()));
-    if (key == nullptr) {
+    const Dialled* const dialled = context().dialledOf(ssl);
+    if (dialled == nullptr) {
         return 0;
     }
-    context().sessions().keep(*key, bssl::UniquePtr<SSL_SESSION>(session));
+    context().sessions().keep(dialled->sessionKey, bssl::UniquePtr<SSL_SESSION>(session));
     return 1;
+}
+
+// The gateway proves itself inside the channel; a pinned leaf keeps the secret path from a middle.
+ssl_verify_result_t checkLeaf(SSL* const ssl, std::uint8_t* const alert)
+{
+    *alert = SSL_AD_BAD_CERTIFICATE;
+    const Dialled* const dialled = context().dialledOf(ssl);
+    if (dialled == nullptr) {
+        return ssl_verify_invalid;
+    }
+    if (!dialled->leafCheck) {
+        return ssl_verify_ok;
+    }
+    const STACK_OF(CRYPTO_BUFFER)* const chain = SSL_get0_peer_certificates(ssl);
+    if (chain == nullptr || sk_CRYPTO_BUFFER_num(chain) == 0) {
+        return ssl_verify_invalid;
+    }
+    const CRYPTO_BUFFER* const leaf = sk_CRYPTO_BUFFER_value(chain, 0);
+    return dialled->leafCheck({CRYPTO_BUFFER_data(leaf), CRYPTO_BUFFER_len(leaf)}) ? ssl_verify_ok
+                                                                                  : ssl_verify_invalid;
 }
 
 std::string lastError(const char* const what)
@@ -222,7 +246,7 @@ std::string lastError(const char* const what)
 struct TlsEngine::Impl {
     bssl::UniquePtr<SSL> ssl;
     bssl::UniquePtr<BIO> outer;
-    std::string sessionKey;
+    Dialled dialled;
     std::string failure;
 
     TlsWant settle(const int result)
@@ -256,17 +280,17 @@ void require(const bool done, const char* const what)
 
 }  // namespace
 
-TlsEngine::TlsEngine(
-    const std::string& serverName, const std::string& sessionKey, const TlsProfile profile)
+TlsEngine::TlsEngine(const std::string& serverName, const std::string& sessionKey,
+    const TlsProfile profile, LeafCheck leafCheck)
     : impl_(std::make_unique<Impl>())
 {
     Context& shared = context();
-    impl_->sessionKey = sessionKey;
+    impl_->dialled = {sessionKey, std::move(leafCheck)};
     impl_->ssl.reset(SSL_new(shared.get()));
     require(impl_->ssl != nullptr, "tls: cannot make a connection");
     SSL* const ssl = impl_->ssl.get();
-    require(SSL_set_ex_data(ssl, shared.keyIndex(), &impl_->sessionKey) == 1,
-        "tls: cannot tie the session key to its connection");
+    require(SSL_set_ex_data(ssl, shared.dialledIndex(), &impl_->dialled) == 1,
+        "tls: cannot tie the dial to its connection");
 
     BIO* inner = nullptr;
     BIO* outer = nullptr;

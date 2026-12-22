@@ -332,6 +332,9 @@ private:
             raw->close();
             return;
         }
+        if ((opened->flags & gateway::kRecordAsks) != 0) {
+            channel->answerProbe();
+        }
         if (gateway::isFiller(*opened)) {
             return;
         }

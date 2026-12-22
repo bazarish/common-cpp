@@ -37,6 +37,7 @@ inline constexpr std::size_t kRecordFlagsBytes = 1;
 inline constexpr std::size_t kRecordLengthBytes = 2;
 inline constexpr std::size_t kRecordHeaderBytes = kRecordFlagsBytes + kRecordLengthBytes;
 inline constexpr std::uint8_t kRecordActive = 0x01;
+inline constexpr std::uint8_t kRecordAsks = 0x02;
 inline constexpr double kRecordPadMedian = 1800;
 inline constexpr double kRecordPadSigma = 0.5;
 // Every frame sent while idle, and a mail wait's request, fits under the floor.
@@ -113,6 +114,8 @@ struct RecordBody {
 std::optional<RecordBody> unpadRecord(const Bytes& plaintext);
 bool isFiller(const RecordBody& body);
 
+Bytes idleRecord(std::uint8_t flags, shape::RandomSource& random);
+
 struct MediaRegime {
     std::chrono::microseconds gapLeast{0};
     std::chrono::microseconds gapMost{0};
@@ -177,13 +180,6 @@ private:
 
 // Uniform in the foreground or the background keepalive range.
 std::chrono::milliseconds drawIdleKeepalive(shape::RandomSource& random, bool foreground);
-
-// RFC 6455 5.5: a control frame carries at most 125 bytes.
-inline constexpr std::size_t kMaxPingPayloadBytes = 125;
-
-// A keepalive ping carries the same flags a record does, padded to a drawn length.
-std::string pingCarrying(std::uint8_t flags, shape::RandomSource& random);
-std::optional<std::uint8_t> flagsOfPing(const std::string& payload);
 
 struct Welcome {
     SecretBytes sessionKey;
@@ -253,6 +249,8 @@ public:
 
     const http::SocketPtr& raw() const { return raw_; }
     std::optional<RecordBody> openRecord(const Bytes& record);
+    void probe();
+    void answerProbe();
     // Datagrams then leave only in the slots of a MediaPacer.
     void carryMedia();
     std::uint64_t mediaDropped() const;

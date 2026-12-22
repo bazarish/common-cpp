@@ -35,13 +35,13 @@ inline constexpr std::chrono::seconds kForegroundKeepaliveMin{30};
 inline constexpr std::chrono::seconds kForegroundKeepaliveMax{70};
 inline constexpr std::chrono::seconds kBackgroundKeepaliveMin{120};
 inline constexpr std::chrono::seconds kBackgroundKeepaliveMax{240};
-inline constexpr std::chrono::seconds kPongTimeout{15};
+inline constexpr std::chrono::seconds kProbeTimeout{15};
 // Under the client's wait for a delivery's answer, so a lost link ends the socket first.
 inline constexpr std::chrono::seconds kUnacknowledgedLimit{20};
-// Room for a ping drawn at the longest to reach the gateway.
+// Room for a probe drawn at the longest to reach the gateway.
 inline constexpr std::chrono::seconds kSilenceMargin{10};
 inline constexpr std::chrono::seconds kSilenceLimit
-    = kBackgroundKeepaliveMax + kPongTimeout + kSilenceMargin;
+    = kBackgroundKeepaliveMax + kProbeTimeout + kSilenceMargin;
 inline constexpr std::chrono::milliseconds kStatusPeriod{250};
 inline constexpr std::size_t kMaxSocketsPerSession = 16;
 inline constexpr std::chrono::seconds kMaxDialDeadline{90};

@@ -244,6 +244,7 @@ struct RouterConfig {
     int gatewayPort = 0;
     std::string gatewayPath;
     std::string gatewayFingerprint;
+    std::string gatewayPin;
     bool gatewayTls = true;
     // Unset reads as browsing does (shape::readPause()).
     std::optional<shape::Pareto> gatewayReadPause;
@@ -254,6 +255,7 @@ struct GatewayTarget {
     int port = 0;
     std::string path;
     std::string fingerprint;
+    std::string pin;
     bool tls = true;
 };
 

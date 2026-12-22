@@ -7,6 +7,7 @@
 #include <bazarish/GatewayChannel.hpp>
 #include <bazarish/GatewayProtocol.hpp>
 #include <bazarish/Links.hpp>
+#include <bazarish/Tls.hpp>
 #include <bazarish/WebSocketClient.hpp>
 
 #include <boost/asio/ip/address.hpp>
@@ -79,6 +80,14 @@ std::optional<GatewayAddress> GatewayAddress::parse(const std::string& text)
     }
     address.fingerprint = rest.substr(hash + 1);
     rest = rest.substr(0, hash);
+    const std::size_t second = address.fingerprint.find('#');
+    if (second != std::string::npos) {
+        address.pin = address.fingerprint.substr(second + 1);
+        address.fingerprint.resize(second);
+        if (!address.tls || !tls::isPin(address.pin)) {
+            return std::nullopt;
+        }
+    }
     if (!isFingerprint(address.fingerprint)) {
         return std::nullopt;
     }
@@ -145,7 +154,7 @@ std::string GatewayAddress::origin() const
 
 std::string GatewayAddress::toString() const
 {
-    return baseOf(*this) + '#' + fingerprint;
+    return baseOf(*this) + '#' + fingerprint + (pin.empty() ? std::string() : '#' + pin);
 }
 
 std::optional<GatewayAddress> GatewayAddress::fromLink(const std::string& link)
@@ -157,6 +166,7 @@ std::optional<GatewayAddress> GatewayAddress::fromLink(const std::string& link)
     std::string version;
     std::string url;
     std::string fingerprint;
+    std::optional<std::string> pin;
     const std::optional<std::vector<QueryField>> fields = queryFields(query);
     if (!fields.has_value()) {
         return std::nullopt;
@@ -168,13 +178,15 @@ std::optional<GatewayAddress> GatewayAddress::fromLink(const std::string& link)
             url = value;
         } else if (key == "fp") {
             fingerprint = value;
+        } else if (key == "pin") {
+            pin = value;
         }
     }
     if (version != kGatewayLinkVersion || url.empty()
         || url.find_first_of(kQueryUnsafe) != std::string::npos) {
         return std::nullopt;
     }
-    return parse(url + '#' + fingerprint);
+    return parse(url + '#' + fingerprint + (pin.has_value() ? '#' + *pin : std::string()));
 }
 
 std::string GatewayAddress::link() const
@@ -183,7 +195,7 @@ std::string GatewayAddress::link() const
     if (base.find_first_of(kQueryUnsafe) != std::string::npos) {
         throw std::invalid_argument("a gateway address with that in it does not fit a link");
     }
-    return gatewayLink(base, fingerprint);
+    return gatewayLink(base, fingerprint, pin);
 }
 
 GatewayCheck checkGateway(const GatewayAddress& address)
@@ -193,6 +205,7 @@ GatewayCheck checkGateway(const GatewayAddress& address)
     dial.port = address.port;
     dial.path = address.path;
     dial.tls = address.tls;
+    dial.pin = address.pin;
     dial.maxMessageBytes = gateway::kMaxRecordBytes;
 
     struct FirstMessage {
@@ -219,6 +232,7 @@ GatewayCheck checkGateway(const GatewayAddress& address)
     GatewayCheck check;
     if (opened.socket == nullptr) {
         check.error = opened.error;
+        check.wrongGateway = opened.wrongCertificate;
         return check;
     }
     std::optional<Bytes> card;

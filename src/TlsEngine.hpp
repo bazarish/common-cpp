@@ -2,6 +2,7 @@
 #pragma once
 
 #include <cstddef>
+#include <functional>
 #include <memory>
 #include <span>
 #include <string>
@@ -16,11 +17,14 @@ enum class TlsWant { eNothing, eOutput, eOutputAndRetry, eInputAndRetry, eClosed
 // A record carries at most 2^14 bytes of plaintext, RFC 8446 5.1.
 inline constexpr std::size_t kMaxPlaintextRecord = 16384;
 
+using LeafCheck = std::function<bool(std::span<const unsigned char>)>;
+
 // No TLS library's type crosses this header: callers and engine may use different libraries.
 class TlsEngine {
 public:
-    // An empty serverName sends no SNI; resumption is kept per sessionKey.
-    TlsEngine(const std::string& serverName, const std::string& sessionKey, TlsProfile profile);
+    // An empty serverName sends no SNI; resumption is kept per sessionKey; no check takes any leaf.
+    TlsEngine(const std::string& serverName, const std::string& sessionKey, TlsProfile profile,
+        LeafCheck leafCheck);
     ~TlsEngine();
     TlsEngine(const TlsEngine&) = delete;
     TlsEngine& operator=(const TlsEngine&) = delete;

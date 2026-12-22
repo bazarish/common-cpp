@@ -13,6 +13,7 @@ using namespace bazarish::client;
 namespace {
 
 const std::string kFingerprint(52, 'a');
+const std::string kPin(64, 'b');
 
 std::optional<GatewayAddress> parsed(const std::string& base)
 {
@@ -88,6 +89,24 @@ try {
                .has_value());
     CHECK(!GatewayAddress::fromLink(
         "https://bazari.sh/#invite?v=1&url=https://g.example/p&fp=" + kFingerprint)
+               .has_value());
+
+    const std::optional<GatewayAddress> pinned = GatewayAddress::fromLink(
+        "https://bazari.sh/#gateway?v=1&url=https://g.example/p&fp=" + kFingerprint + "&pin=" + kPin);
+    CHECK(pinned.has_value() && pinned->pin == kPin && pinned->fingerprint == kFingerprint);
+    CHECK(pinned->toString() == "https://g.example/p#" + kFingerprint + "#" + kPin);
+    CHECK(GatewayAddress::parse(pinned->toString())->pin == kPin);
+    CHECK(GatewayAddress::fromLink(pinned->link())->pin == kPin);
+    CHECK(standard->pin.empty());
+    CHECK(standard->link().find("pin=") == std::string::npos);
+    CHECK(!GatewayAddress::fromLink(
+        "https://bazari.sh/#gateway?v=1&url=https://g.example/p&fp=" + kFingerprint + "&pin=")
+               .has_value());
+    CHECK(!GatewayAddress::fromLink(
+        "https://bazari.sh/#gateway?v=1&url=https://g.example/p&fp=" + kFingerprint + "&pin=short")
+               .has_value());
+    CHECK(!GatewayAddress::fromLink(
+        "https://bazari.sh/#gateway?v=1&url=http://g.example/p&fp=" + kFingerprint + "&pin=" + kPin)
                .has_value());
 
     std::printf("TestGatewayAddress ok\n");

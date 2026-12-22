@@ -17,7 +17,7 @@ constexpr std::chrono::milliseconds kLostWithin{10000};
 
 i2p::GatewayTarget targetOf(const test::FakeGateway& fake, const int port)
 {
-    return {"127.0.0.1", port, test::kFakeGatewayPath, fake.fingerprint(), false};
+    return {"127.0.0.1", port, test::kFakeGatewayPath, fake.fingerprint(), {}, false};
 }
 
 }  // namespace

@@ -12,7 +12,9 @@ struct GatewayAddress {
     std::string path;
     bool tls = true;
     std::string fingerprint;
+    std::string pin;
 
+    // "<url>#<fingerprint>", then "#<pin>" when there is one.
     static std::optional<GatewayAddress> parse(const std::string& text);
     std::string toString() const;
     // "https://host" or "http://[v6]:port": the address without its path.

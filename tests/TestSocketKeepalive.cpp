@@ -14,8 +14,8 @@
 #include <chrono>
 #include <cstdio>
 #include <iterator>
+#include <memory>
 #include <mutex>
-#include <string>
 #include <thread>
 #include <vector>
 
@@ -31,15 +31,15 @@ namespace {
 constexpr const char* kLoopback = "127.0.0.1";
 constexpr const char* kPath = "/keep";
 constexpr std::chrono::seconds kSilence{1};
-constexpr std::chrono::seconds kPongWait{1};
+constexpr std::chrono::seconds kProbeWait{1};
 constexpr std::chrono::seconds kServerSilence{2};
 constexpr std::chrono::milliseconds kBusyEvery{300};
 constexpr std::chrono::seconds kBusyFor{3};
 constexpr std::chrono::milliseconds kQuietFor{3500};
 constexpr std::chrono::seconds kWatchFor{3};
 constexpr std::chrono::seconds kPatience{10};
-constexpr int kLeastQuietPings = 2;
-const std::string kPayload = "x";
+constexpr int kLeastQuietProbes = 2;
+const std::vector<unsigned char> kProbe = {9};
 constexpr std::chrono::milliseconds kDrawnSilences[] = {
     std::chrono::milliseconds(300), std::chrono::milliseconds(1200),
     std::chrono::milliseconds(600), std::chrono::milliseconds(1500)};
@@ -54,23 +54,19 @@ SocketDial dialTo(const int port)
     dial.port = port;
     dial.path = kPath;
     dial.tls = false;
-    dial.silenceBeforePing = []() { return std::chrono::milliseconds(kSilence); };
-    dial.pongTimeout = kPongWait;
-    dial.pingPayload = []() { return kPayload; };
+    dial.silenceBeforeProbe = []() { return std::chrono::milliseconds(kSilence); };
+    dial.probeTimeout = kProbeWait;
     return dial;
 }
 
-struct Heard {
-    std::mutex mutex;
-    std::vector<std::string> pings;
-    std::atomic<int> messages{0};
-
-    std::size_t pingCount()
-    {
-        const std::lock_guard<std::mutex> lock(mutex);
-        return pings.size();
-    }
-};
+void probeWith(const SocketPtr& socket)
+{
+    socket->setProbe([weak = std::weak_ptr<Socket>(socket)]() {
+        if (const SocketPtr held = weak.lock()) {
+            held->send(kProbe);
+        }
+    });
+}
 
 // A raw client that never pings; it counts the pings it is sent and when its socket ends.
 struct RawWatch {
@@ -100,21 +96,18 @@ RawWatch watchRaw(const int port, const std::chrono::seconds span)
     return watch;
 }
 
-void checkPingsOnlyAfterSilence()
+void checkProbesOnlyAfterSilence()
 {
     Server::Options options;
     options.port = 0;
     Server server(options);
-    Heard heard;
+    std::atomic<int> messages{0};
+    std::atomic<int> probes{0};
     SocketRoutes routes;
     routes.silenceLimit = kServerSilence;
-    routes.message = [&heard](const SocketPtr& socket, const std::vector<unsigned char>& message) {
-        ++heard.messages;
+    routes.message = [&](const SocketPtr& socket, const std::vector<unsigned char>& message) {
+        ++(message == kProbe ? probes : messages);
         socket->send(message);
-    };
-    routes.pinged = [&heard](const SocketPtr&, const std::string& payload) {
-        const std::lock_guard<std::mutex> lock(heard.mutex);
-        heard.pings.push_back(payload);
     };
     server.upgrade(kPath, routes);
     const int port = server.start();
@@ -125,23 +118,18 @@ void checkPingsOnlyAfterSilence()
         [](const SocketPtr&, const std::vector<unsigned char>&) {},
         [&closed](const SocketPtr&) { closed = true; });
     CHECK(dialled.socket != nullptr);
+    probeWith(dialled.socket);
     const std::vector<unsigned char> note = {1, 2, 3};
     const auto busyUntil = std::chrono::steady_clock::now() + kBusyFor;
     while (std::chrono::steady_clock::now() < busyUntil) {
         dialled.socket->send(note);
         std::this_thread::sleep_for(kBusyEvery);
     }
-    CHECK(heard.messages.load() > 1);
-    CHECK(heard.pingCount() == 0);
+    CHECK(messages.load() > 1);
+    CHECK(probes.load() == 0);
 
     std::this_thread::sleep_for(kQuietFor);
-    CHECK(heard.pingCount() >= static_cast<std::size_t>(kLeastQuietPings));
-    {
-        const std::lock_guard<std::mutex> lock(heard.mutex);
-        for (const std::string& payload : heard.pings) {
-            CHECK(payload == kPayload);
-        }
-    }
+    CHECK(probes.load() >= kLeastQuietProbes);
     CHECK(dialled.socket->open());
     CHECK(!closed.load());
     dialled.socket->close();
@@ -165,7 +153,7 @@ void checkPingsOnlyAfterSilence()
 bool closeTo(const std::chrono::steady_clock::duration gap, const std::chrono::milliseconds drawn)
 {
     const auto off = gap > drawn ? gap - drawn : drawn - gap;
-    std::printf("ping gap %lld ms, drawn %lld ms\n",
+    std::printf("probe gap %lld ms, drawn %lld ms\n",
         static_cast<long long>(std::chrono::duration_cast<std::chrono::milliseconds>(gap).count()),
         static_cast<long long>(drawn.count()));
     return off < kGapTolerance;
@@ -178,36 +166,37 @@ void checkEachSilenceDrawn()
     options.port = 0;
     Server server(options);
     std::mutex mutex;
-    std::vector<std::chrono::steady_clock::time_point> pings;
+    std::vector<std::chrono::steady_clock::time_point> probes;
     SocketRoutes routes;
     routes.silenceLimit = kServerSilence;
-    routes.message = [](const SocketPtr& socket, const std::vector<unsigned char>& message) {
+    routes.message = [&](const SocketPtr& socket, const std::vector<unsigned char>& message) {
+        if (message == kProbe) {
+            const std::lock_guard<std::mutex> lock(mutex);
+            probes.push_back(std::chrono::steady_clock::now());
+        }
         socket->send(message);
-    };
-    routes.pinged = [&](const SocketPtr&, const std::string&) {
-        const std::lock_guard<std::mutex> lock(mutex);
-        pings.push_back(std::chrono::steady_clock::now());
     };
     server.upgrade(kPath, routes);
     const int port = server.start();
     CHECK(port > 0);
-    const auto pingCount = [&]() {
+    const auto probeCount = [&]() {
         const std::lock_guard<std::mutex> lock(mutex);
-        return pings.size();
+        return probes.size();
     };
 
     std::atomic<std::size_t> draws{0};
     SocketDial dial = dialTo(port);
-    dial.silenceBeforePing = [&draws]() { return kDrawnSilences[draws++ % kDrawnCount]; };
+    dial.silenceBeforeProbe = [&draws]() { return kDrawnSilences[draws++ % kDrawnCount]; };
     const auto opened = std::chrono::steady_clock::now();
     const SocketDialResult dialled = openSocket(dial,
         [](const SocketPtr&, const std::vector<unsigned char>&) {}, nullptr);
     CHECK(dialled.socket != nullptr);
-    CHECK(testutil::waitFor([&]() { return pingCount() == kDrawnCount; }, kPatience));
+    probeWith(dialled.socket);
+    CHECK(testutil::waitFor([&]() { return probeCount() == kDrawnCount; }, kPatience));
     std::vector<std::chrono::steady_clock::time_point> heard;
     {
         const std::lock_guard<std::mutex> lock(mutex);
-        heard = pings;
+        heard = probes;
     }
     CHECK(closeTo(heard[0] - opened, kDrawnSilences[0]));
     for (std::size_t i = 1; i < kDrawnCount; ++i) {
@@ -217,13 +206,13 @@ void checkEachSilenceDrawn()
     std::this_thread::sleep_for(kBeforeActing);
     const auto acted = std::chrono::steady_clock::now();
     dialled.socket->send({1});
-    CHECK(testutil::waitFor([&]() { return pingCount() == kDrawnCount + 1; }, kPatience));
+    CHECK(testutil::waitFor([&]() { return probeCount() == kDrawnCount + 1; }, kPatience));
     std::chrono::steady_clock::time_point afterActing;
     {
         const std::lock_guard<std::mutex> lock(mutex);
-        afterActing = pings.back();
+        afterActing = probes.back();
     }
-    // The first wait and one after each pong, then one for the message and one for its echo.
+    // The first wait and one after each answer, then one for the message and one for its echo.
     CHECK(closeTo(afterActing - acted, kDrawnSilences[(kDrawnCount + 2) % kDrawnCount]));
     dialled.socket->close();
     server.stop();
@@ -249,9 +238,10 @@ void checkDeadLinkEnds()
         [](const SocketPtr&, const std::vector<unsigned char>&) {},
         [&closed](const SocketPtr&) { closed = true; });
     CHECK(dialled.socket != nullptr);
+    probeWith(dialled.socket);
     CHECK(testutil::waitFor([&closed]() { return closed.load(); }));
     const auto took = std::chrono::steady_clock::now() - started;
-    CHECK(took >= kSilence + kPongWait);
+    CHECK(took >= kSilence + kProbeWait);
     CHECK(took < kPatience);
     CHECK(accepted.load());
     deaf.join();
@@ -261,7 +251,7 @@ void checkDeadLinkEnds()
 
 int main()
 try {
-    checkPingsOnlyAfterSilence();
+    checkProbesOnlyAfterSilence();
     checkEachSilenceDrawn();
     checkDeadLinkEnds();
     std::printf("TestSocketKeepalive ok\n");

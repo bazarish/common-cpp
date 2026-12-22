@@ -70,6 +70,7 @@ constexpr std::size_t kRandomBytes = 32;
 constexpr int kBitsPerByte = 8;
 constexpr std::size_t kBufferBytes = 16384;
 constexpr int kFreshConnections = 4;
+constexpr int kPinnedConnections = 2;
 constexpr int kMixedThreads = 4;
 constexpr int kMixedRounds = 10;
 constexpr int kSmallCount = 100;
@@ -528,6 +529,33 @@ try {
         }
         CHECK(orders.size() > 1);
         CHECK(fingerprints.size() == 1);
+    }
+
+    {
+        HelloServer server(credential, "http/1.1");
+        SocketDial pinned = dialTo(server.port());
+        pinned.pin = tls::pinOfCertificate(credential.certificate);
+        for (int connection = 0; connection < kPinnedConnections; ++connection) {
+            KeptConnection page(pinned);
+            CHECK(page.connected());
+            CHECK(page.get("/", Fetch::eDocument, {}).status == 200);
+        }
+        CHECK(server.hellos().back().order().back() == kPreSharedKey);
+        const std::size_t asked = server.dataRecordsIn();
+
+        SocketDial foreign = pinned;
+        foreign.pin.assign(pinned.pin.size(), '0');
+        for (int connection = 0; connection < kPinnedConnections; ++connection) {
+            CHECK(!KeptConnection(foreign).connected());
+            const SocketDialResult refused = openSocket(foreign, nullptr, nullptr);
+            CHECK(refused.socket == nullptr);
+            CHECK(refused.wrongCertificate);
+        }
+        CHECK(server.dataRecordsIn() == asked);
+
+        SocketDial plain = pinned;
+        plain.tls = false;
+        CHECK(openSocket(plain, nullptr, nullptr).socket == nullptr);
     }
 
     {

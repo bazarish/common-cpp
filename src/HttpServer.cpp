@@ -412,15 +412,12 @@ asio::awaitable<void> runSocket(std::shared_ptr<SocketImpl> socket, Request requ
     if (routes.silenceLimit.count() > 0) {
         const std::weak_ptr<SocketImpl> weak = socket;
         stream.control_callback(
-            [weak](const websocket::frame_type kind, const beast::string_view payload) {
+            [weak](const websocket::frame_type, const beast::string_view) {
                 const std::shared_ptr<SocketImpl> held = weak.lock();
                 if (held == nullptr) {
                     return;
                 }
                 held->heard();
-                if (kind == websocket::frame_type::ping && held->routes().pinged) {
-                    held->routes().pinged(held, std::string(payload));
-                }
             });
         asio::co_spawn(stream.get_executor(), watchSilence(socket, routes.silenceLimit),
             asio::detached);
@@ -616,6 +613,9 @@ struct Server::Impl : std::enable_shared_from_this<Server::Impl> {
     asio::awaitable<void> serve(tcp::socket socket);
     asio::awaitable<void> serveTls(tcp::socket socket);
     bool answersHost(const Request& request) const;
+    Response refused(int status, const std::string& why) const;
+    http::response<http::string_body> written(
+        const Response& answer, const http::request<http::string_body>& asked) const;
     asio::awaitable<void> accept();
 };
 
@@ -625,11 +625,35 @@ bool Server::Impl::answersHost(const Request& request) const
         || std::find(options.hosts.begin(), options.hosts.end(), hostName(request.header("Host"))) != options.hosts.end();
 }
 
+Response Server::Impl::refused(const int status, const std::string& why) const
+{
+    return options.refusal.value_or(errorResponse(status, ErrorCode::eRequestFailed, why));
+}
+
+http::response<http::string_body> Server::Impl::written(
+    const Response& answer, const http::request<http::string_body>& asked) const
+{
+    http::response<http::string_body> out{static_cast<http::status>(answer.status), asked.version()};
+    if (!options.serverName.empty()) {
+        out.set(http::field::server, options.serverName);
+    }
+    if (!answer.contentType.empty()) {
+        out.set(http::field::content_type, answer.contentType);
+    }
+    for (const auto& [name, value] : answer.headers) {
+        out.set(name, value);
+    }
+    out.body() = answer.body;
+    out.keep_alive(asked.keep_alive());
+    out.prepare_payload();
+    return out;
+}
+
 std::optional<Resolved> Server::Impl::resolve(const Request& request) const
 {
-    const auto refusal = [](const int status, const std::string& why) {
-        return Resolved{[status, why](const Request&, Responder) -> std::optional<Response> {
-                            return errorResponse(status, ErrorCode::eRequestFailed, why);
+    const auto refusal = [this](const int status, const std::string& why) {
+        return Resolved{[said = refused(status, why)](const Request&, Responder) -> std::optional<Response> {
+                            return said;
                         },
             {}};
     };
@@ -700,30 +724,20 @@ asio::awaitable<void> Server::Impl::serveOn(Stream stream)
                 if (matched) {
                     std::optional<Response> refusal;
                     if (!answersHost(request)) {
-                        refusal = errorResponse(kMisdirected, ErrorCode::eRequestFailed, "this server does not answer for that host");
+                        refusal = refused(kMisdirected, "this server does not answer for that host");
                     } else if (foreignOrigin(request, options.hosts)) {
-                        refusal = errorResponse(kForbidden, ErrorCode::eRequestFailed, "a cross-site socket is refused");
+                        refusal = refused(kForbidden, "a cross-site socket is refused");
                     } else if (chosen.admit) {
                         try {
                             refusal = chosen.admit(request);
                         } catch (const std::exception& error) {
                             bazarish::log::warn(
                                 "upgrade check for {} threw: {}", request.path, error.what());
-                            refusal = errorResponse(500, ErrorCode::eRequestFailed, "internal error");
+                            refusal = refused(500, "internal error");
                         }
                     }
                     if (refusal.has_value()) {
-                        http::response<http::string_body> out{
-                            static_cast<http::status>(refusal->status), parsed.version()};
-                        if (!refusal->contentType.empty()) {
-                            out.set(http::field::content_type, refusal->contentType);
-                        }
-                        for (const auto& header : refusal->headers) {
-                            out.set(header.first, header.second);
-                        }
-                        out.body() = refusal->body;
-                        out.keep_alive(parsed.keep_alive());
-                        out.prepare_payload();
+                        const http::response<http::string_body> out = written(*refusal, parsed);
                         boost::system::error_code refusalError;
                         co_await http::async_write(stream, out,
                             asio::redirect_error(asio::use_awaitable, refusalError));
@@ -746,7 +760,11 @@ asio::awaitable<void> Server::Impl::serveOn(Stream stream)
                         timeouts.keep_alive_pings = !quiet;
                         upgraded.set_option(timeouts);
                         upgraded.set_option(websocket::stream_base::decorator(
-                            [protocol = chosen.subprotocol](websocket::response_type& response) {
+                            [protocol = chosen.subprotocol, name = options.serverName](
+                                websocket::response_type& response) {
+                                if (!name.empty()) {
+                                    response.set(http::field::server, name);
+                                }
                                 if (!protocol.empty()) {
                                     response.set(http::field::sec_websocket_protocol, protocol);
                                 }
@@ -807,7 +825,7 @@ asio::awaitable<void> Server::Impl::serveOn(Stream stream)
                         immediate = handler(request, respond);
                     } catch (const std::exception& error) {
                         bazarish::log::warn("handler for {} threw: {}", request.path, error.what());
-                        immediate = errorResponse(500, ErrorCode::eRequestFailed, "internal error");
+                        immediate = refused(500, "internal error");
                     }
                     if (!immediate.has_value()) {
                         ticket.reset();
@@ -819,17 +837,7 @@ asio::awaitable<void> Server::Impl::serveOn(Stream stream)
                         immediate = *answer;
                     }
                     denyFraming(options.denyFraming, *immediate);
-                    http::response<http::string_body> out{
-                        static_cast<http::status>(immediate->status), parsed.version()};
-                    if (!immediate->contentType.empty()) {
-                        out.set(http::field::content_type, immediate->contentType);
-                    }
-                    for (const auto& header : immediate->headers) {
-                        out.set(header.first, header.second);
-                    }
-                    out.body() = immediate->body;
-                    out.keep_alive(parsed.keep_alive());
-                    out.prepare_payload();
+                    const http::response<http::string_body> out = written(*immediate, parsed);
                     boost::system::error_code writeError;
                     beast::get_lowest_layer(stream).expires_after(options.readTimeout);
                     co_await http::async_write(
@@ -841,12 +849,7 @@ asio::awaitable<void> Server::Impl::serveOn(Stream stream)
                     continue;
                 }
             }
-            const Response unrouted = noSuchRoute();
-            http::response<http::string_body> out{static_cast<http::status>(unrouted.status), parsed.version()};
-            out.set(http::field::content_type, unrouted.contentType);
-            out.body() = unrouted.body;
-            out.keep_alive(parsed.keep_alive());
-            out.prepare_payload();
+            const http::response<http::string_body> out = written(options.refusal.value_or(noSuchRoute()), parsed);
             boost::system::error_code writeError;
             co_await http::async_write(
                 stream, out, asio::redirect_error(asio::use_awaitable, writeError));

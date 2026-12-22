@@ -50,10 +50,12 @@ inline std::string schemeLink(const std::string_view tail)
     return std::string(kSchemeLinkPrefix) + std::string(tail);
 }
 
-inline std::string gatewayLink(const std::string_view url, const std::string_view fingerprint)
+inline std::string gatewayLink(
+    const std::string_view url, const std::string_view fingerprint, const std::string_view pin)
 {
     return webLink(std::string(kGatewayKind) + "v=" + kGatewayLinkVersion + "&url="
-        + std::string(url) + "&fp=" + std::string(fingerprint));
+        + std::string(url) + "&fp=" + std::string(fingerprint)
+        + (pin.empty() ? std::string() : "&pin=" + std::string(pin)));
 }
 
 inline std::string canonicalLink(const std::string_view link)

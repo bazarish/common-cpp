@@ -29,6 +29,8 @@ constexpr const char* kSubject = "bazarish";
 constexpr std::chrono::years kValidity{10};
 constexpr long kValiditySeconds = std::chrono::duration_cast<std::chrono::seconds>(kValidity).count();
 constexpr std::size_t kSerialBytes = 16;
+constexpr std::size_t kPinDigits = 64;
+constexpr std::string_view kHexDigits = "0123456789abcdef";
 
 using ossl::BioPtr;
 using ossl::BlockPtr;
@@ -147,6 +149,18 @@ std::string pinOf(SSL* const connection)
 std::string pinOfCertificate(const fs::path& certificate)
 {
     return pinOfSpki(readCertificate(certificate).get());
+}
+
+std::string pinOfDer(const Bytes& certificate)
+{
+    const unsigned char* at = certificate.data();
+    const X509Ptr read(d2i_X509(nullptr, &at, static_cast<long>(certificate.size())));
+    return read ? pinOfSpki(read.get()) : std::string();
+}
+
+bool isPin(const std::string_view text)
+{
+    return text.size() == kPinDigits && text.find_first_not_of(kHexDigits) == std::string_view::npos;
 }
 
 }  // namespace bazarish::tls

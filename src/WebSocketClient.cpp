@@ -5,6 +5,7 @@
 #include "TlsEngine.hpp"
 #include "bazarish/HostCache.hpp"
 #include "bazarish/Log.hpp"
+#include "bazarish/Tls.hpp"
 
 #include <utility>
 
@@ -23,6 +24,8 @@
 #include <deque>
 #include <memory>
 #include <mutex>
+#include <span>
+#include <stdexcept>
 #include <string_view>
 #include <thread>
 
@@ -223,9 +226,8 @@ public:
         , stream_(std::move(stream))
         , keepalive_(*loop_)
         , farewell_(*loop_)
-        , drawSilence_(dial.silenceBeforePing)
-        , pongWait_(dial.pongTimeout)
-        , pingPayload_(dial.pingPayload)
+        , drawSilence_(dial.silenceBeforeProbe)
+        , probeWait_(dial.probeTimeout)
     {
     }
 
@@ -341,7 +343,20 @@ public:
     {
         asio::post(*loop_, [self = this->shared_from_this()]() {
             self->drawnFor_ = SteadyClock::time_point::max();
-            if (self->drawSilence_ && self->open_.load() && !self->pingOut_) {
+            if (self->probe_ && self->open_.load() && !self->probeOut_) {
+                self->armKeepalive();
+            }
+        });
+    }
+
+    void setProbe(std::function<void()> probe) override
+    {
+        if (!drawSilence_) {
+            throw std::logic_error("websocket: a probe without a silence to wait for");
+        }
+        asio::post(*loop_, [self = this->shared_from_this(), probe = std::move(probe)]() mutable {
+            if (self->open_.load()) {
+                self->probe_ = std::move(probe);
                 self->armKeepalive();
             }
         });
@@ -354,16 +369,8 @@ public:
         closed_ = std::move(closed);
         const std::shared_ptr<ClientSocket> self = this->shared_from_this();
         loop_->restart();
-        if (drawSilence_) {
-            lastSent_ = SteadyClock::now();
-            lastHeard_ = lastSent_;
-            stream_->control_callback(
-                [this](const websocket::frame_type, const beast::string_view) {
-                    lastHeard_ = SteadyClock::now();
-                    quietMoved();
-                });
-            armKeepalive();
-        }
+        lastSent_ = SteadyClock::now();
+        lastHeard_ = lastSent_;
         readNext();
         thread_ = std::thread([self]() {
             tOnSocketThread = true;
@@ -482,7 +489,7 @@ private:
             });
     }
 
-    // Each quiet spell draws its own wait, so no two pings need be the same time apart.
+    // Each quiet spell draws its own wait, so no two probes need be the same time apart.
     SteadyClock::duration silence()
     {
         const SteadyClock::time_point quietSince = std::min(lastSent_, lastHeard_);
@@ -495,22 +502,22 @@ private:
 
     void quietMoved()
     {
-        if (!drawSilence_ || !open_.load()) {
+        if (!probe_ || !open_.load()) {
             return;
         }
-        if (pingOut_ && lastHeard_ >= pingSentAt_) {
-            pingOut_ = false;
+        if (probeOut_ && lastHeard_ >= probedAt_) {
+            probeOut_ = false;
         }
-        if (!pingOut_ && std::min(lastSent_, lastHeard_) != drawnFor_) {
+        if (!probeOut_ && std::min(lastSent_, lastHeard_) != drawnFor_) {
             armKeepalive();
         }
     }
 
-    // A ping only after silence either way; one left unanswered past its wait ends the link.
+    // A probe only after silence either way; one left unanswered past its wait ends the link.
     void armKeepalive()
     {
-        const SteadyClock::time_point due = pingOut_
-            ? pingSentAt_ + pongWait_
+        const SteadyClock::time_point due = probeOut_
+            ? probedAt_ + probeWait_
             : std::min(lastSent_, lastHeard_) + silence();
         keepalive_.expires_at(due);
         keepalive_.async_wait(
@@ -527,30 +534,19 @@ private:
             return;
         }
         const SteadyClock::time_point now = SteadyClock::now();
-        if (pingOut_ && lastHeard_ >= pingSentAt_) {
-            pingOut_ = false;
+        if (probeOut_ && lastHeard_ >= probedAt_) {
+            probeOut_ = false;
         }
-        if (pingOut_ && now >= pingSentAt_ + pongWait_) {
-            bazarish::log::info("websocket: a ping went unanswered for {} s; closed",
-                pongWait_.count());
+        if (probeOut_ && now >= probedAt_ + probeWait_) {
+            bazarish::log::info("websocket: a probe went unanswered for {} s; closed",
+                probeWait_.count());
             close();
             return;
         }
-        if (!pingOut_ && now - std::min(lastSent_, lastHeard_) >= silence()) {
-            websocket::ping_data payload;
-            if (pingPayload_) {
-                const std::string carried = pingPayload_();
-                payload.assign(carried.data(), std::min(carried.size(), payload.max_size()));
-            }
-            stream_->async_ping(payload,
-                [self = this->shared_from_this()](const boost::system::error_code& error) {
-                    if (error) {
-                        self->close();
-                    }
-                });
-            pingOut_ = true;
-            pingSentAt_ = now;
-            lastSent_ = now;
+        if (!probeOut_ && now - std::min(lastSent_, lastHeard_) >= silence()) {
+            probeOut_ = true;
+            probedAt_ = now;
+            probe_();
         }
         armKeepalive();
     }
@@ -574,12 +570,12 @@ private:
     const std::function<std::chrono::milliseconds()> drawSilence_;
     SteadyClock::duration silence_{};
     SteadyClock::time_point drawnFor_ = SteadyClock::time_point::max();
-    const std::chrono::seconds pongWait_;
-    const std::function<std::string()> pingPayload_;
+    const std::chrono::seconds probeWait_;
+    std::function<void()> probe_;
     SteadyClock::time_point lastSent_{};
     SteadyClock::time_point lastHeard_{};
-    SteadyClock::time_point pingSentAt_{};
-    bool pingOut_ = false;
+    SteadyClock::time_point probedAt_{};
+    bool probeOut_ = false;
 };
 
 struct Connected {
@@ -589,6 +585,7 @@ struct Connected {
 #endif
     std::unique_ptr<beast::tcp_stream> plain;
     std::string error;
+    bool wrongCertificate = false;
 };
 
 // Beast's timeouts apply to asynchronous operations only.
@@ -649,6 +646,10 @@ Connected connect(const SocketDial& dial, [[maybe_unused]] const TlsProfile prof
     }
 
     if (!dial.tls) {
+        if (!dial.pin.empty()) {
+            out.error = "a certificate is named for a link without TLS";
+            return out;
+        }
         out.plain = std::make_unique<beast::tcp_stream>(*out.loop);
         out.plain->expires_after(dial.connectTimeout);
         error = awaited(*out.loop, [&out, &found](auto&& handler) {
@@ -673,9 +674,18 @@ Connected connect(const SocketDial& dial, [[maybe_unused]] const TlsProfile prof
     return out;
 #else
     const std::string serverName = isAddressLiteral(dial.host) ? std::string() : dial.host;
+    // A resumed session shows no certificate, so one made under another pin must not be found.
+    const std::string sessionKey = dial.host + ":" + std::to_string(dial.port) + "#" + dial.pin;
+    const std::shared_ptr<bool> wrongCertificate = std::make_shared<bool>(false);
+    LeafCheck leafCheck;
+    if (!dial.pin.empty()) {
+        leafCheck = [wrongCertificate, pin = dial.pin](const std::span<const unsigned char> certificate) {
+            *wrongCertificate = tls::pinOfDer(Bytes(certificate.begin(), certificate.end())) != pin;
+            return !*wrongCertificate;
+        };
+    }
     out.secure = std::make_unique<TlsStream>(*out.loop,
-        std::make_unique<TlsEngine>(
-            serverName, dial.host + ":" + std::to_string(dial.port), profile));
+        std::make_unique<TlsEngine>(serverName, sessionKey, profile, std::move(leafCheck)));
     beast::get_lowest_layer(*out.secure).expires_after(dial.connectTimeout);
     error = awaited(*out.loop, [&out, &found](auto&& handler) {
         beast::get_lowest_layer(*out.secure).async_connect(found, std::move(handler));
@@ -687,6 +697,11 @@ Connected connect(const SocketDial& dial, [[maybe_unused]] const TlsProfile prof
     beast::get_lowest_layer(*out.secure).expires_after(dial.connectTimeout);
     error = awaited(*out.loop,
         [&out](auto&& handler) { out.secure->async_handshake(std::move(handler)); });
+    if (*wrongCertificate) {
+        out.wrongCertificate = true;
+        out.error = "the front's certificate is not the one the gateway's link names";
+        return out;
+    }
     if (error) {
         const std::string& failure = out.secure->engine().failure();
         out.error = "the handshake failed: " + (failure.empty() ? error.message() : failure);
@@ -715,7 +730,7 @@ std::string upgrade(
 {
     websocket::stream_base::timeout timeouts{};
     timeouts.handshake_timeout = dial.connectTimeout;
-    const bool ownKeepalive = static_cast<bool>(dial.silenceBeforePing);
+    const bool ownKeepalive = static_cast<bool>(dial.silenceBeforeProbe);
     timeouts.idle_timeout = ownKeepalive
         ? websocket::stream_base::none()
         : std::chrono::duration_cast<std::chrono::steady_clock::duration>(dial.idleTimeout);
@@ -750,6 +765,7 @@ SocketDialResult openSocket(const SocketDial& dial,
     Connected connected = connect(dial, TlsProfile::eWebSocket);
     if (!connected.error.empty()) {
         result.error = connected.error;
+        result.wrongCertificate = connected.wrongCertificate;
         return result;
     }
 

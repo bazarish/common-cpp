@@ -298,6 +298,11 @@ bool isFiller(const RecordBody& body)
     return body.frame.empty();
 }
 
+Bytes idleRecord(const std::uint8_t flags, shape::RandomSource& random)
+{
+    return recordOf({}, flags, paddedTotal(kRecordHeaderBytes, random));
+}
+
 MediaRegime drawMediaRegime(shape::RandomSource& random)
 {
     MediaRegime regime;
@@ -405,24 +410,6 @@ std::optional<Bytes> HostElision::restore(const Bytes& frame)
         return std::nullopt;
     }
     return withHost(frame, {}, last_);
-}
-
-std::string pingCarrying(const std::uint8_t flags, shape::RandomSource& random)
-{
-    const std::size_t room = kMaxPingPayloadBytes - kRecordFlagsBytes;
-    const auto padding = static_cast<std::size_t>(
-        std::floor(shape::uniformOpen(random) * static_cast<double>(room + 1)));
-    std::string payload(kRecordFlagsBytes, static_cast<char>(flags));
-    payload.append(std::min(padding, room), '\0');
-    return payload;
-}
-
-std::optional<std::uint8_t> flagsOfPing(const std::string& payload)
-{
-    if (payload.size() < kRecordFlagsBytes || payload.size() > kMaxPingPayloadBytes) {
-        return std::nullopt;
-    }
-    return static_cast<std::uint8_t>(payload.front());
 }
 
 Hello makeHello(const Cover& cover, const OpeningCard& card)
@@ -636,6 +623,17 @@ std::uint64_t ChannelSocket::mediaDropped() const
 void ChannelSocket::sendSealed(const Bytes& plaintext)
 {
     lane_->seal(plaintext);
+}
+
+void ChannelSocket::probe()
+{
+    const std::uint8_t flags = hooks_.flags ? hooks_.flags() : 0;
+    sendSealed(idleRecord(flags | kRecordAsks, random_));
+}
+
+void ChannelSocket::answerProbe()
+{
+    sendSealed(idleRecord(hooks_.flags ? hooks_.flags() : 0, random_));
 }
 
 void ChannelSocket::send(std::vector<unsigned char> message)
@@ -867,6 +865,7 @@ ChannelOpened openChannel(const http::SocketDial& dial, const std::string& finge
     ChannelOpened result;
     if (dialled.socket == nullptr) {
         result.error = dialled.error;
+        result.wrongGateway = dialled.wrongCertificate;
         return result;
     }
     const http::SocketPtr raw = dialled.socket;
@@ -948,6 +947,13 @@ ChannelOpened openChannel(const http::SocketDial& dial, const std::string& finge
     }
     if (outOfTurn) {
         return fail("the gateway spoke before the client's first frame");
+    }
+    if (dial.silenceBeforeProbe) {
+        raw->setProbe([weak = std::weak_ptr<ChannelSocket>(channel)]() {
+            if (const std::shared_ptr<ChannelSocket> held = weak.lock()) {
+                held->probe();
+            }
+        });
     }
     result.socket = channel;
     return result;

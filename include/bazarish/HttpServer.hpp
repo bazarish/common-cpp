@@ -76,6 +76,8 @@ public:
         std::vector<std::string> clientPins;
         // No port; when set, Host must name one of them.
         std::vector<std::string> hosts;
+        std::optional<Response> refusal;
+        std::string serverName;
         // Off: routes run on the server's threads and are reached only through dispatch.
         bool listen = true;
     };
