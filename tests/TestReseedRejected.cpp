@@ -5,6 +5,7 @@
 
 #include "TestUtil.hpp"
 
+#include <Crypto.h>
 #include <Identity.h>
 #include <RouterInfo.h>
 #include <version.h>
@@ -24,7 +25,6 @@ namespace {
 
 constexpr int kRouters = 3;
 constexpr int kPort = 20000;
-constexpr std::size_t kStaticKeyBytes = 32;
 constexpr std::size_t kIvBytes = 16;
 constexpr char kMainNetId[] = "2";
 constexpr char kFailed[] = "Reseed: Failed to reseed from ";
@@ -37,9 +37,10 @@ Bytes routerRecord(const bool addressed)
     info.SetProperty("netId", kMainNetId);
     info.SetProperty("router.version", I2P_VERSION);
     if (addressed) {
-        const Bytes staticKey = randomBytes(kStaticKeyBytes);
+        i2pd::crypto::X25519Keys staticKey;
+        staticKey.GenerateKeys();
         const Bytes iv = randomBytes(kIvBytes);
-        info.AddNTCP2Address(staticKey.data(), iv.data(), kPort, i2pd::data::RouterInfo::AddressCaps::eV4);
+        info.AddNTCP2Address(staticKey.GetPublicKey(), iv.data(), kPort, i2pd::data::RouterInfo::AddressCaps::eV4);
     }
     info.CreateBuffer(keys);
     return Bytes(info.GetBuffer(), info.GetBuffer() + info.GetBufferLen());
