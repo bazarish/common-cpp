@@ -2,10 +2,18 @@
 #include "bazarish/Pass.hpp"
 
 #include "bazarish/Crypto.hpp"
+#include "bazarish/Hmac.hpp"
+#include "bazarish/SecretBytes.hpp"
 
 #include <stdexcept>
 
 namespace bazarish {
+
+namespace {
+
+constexpr char kPassLabel[] = "bazarish delivery pass v1";
+
+}  // namespace
 
 Bytes deliveryPass(const Bytes& deliverySecret, const std::string& peerFingerprint)
 {
@@ -15,9 +23,10 @@ Bytes deliveryPass(const Bytes& deliverySecret, const std::string& peerFingerpri
     if (peerFingerprint.empty()) {
         throw std::invalid_argument("a delivery pass needs a correspondent");
     }
-    Bytes material = deliverySecret;
-    material.insert(material.end(), peerFingerprint.begin(), peerFingerprint.end());
-    return sha256(material);
+    Bytes message(kPassLabel, kPassLabel + sizeof(kPassLabel) - 1);
+    message.insert(message.end(), peerFingerprint.begin(), peerFingerprint.end());
+    const SecretBytes pass = service::hmacSha256(SecretBytes(deliverySecret), message);
+    return Bytes(pass.bytes().begin(), pass.bytes().end());
 }
 
 Bytes deliveryPassHandle(const Bytes& pass)

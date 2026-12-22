@@ -45,6 +45,12 @@ try {
     CHECK(deliveryPass(secret, kAlice) != forBob);
     CHECK(deliveryPass(other, kBob) != forBob);
 
+    Bytes counting(kDeliverySecretSize);
+    for (std::size_t i = 0; i < counting.size(); ++i) {
+        counting[i] = static_cast<std::uint8_t>(i);
+    }
+    CHECK(toHex(deliveryPass(counting, kBob)) == "d99f97959539757f664b115a24b45fae4124b7eca4fb117dae1ef7965a1a1117");
+
     CHECK(throws([&]() { deliveryPass(Bytes{1, 2, 3}, kBob); }));
     CHECK(throws([&]() { deliveryPass(secret, ""); }));
 
