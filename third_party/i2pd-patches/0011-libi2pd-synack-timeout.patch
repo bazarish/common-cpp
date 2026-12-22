@@ -1,0 +1,48 @@
+diff --git a/libi2pd/Streaming.cpp b/libi2pd/Streaming.cpp
+index f9b9a440..78a25014 100644
+--- a/libi2pd/Streaming.cpp
++++ b/libi2pd/Streaming.cpp
+@@ -312,7 +312,7 @@ namespace stream
+ 			// schedule ack for last message
+ 			if (m_Status == eStreamStatusOpen)
+ 			{
+-				if (!m_IsAckSendScheduled)
++				if (!m_IsAckSendScheduled || !receivedSeqn) // SYNACK timeout might be scheduled
+ 				{
+ 					auto ackTimeout = m_RTT/10;
+ 					if (ackTimeout > m_AckDelay) ackTimeout = m_AckDelay;
+@@ -394,9 +394,12 @@ namespace stream
+ 						ScheduleAck (ackTimeout);
+ 					}
+ 				}
+-				else
++				else if (m_IsIncoming)
+ 					// wait for SYN
+ 					ScheduleAck (SYN_TIMEOUT);
++				else if (!m_IsAckSendScheduled)
++					// wait for SYNACK, further packets don't extend it
++					ScheduleAck (SYNACK_TIMEOUT);
+ 			}
+ 		}
+ 	}
+@@ -1974,7 +1977,7 @@ namespace stream
+ 			{
+ 				if (m_LastReceivedSequenceNumber < 0)
+ 				{
+-					LogPrint (eLogWarning, "Streaming: SYN has not been received after ", SYN_TIMEOUT, " milliseconds after follow on, terminate rSID=", m_RecvStreamID, ", sSID=", m_SendStreamID);
++					LogPrint (eLogWarning, "Streaming: SYN has not been received after ", m_IsIncoming ? SYN_TIMEOUT : SYNACK_TIMEOUT, " milliseconds after follow on, terminate rSID=", m_RecvStreamID, ", sSID=", m_SendStreamID);
+ 					m_Status = eStreamStatusReset;
+ 					Close ();
+ 					return;
+diff --git a/libi2pd/Streaming.h b/libi2pd/Streaming.h
+index 3bddab92..c94f7ee2 100644
+--- a/libi2pd/Streaming.h
++++ b/libi2pd/Streaming.h
+@@ -70,6 +70,7 @@ namespace stream
+ 	const int INITIAL_PACING_TIME = 1000 * INITIAL_RTT / INITIAL_WINDOW_SIZE; // in microseconds
+ 	const int MIN_SEND_ACK_TIMEOUT = 2; // in milliseconds
+ 	const int SYN_TIMEOUT = 200; // how long we wait for SYN after follow-on, in milliseconds
++	const int SYNACK_TIMEOUT = 2*INITIAL_RTO + INITIAL_RTT; // same for outgoing stream, second resend of SYNACK takes another path
+ 	const size_t MAX_PENDING_INCOMING_BACKLOG = 1024;
+ 	const int PENDING_INCOMING_TIMEOUT = 10; // in seconds
+ 	const int MAX_RECEIVE_TIMEOUT = 90; // in seconds

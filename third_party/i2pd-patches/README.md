@@ -119,3 +119,10 @@ file here.
   their private bytes with `OPENSSL_cleanse` when destroyed or overwritten, and the
   blinded private key of an encrypted leaseset is wiped the same way instead of by a
   `memset` the compiler may drop. Drop this patch if/when upstream wipes them.
+- `0011-libi2pd-synack-timeout.patch` - an outgoing stream whose follow-on packets
+  overtake the responder's SYN waits for it 19.5 s from the first of them and is then
+  reset as before: the responder repeats the SYN every 9 s, first over the path that lost
+  it and then over another; upstream resets it after 200 ms, which ends
+  a request the repeat would have completed. An incoming stream keeps the 200 ms. The
+  SYN's arrival replaces the wait with the usual ack delay. Drop this patch if/when
+  upstream gives outgoing streams a wait of their own.
