@@ -90,10 +90,8 @@ void sendI2pHttpRequest(Stream& stream, const std::string& method,
     const std::string& host, const std::string& path,
     const std::map<std::string, std::string>& headers, const std::string& body)
 {
-    stream.writeAll(viewOf(buildI2pHttpRequest(method, host, path, headers, body.size())));
-    if (!body.empty()) {
-        stream.writeAll(viewOf(body));
-    }
+    // One write: a far end that answers the head alone and closes would fail a second one, and its answer would be lost.
+    stream.writeAll(viewOf(buildI2pHttpRequest(method, host, path, headers, body.size()) + body));
 }
 
 // Null when the host is not reached in time; the read deadline is set for what follows.
