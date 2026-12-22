@@ -821,6 +821,11 @@ public:
         std::int64_t until = 0;
     };
 
+    struct AliasTaken {
+        std::uint64_t usd = 0;
+        std::uint64_t cellFeeUsd = 0;
+    };
+
     struct AliasQuote {
         std::uint64_t microUsdPerXmr = 0;
         std::uint64_t seconds = 0;
@@ -1672,7 +1677,8 @@ public:
     std::string aliasOffer(const std::string& alias, const std::string& receivingCode);
     void aliasAccept(const std::string& alias, const std::string& offerCode);
     std::string aliasGiveTokens(std::uint64_t usd);
-    std::uint64_t aliasTakeTokens(const std::string& code);
+    AliasTaken aliasTakeTokens(const std::string& code);
+    std::uint64_t aliasMakeCell();
     std::vector<AliasGift> aliasGifts();
     std::string aliasGiftCode(const std::string& id);
     std::uint64_t aliasTakeBack(const std::string& id);

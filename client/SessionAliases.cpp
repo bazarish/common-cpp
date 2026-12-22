@@ -607,12 +607,29 @@ std::string Session::AliasWork::aliasGiveTokens(const std::uint64_t usd)
     return code;
 }
 
-std::uint64_t Session::AliasWork::aliasTakeTokens(const std::string& code)
+Session::AliasTaken Session::AliasWork::aliasTakeTokens(const std::string& code)
 {
     (void)resumeOpenOps();
-    const std::uint64_t taken = wallet().take(fromBase64Url(code));
+    AliasTaken taken;
+    taken.usd = wallet().take(fromBase64Url(code));
+    if (taken.usd > registry::kCellFeeUsd) {
+        try {
+            taken.cellFeeUsd = wallet().makeCell();
+        } catch (const std::exception& error) {
+            log::warn("the transfer was received, the account's cell was not made: {}", error.what());
+        }
+    }
     cellWrittenByHand();
     return taken;
+}
+
+std::uint64_t Session::AliasWork::aliasMakeCell()
+{
+    (void)resumeOpenOps();
+    const std::uint64_t paid = wallet().makeCell();
+    takeNames();
+    cellWrittenByHand();
+    return paid;
 }
 
 std::vector<Session::AliasGift> Session::AliasWork::aliasGifts()

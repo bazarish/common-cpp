@@ -94,6 +94,7 @@ public:
     DepositQuote quote(const Bytes& depositId);
     std::uint64_t balanceUsd() const;
     bool hasCell() const;
+    std::uint64_t makeCell();
 
     void buy(const AliasQuery& name, std::uint64_t years);
     void renew(const AliasQuery& name, std::uint64_t years);
@@ -158,6 +159,7 @@ private:
     void save();
     void cellChanged();
     void writeCell();
+    nlohmann::json firstCell(const nlohmann::json& state) const;
 
     SecretBytes nameSeed_;
     RegistryLink link_;

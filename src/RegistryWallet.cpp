@@ -285,7 +285,7 @@ json RegistryWallet::runJournaled(const std::string& op, json body, const std::v
         body["blinded"] = blinded;
     }
     json inputList = json::array();
-    if (op == "token.exchange" || op == "slot.buy" || op == "slot.renew") {
+    if (op == "token.exchange" || op == "slot.buy" || op == "slot.renew" || op == "cell.make") {
         json tokens = json::array();
         for (const Bytes& prepared : inputs) {
             tokens.push_back(tokenJsonOf(prepared));
@@ -352,7 +352,7 @@ json RegistryWallet::sendEntry(json& entry)
     settleInputs(std::nullopt, true);
     entry["open"] = false;
     entry["outputs"] = json::array();
-    const bool madeCell = entry.at("op") == "deposit.redeem" && entry.at("body").contains("cell");
+    const bool madeCell = entry.at("body").contains("cell");
     if (entry.at("op") == "deposit.open") {
         const Bytes signedBody = bytesOf(answer.at("body"));
         const json opened = parseCanonicalCbor(signedBody);
@@ -551,16 +551,39 @@ std::uint64_t RegistryWallet::redeem(const Bytes& depositId)
         }
     }
     if (fee != 0) {
-        const CellKeys keys = cellKeys(nameSeed_);
-        const SealedBox box
-            = sealCell(keys.sealSeed, keys.cellId, 1, canonicalCbor(sealedState(state_, link_.clock())));
-        body["cell"] = {{"cellKey", ownerKeyJson(publicKeyOf(keys.signer))}, {"salt", binary(box.salt)},
-            {"ct", binary(box.ct)},
-            {"sig", signatureJson(signBody(keys.signer, kCellDomain, cellSigned(keys.cellId, 1, box)))}};
+        body["cell"] = firstCell(state_);
     }
     (void)runJournaled("deposit.redeem", body, {}, splitIntoDenominations(taken, issuingValues()));
     cellChanged();
     return taken;
+}
+
+json RegistryWallet::firstCell(const json& state) const
+{
+    const CellKeys keys = cellKeys(nameSeed_);
+    const SealedBox box = sealCell(keys.sealSeed, keys.cellId, 1, canonicalCbor(sealedState(state, link_.clock())));
+    return {{"cellKey", ownerKeyJson(publicKeyOf(keys.signer))}, {"salt", binary(box.salt)}, {"ct", binary(box.ct)},
+        {"sig", signatureJson(signBody(keys.signer, kCellDomain, cellSigned(keys.cellId, 1, box)))}};
+}
+
+std::uint64_t RegistryWallet::makeCell()
+{
+    const Operation operation(*this);
+    if (hasCell() || restoreFromCell()) {
+        return 0;
+    }
+    const std::vector<Bytes> tokens = pay(kCellFeeUsd);
+    json paid = state_;
+    json left = json::array();
+    for (const json& token : paid.at("tokens")) {
+        if (std::find(tokens.begin(), tokens.end(), bytesOf(token.at("prepared"))) == tokens.end()) {
+            left.push_back(token);
+        }
+    }
+    paid["tokens"] = left;
+    (void)runJournaled("cell.make", {{"cell", firstCell(paid)}}, tokens, {});
+    cellChanged();
+    return kCellFeeUsd;
 }
 
 std::uint64_t RegistryWallet::cellFeeDueUsd() const
@@ -753,9 +776,6 @@ void RegistryWallet::noteName(
 void RegistryWallet::buy(const AliasQuery& name, const std::uint64_t years)
 {
     const Operation operation(*this);
-    if (!hasCell()) {
-        throw RegistryRefused("NO_CELL", "the account's cell comes with its first deposit", nullptr);
-    }
     const NameSlot slot = deriveSlot(name);
     const NameAnswer answer = resolveSlot(slot, link_.readHosts, link_.get, link_.root, link_.clock(), *link_.floor);
     if (answer.state != NameState::eFree) {
@@ -840,9 +860,6 @@ void RegistryWallet::revokeOffer(const AliasQuery& name)
 void RegistryWallet::accept(const AliasQuery& name, const Bytes& offerBytes)
 {
     const Operation operation(*this);
-    if (!hasCell()) {
-        throw RegistryRefused("NO_CELL", "the account's cell comes with its first deposit", nullptr);
-    }
     const NameSlot slot = deriveSlot(name);
     const Offer offer = offerFromJson(parseCanonicalCbor(offerBytes));
     const OfferBody body = decodeOfferBody(offer.body);
