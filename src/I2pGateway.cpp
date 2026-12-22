@@ -756,7 +756,7 @@ void StreamState::close()
         const std::lock_guard<std::mutex> lock(mutex_);
         tell = !closed_;
         closed_ = true;
-        endWhenDrained_ = tell;
+        endWhenDrained_ = endWhenDrained_ || tell;
     }
     if (tell) {
         drain();

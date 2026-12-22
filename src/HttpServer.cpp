@@ -55,6 +55,7 @@ constexpr int kNotFound = 404;
 constexpr int kMisdirected = 421;
 // RFC 9110, 15.5.15.
 constexpr int kUriTooLong = 414;
+constexpr std::chrono::milliseconds kAcceptPause{100};
 
 Response noSuchRoute()
 {
@@ -894,6 +895,8 @@ asio::awaitable<void> Server::Impl::serveTls(tcp::socket socket)
 
 asio::awaitable<void> Server::Impl::accept()
 {
+    asio::steady_timer pause(io);
+    bool failing = false;
     while (!stopping.load()) {
         boost::system::error_code acceptError;
         tcp::socket socket(asio::make_strand(io));
@@ -907,9 +910,17 @@ asio::awaitable<void> Server::Impl::accept()
             if (stopping.load()) {
                 break;
             }
-            bazarish::log::warn("accept failed: {}", acceptError.message());
+            if (!failing) {
+                bazarish::log::warn("accept failed: {}", acceptError.message());
+            }
+            failing = true;
+            // Out of descriptors, accept fails again at once until one is given back.
+            pause.expires_after(kAcceptPause);
+            boost::system::error_code woken;
+            co_await pause.async_wait(asio::redirect_error(asio::use_awaitable, woken));
             continue;
         }
+        failing = false;
         const asio::any_io_executor executor = socket.get_executor();
         if (tls) {
             asio::co_spawn(executor, serveTls(std::move(socket)), asio::detached);
