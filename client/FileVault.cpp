@@ -24,6 +24,7 @@ namespace fs = std::filesystem;
 constexpr std::string_view kVaultLabel = "bz-filestorage";
 constexpr std::string_view kNameLabel = "name";
 constexpr std::string_view kIvLabel = "iv";
+constexpr std::string_view kCipherLabel = "cipher";
 constexpr std::size_t kNameBytes = 16;
 constexpr std::size_t kNoteNonceBytes = 16;
 constexpr char kVaultDirSuffix[] = ".vault";
@@ -49,6 +50,7 @@ SecretBytes vaultKeyOf(const SecretBytes& accountSecret)
 FileVault::FileVault(fs::path dir, const SecretBytes& accountSecret)
     : dir_(std::move(dir))
     , key_(vaultKeyOf(accountSecret))
+    , cipherKey_(service::hmacSha256(key_, viewOf(kCipherLabel)))
 {
 }
 
@@ -68,7 +70,7 @@ void FileVault::apply(const fs::path& file, const ByteView nonce, const std::uin
     const SecretBytes iv = service::hmacSha256(key_, seed);
     AesCounter start{};
     std::copy_n(iv.bytes().begin(), start.size(), start.begin());
-    aes256CtrAt(key_, start, offset, data);
+    aes256CtrAt(cipherKey_, start, offset, data);
 }
 
 bool FileVault::read(const fs::path& file, const std::uint64_t offset, const ByteBuffer data) const

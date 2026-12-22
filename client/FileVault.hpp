@@ -31,6 +31,7 @@ private:
 
     const std::filesystem::path dir_;
     const SecretBytes key_;
+    const SecretBytes cipherKey_;
 };
 
 std::filesystem::path fileVaultDirOf(const std::filesystem::path& accountDb);
