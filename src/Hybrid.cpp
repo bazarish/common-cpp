@@ -9,10 +9,12 @@
 
 #include <algorithm>
 #include <cstring>
+#include <initializer_list>
 #include <memory>
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <utility>
 
 namespace {
@@ -52,6 +54,23 @@ nlohmann::json parseFrame(const Bytes& frame)
         throw std::runtime_error("frame is not a CBOR map");
     }
     return parsed;
+}
+
+void requireOnly(const nlohmann::json& map, const std::initializer_list<std::string_view> names)
+{
+    if (!map.is_object() || map.size() != names.size()) {
+        throw std::runtime_error("a frame holds exactly the fields of its kind");
+    }
+    for (const std::string_view name : names) {
+        if (!map.contains(name)) {
+            throw std::runtime_error("a frame lacks the field " + std::string(name));
+        }
+    }
+}
+
+void requireSealed(const nlohmann::json& frame)
+{
+    requireOnly(frame, {"v", "kid", "kem", "eph", "n", "ct"});
 }
 
 void requireVersion(const nlohmann::json& frame)
@@ -245,8 +264,11 @@ VerifiedJson verifyJson(const Bytes& frame)
     const nlohmann::json parsed = parseFrame(frame);
     requireVersion(parsed);
 
+    requireOnly(parsed, {"v", "body", "c", "q"});
     const nlohmann::json& classical = parsed.at("c");
     const nlohmann::json& pq = parsed.at("q");
+    requireOnly(classical, {"alg", "pub", "sig"});
+    requireOnly(pq, {"alg", "pub", "sig"});
     if (classical.at("alg").get<std::string>() != kClassicalSigningAlgorithm) {
         throw std::runtime_error("signed frame: unexpected classical algorithm");
     }
@@ -327,6 +349,7 @@ Bytes sealedKid(const Bytes& frame)
 {
     const nlohmann::json parsed = parseFrame(frame);
     requireVersion(parsed);
+    requireSealed(parsed);
     return kidOf(parsed);
 }
 
@@ -341,6 +364,7 @@ SecretBytes unseal(const Bytes& frame, const Key& recipientPrivateKey)
 
     const nlohmann::json parsed = parseFrame(frame);
     requireVersion(parsed);
+    requireSealed(parsed);
     const Bytes kid = kidOf(parsed);
     const Bytes kemCiphertext = bytesOf(parsed.at("kem").get_binary());
     const Bytes ephemeralPublic = bytesOf(parsed.at("eph").get_binary());

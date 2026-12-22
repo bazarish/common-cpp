@@ -182,6 +182,14 @@ try {
         frame.begin(), frame.begin() + static_cast<std::ptrdiff_t>(frame.size() / 2))));
 
     {
+        nlohmann::json padded = decode(frame);
+        padded["x"] = 1;
+        CHECK_THROWS(hybrid::verifyJson(encode(padded)));
+        nlohmann::json paddedHalf = decode(frame);
+        paddedHalf["q"]["x"] = 1;
+        CHECK_THROWS(hybrid::verifyJson(encode(paddedHalf)));
+    }
+    {
         nlohmann::json tampered = decode(frame);
         Bytes bodyBytes = bytesOf(tampered.at("body"));
         bodyBytes[0] ^= 0x01;
@@ -259,6 +267,18 @@ try {
     CHECK_THROWS(hybrid::seal(plaintext, Key::generateSigning(), kid));
     CHECK_THROWS(hybrid::seal(plaintext, sealingPublic, Bytes(hybrid::kMaxSealKidBytes + 1, 0x01)));
     CHECK_THROWS(hybrid::unseal(Bytes{0x00, 0x01, 0x02}, sealing));
+    {
+        nlohmann::json padded = decode(envelope);
+        padded["x"] = 1;
+        CHECK_THROWS(hybrid::unseal(encode(padded), sealing));
+        CHECK_THROWS(hybrid::sealedKid(encode(padded)));
+    }
+    {
+        constexpr std::size_t kX25519Bytes = 32;
+        nlohmann::json smallOrder = decode(envelope);
+        smallOrder["eph"] = nlohmann::json::binary(Bytes(kX25519Bytes, 0));
+        CHECK_THROWS(hybrid::unseal(encode(smallOrder), sealing));
+    }
 
     {
         Bytes corrupted = envelope;
