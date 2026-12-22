@@ -538,7 +538,8 @@ TorrentMeta readTorrentFile(const Bytes& torrentFile)
     if (!torrent.IsValid()) {
         throw std::invalid_argument("not a torrent the engine can take");
     }
-    return TorrentMeta{fromI2pd(torrent.GetInfoHash()), std::string(torrent.GetName()), torrent.GetLength()};
+    return TorrentMeta{
+        fromI2pd(torrent.GetInfoHash()), std::string(torrent.GetName()), torrent.GetLength(), torrent.GetPieceLength()};
 }
 
 struct TorrentPieceCopy::Parsed {
@@ -583,7 +584,8 @@ TorrentPieceCopy::~TorrentPieceCopy() = default;
 TorrentMeta TorrentPieceCopy::meta() const
 {
     const i2pd::torrents::Torrent& torrent = parsed_->source;
-    return TorrentMeta{fromI2pd(torrent.GetInfoHash()), std::string(torrent.GetName()), torrent.GetLength()};
+    return TorrentMeta{
+        fromI2pd(torrent.GetInfoHash()), std::string(torrent.GetName()), torrent.GetLength(), torrent.GetPieceLength()};
 }
 
 std::size_t TorrentPieceCopy::pieces() const

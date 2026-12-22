@@ -144,6 +144,7 @@ struct TorrentMeta {
     TorrentHash infoHash{};
     std::string name;
     std::uint64_t length = 0;
+    std::size_t pieceLength = 0;
 };
 
 TorrentMeta readTorrentFile(const Bytes& torrentFile);
