@@ -26,6 +26,7 @@ enum class LocalFailure {
     eFileUnwritable,
     eFileChanged,
     eNoSeeder,
+    eNoPeers,
     eTorrentListed,
     eFolderEmpty,
     eFolderTooBig,

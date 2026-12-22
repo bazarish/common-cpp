@@ -102,6 +102,9 @@ struct TorrentItem {
     std::string magnet;
 };
 
+// A chat's file that finds no peer for this long stops; its part stays, and it is resumed by hand.
+inline constexpr std::chrono::milliseconds kPeerSearch = std::chrono::minutes(10);
+
 // The torrents an account shares and fetches, each from its own one-time I2P destination.
 class TorrentShelf {
 public:
@@ -114,7 +117,7 @@ public:
     // askSeed, when a file fetched from a chat has no peers, to ask that chat to seed it.
     TorrentShelf(bazarish::i2p::Router& router, std::shared_ptr<const FileVault> vault,
         std::shared_ptr<const FileSource> files, std::string accountLabel, TransferEventFn onEvent, PersistFn persist,
-        SharedFn onShared, AskSeedFn askSeed);
+        SharedFn onShared, AskSeedFn askSeed, std::chrono::milliseconds peerSearch = kPeerSearch);
     ~TorrentShelf();
     TorrentShelf(const TorrentShelf&) = delete;
     TorrentShelf& operator=(const TorrentShelf&) = delete;
@@ -194,6 +197,9 @@ private:
     // A fetch's parts, its files too when whole, and the folders left empty.
     static void removeFetched(const Entry& entry, bool whole);
     void halt(Entry& entry, const std::string& error);
+    void wake(Entry& entry);
+    // True once a chat's fetch has gone the whole search without a peer.
+    bool searchedInVain(Entry& entry, bool stalled) const;
     void fail(Entry& entry, const std::exception& error);
     void poll(std::int64_t nowMs);
     // True when the saved state changed.
@@ -212,6 +218,7 @@ private:
     const PersistFn persist_;
     const SharedFn onShared_;
     const AskSeedFn askSeed_;
+    const std::chrono::milliseconds peerSearch_;
     // Held through every change and every poll, so a torrent never stops under a poll.
     std::mutex busy_;
     std::mutex mutex_;

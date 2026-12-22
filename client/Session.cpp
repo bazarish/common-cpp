@@ -9368,6 +9368,10 @@ void Session::fetchStory(const std::string& author, const std::string& id)
 {
     const std::optional<Story> story = storyBook().find(author, id);
     if (story.has_value() && story->kind == StoryKind::eVideo) {
+        if (torrentShelf().listed(id)) {
+            torrentShelf().resume(id);
+            return;
+        }
         fetchStoryVideo(*story);
     }
 }

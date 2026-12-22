@@ -621,6 +621,8 @@ struct TorrentShelf::Entry {
     std::int64_t askedAtMs = 0;
     std::uint64_t gotBytes = 0;
     std::int64_t movedAtMs = 0;
+    // Steady, so a sleeping device does not count as searching.
+    std::optional<std::chrono::steady_clock::time_point> aloneSince;
     Bytes have;
     std::int64_t haveSavedAtMs = 0;
     bazarish::i2p::TorrentState state;
@@ -698,7 +700,7 @@ struct TorrentShelf::Entry {
 
 TorrentShelf::TorrentShelf(bazarish::i2p::Router& router, std::shared_ptr<const FileVault> vault,
     std::shared_ptr<const FileSource> files, std::string accountLabel, TransferEventFn onEvent, PersistFn persist,
-    SharedFn onShared, AskSeedFn askSeed)
+    SharedFn onShared, AskSeedFn askSeed, const std::chrono::milliseconds peerSearch)
     : router_(router)
     , vault_(std::move(vault))
     , files_(std::move(files))
@@ -707,6 +709,7 @@ TorrentShelf::TorrentShelf(bazarish::i2p::Router& router, std::shared_ptr<const 
     , persist_(std::move(persist))
     , onShared_(std::move(onShared))
     , askSeed_(std::move(askSeed))
+    , peerSearch_(peerSearch)
     , poller_([this](const std::stop_token& stop) { run(stop); })
     , checker_([this](const std::stop_token& stop) { watchData(stop); })
 {
@@ -890,6 +893,9 @@ void TorrentShelf::fetchMedia(const std::string& fileId, const std::string& peer
     const std::lock_guard<std::mutex> busy(busy_);
     if (const std::shared_ptr<Entry> listed = find(fileId)) {
         if (hasStoredMedia(listed->path)) {
+            if (listed->stopped && !listed->seedsData() && listed->error.empty() && listed->work == nullptr) {
+                wake(*listed);
+            }
             return;
         }
         dropHeld(fileId);
@@ -1334,9 +1340,29 @@ void TorrentShelf::resume(const std::string& fileId)
         reseed(*entry, nowMillis());
         return;
     }
-    entry->stopped = false;
-    entry->paused = false;
+    wake(*entry);
+}
+
+void TorrentShelf::wake(Entry& entry)
+{
+    entry.stopped = false;
+    entry.paused = false;
     save();
+    report(entry, TransferEvent{entry.fileId, entry.peer, TransferState::eRequested, 0, entry.size, {},
+                      TransferStage::eConnecting});
+}
+
+bool TorrentShelf::searchedInVain(Entry& entry, const bool stalled) const
+{
+    if (!stalled || entry.listedOnly()) {
+        entry.aloneSince.reset();
+        return false;
+    }
+    const auto now = std::chrono::steady_clock::now();
+    if (!entry.aloneSince.has_value()) {
+        entry.aloneSince = now;
+    }
+    return now - *entry.aloneSince >= peerSearch_;
 }
 
 std::shared_ptr<TorrentShelf::Entry> TorrentShelf::find(const std::string& fileId)
@@ -1605,6 +1631,7 @@ void TorrentShelf::halt(Entry& entry, const std::string& error)
     }
     entry.stopped = true;
     entry.error = error;
+    entry.aloneSince.reset();
 }
 
 void TorrentShelf::run(const std::stop_token& stop)
@@ -1869,6 +1896,13 @@ bool TorrentShelf::settle(const std::shared_ptr<Entry>& entry, const std::int64_
         entry->movedAtMs = nowMs;
     }
     const bool stalled = state.connections == 0 || nowMs - entry->movedAtMs >= kStalledMs;
+    if (searchedInVain(*entry, stalled && (state.length == 0 || state.left > 0))) {
+        bazarish::log::info("torrents: {} found no peer and stopped", entry->fileId);
+        halt(*entry, {});
+        report(*entry, TransferEvent{entry->fileId, entry->peer, TransferState::eFailed, 0, entry->size,
+                           "no peer was found", TransferStage::eNone, localCause(LocalFailure::eNoPeers)});
+        return true;
+    }
     // A lookup from a destination without tunnels fails at once and silently.
     if (stalled && entry->host->ready() && nowMs - entry->dialedAtMs >= kRedialMs) {
         const bazarish::i2p::TorrentHash infoHash = bazarish::i2p::torrentHashFromText(entry->ticket.infoHash);

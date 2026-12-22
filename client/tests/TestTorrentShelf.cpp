@@ -49,6 +49,8 @@ constexpr std::chrono::milliseconds kCopyRemovalPoll{50};
 constexpr std::chrono::seconds kDataCheckReach{90};
 // Past a plain fetch's few minutes of seeding and short of the sender's hour.
 constexpr std::int64_t kAfterFetchSeedReach = 30 * 60 * 1000;
+// A few polls long, in place of the ten minutes.
+constexpr std::chrono::seconds kShortSearch{5};
 constexpr std::size_t kB32Chars = 52;
 constexpr std::size_t kInfoHashHexChars = 2 * i2p::kInfoHashBytes;
 constexpr char kTrackerB32[] = "http://w7tpbzncbcocrqtwwm3nezhnnsw4ozadvi2hmvzdhrqzfxfum7wa.b32.i2p/a";
@@ -365,6 +367,43 @@ try {
         CHECK(itemOf(fetcher, "v1")->addedAtMs > firstAdded);
         CHECK(fetcher.drop("v1"));
         std::printf("TestTorrentShelf: a kept file found gone is fetched again from nothing\n");
+    }
+
+    {
+        Recorder events;
+        Saved saved;
+        SharedSeen none;
+        const std::shared_ptr<const FileVault> vault = vaultIn(dir.path() / "alone");
+        TorrentShelf alone(router, vault, localFiles(), "alone", events.sink(), saved.sink(), none.sink(),
+            asked.sink(), kShortSearch);
+        const auto stopped = [&alone](const std::string& id) {
+            const std::optional<TorrentItem> item = itemOf(alone, id);
+            return item && item->state.phase == i2p::TorrentPhase::eStopped;
+        };
+        const std::filesystem::path stored = vault->fileFor("m1");
+        const auto fetchMedia = [&]() {
+            alone.fetchMedia("m1", "alice", shared.ticket, "report.bin", shared.sha256, shared.size, stored,
+                TorrentReach::ePublic);
+        };
+        fetchMedia();
+        const std::int64_t added = itemOf(alone, "m1")->addedAtMs;
+        const std::string magnetHash(kInfoHashHexChars, 'b');
+        alone.addMagnet("d1", "magnet:?xt=urn:btih:" + magnetHash, dir.path() / "alone-magnets");
+        CHECK(!events.failure("m1").has_value());
+        CHECK(testutil::waitFor([&]() { return events.failure("m1").has_value(); }));
+        CHECK(events.failure("m1")->local == LocalFailure::eNoPeers);
+        CHECK(stopped("m1"));
+        std::filesystem::create_directories(stored.parent_path());
+        std::ofstream(stored, std::ios::binary) << "part";
+        fetchMedia();
+        CHECK(itemOf(alone, "m1")->addedAtMs == added);
+        CHECK(testutil::waitFor([&]() { return !stopped("m1"); }));
+        CHECK(testutil::waitFor([&]() { return stopped("m1"); }));
+        CHECK(std::filesystem::exists(stored));
+        alone.resume("m1");
+        CHECK(testutil::waitFor([&]() { return !stopped("m1"); }));
+        CHECK(!stopped("d1"));
+        std::printf("TestTorrentShelf: a chat's fetch with no peer stops, keeps its part and goes on when asked\n");
     }
 
     {
