@@ -126,3 +126,7 @@ file here.
   a request the repeat would have completed. An incoming stream keeps the 200 ms. The
   SYN's arrival replaces the wait with the usual ack delay. Drop this patch if/when
   upstream gives outgoing streams a wait of their own.
+- `0012-libi2pd-reseed-counts-accepted.patch` - a reseed archive counts the routers the
+  netdb accepted. Upstream also counts those it rejected as expired or unusable, so an
+  archive older than 27 hours ends the reseed with no router known and the other servers
+  are never asked. Drop this patch if/when upstream counts them so.

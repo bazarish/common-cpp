@@ -1,0 +1,36 @@
+diff --git a/libi2pd/Reseed.cpp b/libi2pd/Reseed.cpp
+index 2170bb3b..7522fec1 100644
+--- a/libi2pd/Reseed.cpp
++++ b/libi2pd/Reseed.cpp
+@@ -347,6 +347,13 @@ namespace data
+ 	const uint32_t ZIP_HEADER_SIGNATURE = 0x04034B50;
+ 	const uint32_t ZIP_CENTRAL_DIRECTORY_HEADER_SIGNATURE = 0x02014B50;
+ 	const uint16_t ZIP_BIT_FLAG_DATA_DESCRIPTOR = 0x0008;
++
++	static bool AddRouter (const uint8_t * buf, size_t len)
++	{
++		auto r = i2p::data::netdb.AddRouterInfo (buf, len);
++		return r && i2p::data::netdb.FindRouter (r->GetIdentHash ()); // netdb returns a rejected router too
++	}
++
+ 	int Reseeder::ProcessZIPStream (std::istream& s, uint64_t contentLength)
+ 	{
+ 		int numFiles = 0;
+@@ -452,7 +459,7 @@ namespace data
+ 						uncompressedSize -= inflator.avail_out;
+ 						if (crc32 (0, uncompressed, uncompressedSize) == crc_32)
+ 						{
+-							if (i2p::data::netdb.AddRouterInfo (uncompressed, uncompressedSize))
++							if (AddRouter (uncompressed, uncompressedSize))
+ 								numFiles++;
+ 						}
+ 						else
+@@ -465,7 +472,7 @@ namespace data
+ 				}
+ 				else // no compression
+ 				{
+-					if (i2p::data::netdb.AddRouterInfo (compressed, compressedSize))
++					if (AddRouter (compressed, compressedSize))
+ 						numFiles++;
+ 				}
+ 				delete[] compressed;
