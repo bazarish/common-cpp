@@ -495,11 +495,89 @@ void checkMediaRows(const fs::path& file)
     CHECK(store.mediaKey("video-1").empty());
 }
 
+void checkGroupHistory(const fs::path& root)
+{
+    class Heard final : public IngestListener {
+    public:
+        void messageArrived(const std::string&) override { ++told; }
+        int told = 0;
+    };
+    constexpr std::int64_t kDayMs = kSecondsPerDay * 1000;
+    constexpr int kPosts = 6;
+    constexpr int kPage = 3;
+    const fs::path file = root / "history.db";
+    AccountDb account(file, "secret");
+    TranscriptStore store;
+    CHECK(store.open(file, "secret"));
+    const Notes notes;
+    Heard heard;
+    TranscriptIngest ingest(store, []() { return std::string(kOwn); }, notes, heard);
+    const std::int64_t now = millisNow();
+
+    StoredMessage request;
+    request.peer = kHost;
+    request.outgoing = true;
+    request.type = kTypeContactRequest;
+    request.e2eId = "asked";
+    request.ts = now;
+    request.orderKey = now;
+    CHECK(store.append(request) != 0);
+
+    const auto post = [&](const int number, const std::string& after) {
+        IncomingMessage message = fromHost(kTypeText, "past-" + std::to_string(number));
+        message.sentAt = now - (kPosts + 1 - number) * kDayMs;
+        message.text = "post";
+        message.author = "Anna";
+        message.after = after;
+        message.group->history = GroupHistory{kPosts, number};
+        return message;
+    };
+    for (int number = 1; number <= kPosts; ++number) {
+        // The post before the third is not held: its author is this account, or it was deleted.
+        const std::string before = number == 3 ? "gone" : "past-" + std::to_string(number - 1);
+        CHECK(ingest.takeIn(post(number, before)));
+        const GroupState state = store.groupState(kHost).value();
+        CHECK(state.loading() == (number < kPosts));
+        CHECK(number == kPosts || (state.historyTotal == kPosts && state.historyDone == number));
+    }
+    CHECK(heard.told == 0);
+    CHECK(store.unreadCount(kHost) == 0);
+
+    std::vector<std::string> shown;
+    std::vector<StoredMessage> page = store.latestMessages(kHost, kPage);
+    while (!page.empty()) {
+        for (auto row = page.rbegin(); row != page.rend(); ++row) {
+            shown.insert(shown.begin(), row->e2eId);
+        }
+        page = store.olderMessages(kHost, page.front().id, kPage);
+    }
+    CHECK(shown == (std::vector<std::string>{"past-1", "past-2", "past-3", "past-4", "past-5", "past-6", "asked"}));
+    CHECK(store.newerMessages(kHost, store.idForKey(kHost, "past-6", false), kPage).size() == 1);
+
+    // The last post is held already, and still ends the history given again.
+    CHECK(ingest.takeIn(post(1, "")));
+    CHECK(store.groupState(kHost)->loading());
+    CHECK(ingest.takeIn(post(kPosts, "past-5")));
+    CHECK(!store.groupState(kHost)->loading());
+
+    IncomingMessage live = fromHost(kTypeText, "live");
+    live.author = "Anna";
+    live.text = "now";
+    CHECK(ingest.takeIn(live));
+    CHECK(heard.told == 1 && store.unreadCount(kHost) == 1);
+
+    GroupBlock block{GroupKind::eGroup, 1, true, false, kBlockAt, 0, GroupHistory{5, 2}};
+    CHECK(groupBlockFromJson(groupBlockToJson(block)).history->done == 2);
+    block.history = GroupHistory{5, 6};
+    CHECK_THROWS(groupBlockFromJson(groupBlockToJson(block)));
+}
+
 int main()
 try {
     const testutil::ScratchDir scratch("ingest");
     const fs::path& root = scratch.path();
     const fs::path file = root / "account.db";
+    checkGroupHistory(root);
     {
         AccountDb account(file, "secret");
         TranscriptStore store;

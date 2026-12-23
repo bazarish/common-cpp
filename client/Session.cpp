@@ -740,9 +740,14 @@ bool isChatTimerChoice(const std::int64_t seconds)
         != kChatTimerChoices.end();
 }
 
+nlohmann::json groupHistoryToJson(const GroupHistory& history)
+{
+    return {{"total", history.total}, {"done", history.done}};
+}
+
 nlohmann::json groupBlockToJson(const GroupBlock& block)
 {
-    return {
+    nlohmann::json body{
         {"kind", block.kind == GroupKind::eChannel ? kGroupKindChannel : kGroupKindGroup},
         {"members", block.members},
         {"write", block.write},
@@ -750,6 +755,10 @@ nlohmann::json groupBlockToJson(const GroupBlock& block)
         {"at", block.at},
         {"timer", block.timer},
     };
+    if (block.history) {
+        body["history"] = groupHistoryToJson(*block.history);
+    }
+    return body;
 }
 
 namespace {
@@ -891,7 +900,8 @@ std::size_t relayFittingFor(const DeviceCredential& device, const std::vector<Re
 {
     const nlohmann::json widestBlock = groupBlockToJson(GroupBlock{GroupKind::eChannel,
         std::numeric_limits<std::int64_t>::max(), true, true,
-        std::numeric_limits<std::int64_t>::max(), kChatTimerChoices.back()});
+        std::numeric_limits<std::int64_t>::max(), kChatTimerChoices.back(),
+        GroupHistory{std::numeric_limits<std::int64_t>::max(), std::numeric_limits<std::int64_t>::max()}});
     std::vector<nlohmann::json> items;
     for (const RelayedPost& post : posts) {
         nlohmann::json inner = relayedEnvelopeFrom(device.account(), post);
@@ -925,6 +935,14 @@ GroupBlock groupBlockFromJson(const nlohmann::json& body)
     block.timer = body.at("timer").get<std::int64_t>();
     if (!isChatTimerChoice(block.timer)) {
         throw std::runtime_error("a group block names an auto-delete timer that is not a choice");
+    }
+    if (body.contains("history")) {
+        const nlohmann::json& history = body.at("history");
+        block.history = GroupHistory{
+            history.at("total").get<std::int64_t>(), history.at("done").get<std::int64_t>()};
+        if (block.history->done < 0 || block.history->total < 1 || block.history->done > block.history->total) {
+            throw std::runtime_error("a group block counts its history out of bounds");
+        }
     }
     return block;
 }
@@ -4456,7 +4474,12 @@ void Session::setGroupBlockSource(GroupBlockSource source)
 
 nlohmann::json Session::relayedEnvelope(const RelayedPost& post) const
 {
-    return relayedEnvelopeFrom(fingerprint(), post);
+    nlohmann::json inner = relayedEnvelopeFrom(fingerprint(), post);
+    inner["group"] = nlohmann::json::object();
+    if (post.history) {
+        inner["group"]["history"] = groupHistoryToJson(*post.history);
+    }
+    return inner;
 }
 
 void Session::relayPosts(const std::string& peerFingerprint,
@@ -5486,7 +5509,13 @@ void Session::sendContents(const std::string& peerFingerprint, std::vector<nlohm
     std::vector<nlohmann::json> echoPayloads;
     for (nlohmann::json& inner : items) {
         if (groupBlockSource_) {
-            inner["group"] = groupBlockToJson(groupBlockSource_(peerFingerprint));
+            nlohmann::json block = groupBlockToJson(groupBlockSource_(peerFingerprint));
+            // A relayed item counts the history itself: one envelope carries several steps of it.
+            if (inner.contains("group")) {
+                block.erase("history");
+                block.update(inner.at("group"));
+            }
+            inner["group"] = std::move(block);
         }
         if (menuId && carriesMenuId(inner.value("type", std::string()))) {
             inner["menuId"] = *menuId;

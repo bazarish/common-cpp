@@ -413,6 +413,8 @@ bool TranscriptStore::open(const fs::path& file, const std::string& passphrase)
              "CREATE TABLE IF NOT EXISTS group_state ("
              "peer TEXT PRIMARY KEY, kind TEXT, members INTEGER, write INTEGER,"
              " admin INTEGER, at INTEGER)",
+             "CREATE TABLE IF NOT EXISTS group_history ("
+             "peer TEXT PRIMARY KEY, total INTEGER NOT NULL, done INTEGER NOT NULL)",
              "CREATE TABLE IF NOT EXISTS group_members ("
              "peer TEXT NOT NULL, name TEXT NOT NULL, contactable INTEGER NOT NULL DEFAULT 0,"
              " PRIMARY KEY (peer, name))",
@@ -596,12 +598,26 @@ std::vector<StoredMessage> TranscriptReader::albumMessages(
     return readMessageRows(query);
 }
 
+std::optional<TranscriptReader::Place> TranscriptReader::placeOf(
+    const std::string& peer, const std::int64_t id) const
+{
+    Query query(db_);
+    query.prepare("SELECT orderKey, id FROM messages WHERE peer = ? AND id <= ? ORDER BY id DESC LIMIT 1");
+    query.bind(peer);
+    query.bind(id);
+    if (!query.exec() || !query.next()) {
+        return std::nullopt;
+    }
+    // A row deleted since stands just after the one written before it.
+    return Place{query.number(0), query.number(1) + (query.number(1) < id ? 1 : 0)};
+}
+
 std::vector<StoredMessage> TranscriptReader::latestMessages(
     const std::string& peer, const int limit) const
 {
     Query query(db_);
-    query.prepare(
-        "SELECT " + kMessageColumns + " FROM messages WHERE peer = ? ORDER BY id DESC LIMIT ?");
+    query.prepare("SELECT " + kMessageColumns
+        + " FROM messages WHERE peer = ? ORDER BY orderKey DESC, id DESC LIMIT ?");
     query.bind(peer);
     query.bind(limit);
     return readMessageRows(query);
@@ -610,11 +626,17 @@ std::vector<StoredMessage> TranscriptReader::latestMessages(
 std::vector<StoredMessage> TranscriptReader::olderMessages(
     const std::string& peer, const std::int64_t beforeId, const int limit) const
 {
+    const std::optional<Place> place = placeOf(peer, beforeId);
+    if (!place) {
+        return {};
+    }
     Query query(db_);
     query.prepare("SELECT " + kMessageColumns
-        + " FROM messages WHERE peer = ? AND id < ? ORDER BY id DESC LIMIT ?");
+        + " FROM messages WHERE peer = ? AND (orderKey, id) < (?, ?)"
+          " ORDER BY orderKey DESC, id DESC LIMIT ?");
     query.bind(peer);
-    query.bind(beforeId);
+    query.bind(place->orderKey);
+    query.bind(place->id);
     query.bind(limit);
     return readMessageRows(query);
 }
@@ -622,11 +644,17 @@ std::vector<StoredMessage> TranscriptReader::olderMessages(
 StoredMessage TranscriptReader::nextOfTypeAfter(
     const std::string& peer, const std::int64_t afterId, const std::string& type) const
 {
+    const std::optional<Place> place = placeOf(peer, afterId);
+    if (!place) {
+        return {};
+    }
     Query query(db_);
     query.prepare("SELECT " + kMessageColumns
-        + " FROM messages WHERE peer = ? AND id > ? AND type = ? ORDER BY id ASC LIMIT 1");
+        + " FROM messages WHERE peer = ? AND (orderKey, id) > (?, ?) AND type = ?"
+          " ORDER BY orderKey, id LIMIT 1");
     query.bind(peer);
-    query.bind(afterId);
+    query.bind(place->orderKey);
+    query.bind(place->id);
     query.bind(type);
     return readOneMessage(query);
 }
@@ -634,14 +662,19 @@ StoredMessage TranscriptReader::nextOfTypeAfter(
 StoredMessage TranscriptReader::pictureBeside(
     const std::string& peer, const std::int64_t id, const bool later) const
 {
+    const std::optional<Place> place = placeOf(peer, id);
+    if (!place) {
+        return {};
+    }
     Query query(db_);
     query.prepare("SELECT " + kMessageColumns
-        + (later ? " FROM messages WHERE peer = ? AND id > ? AND type = ?"
-                   " ORDER BY id ASC LIMIT 1"
-                 : " FROM messages WHERE peer = ? AND id < ? AND type = ?"
-                   " ORDER BY id DESC LIMIT 1"));
+        + (later ? " FROM messages WHERE peer = ? AND (orderKey, id) > (?, ?) AND type = ?"
+                   " ORDER BY orderKey, id LIMIT 1"
+                 : " FROM messages WHERE peer = ? AND (orderKey, id) < (?, ?) AND type = ?"
+                   " ORDER BY orderKey DESC, id DESC LIMIT 1"));
     query.bind(peer);
-    query.bind(id);
+    query.bind(place->orderKey);
+    query.bind(place->id);
     query.bind(kTypeImage);
     return readOneMessage(query);
 }
@@ -649,11 +682,16 @@ StoredMessage TranscriptReader::pictureBeside(
 std::vector<StoredMessage> TranscriptReader::newerMessages(
     const std::string& peer, const std::int64_t afterId, const int limit) const
 {
+    const std::optional<Place> place = placeOf(peer, afterId);
+    if (!place) {
+        return {};
+    }
     Query query(db_);
     query.prepare("SELECT " + kMessageColumns
-        + " FROM messages WHERE peer = ? AND id > ? ORDER BY id ASC LIMIT ?");
+        + " FROM messages WHERE peer = ? AND (orderKey, id) > (?, ?) ORDER BY orderKey, id LIMIT ?");
     query.bind(peer);
-    query.bind(afterId);
+    query.bind(place->orderKey);
+    query.bind(place->id);
     query.bind(limit);
     return readMessageRows(query);
 }
@@ -661,7 +699,11 @@ std::vector<StoredMessage> TranscriptReader::newerMessages(
 std::vector<StoredMessage> TranscriptReader::messagesAround(
     const std::string& peer, const std::int64_t id, const int perSide) const
 {
-    std::vector<StoredMessage> result = olderMessages(peer, id + 1, perSide + 1);
+    std::vector<StoredMessage> result = olderMessages(peer, id, perSide);
+    const StoredMessage middle = messageById(id);
+    if (middle.id != 0 && middle.peer == peer) {
+        result.push_back(middle);
+    }
     const std::vector<StoredMessage> newer = newerMessages(peer, id, perSide);
     result.insert(result.end(), newer.begin(), newer.end());
     sortByOrder(result);
@@ -670,19 +712,29 @@ std::vector<StoredMessage> TranscriptReader::messagesAround(
 
 bool TranscriptReader::hasMessagesBefore(const std::string& peer, const std::int64_t id) const
 {
+    const std::optional<Place> place = placeOf(peer, id);
+    if (!place) {
+        return false;
+    }
     Query query(db_);
-    query.prepare("SELECT 1 FROM messages WHERE peer = ? AND id < ? LIMIT 1");
+    query.prepare("SELECT 1 FROM messages WHERE peer = ? AND (orderKey, id) < (?, ?) LIMIT 1");
     query.bind(peer);
-    query.bind(id);
+    query.bind(place->orderKey);
+    query.bind(place->id);
     return query.exec() && query.next();
 }
 
 bool TranscriptReader::hasMessagesAfter(const std::string& peer, const std::int64_t id) const
 {
+    const std::optional<Place> place = placeOf(peer, id);
+    if (!place) {
+        return false;
+    }
     Query query(db_);
-    query.prepare("SELECT 1 FROM messages WHERE peer = ? AND id > ? LIMIT 1");
+    query.prepare("SELECT 1 FROM messages WHERE peer = ? AND (orderKey, id) > (?, ?) LIMIT 1");
     query.bind(peer);
-    query.bind(id);
+    query.bind(place->orderKey);
+    query.bind(place->id);
     return query.exec() && query.next();
 }
 
@@ -1093,7 +1145,7 @@ bool TranscriptStore::forgetPeer(const std::string& peer)
     for (const char* const statement : {"DELETE FROM pinned_chats WHERE peer = ?",
              "DELETE FROM chat_timers WHERE peer = ?", "DELETE FROM bot_menus WHERE peer = ?",
              "DELETE FROM group_state WHERE peer = ?", "DELETE FROM group_members WHERE peer = ?",
-             "DELETE FROM group_rosters WHERE peer = ?"}) {
+             "DELETE FROM group_rosters WHERE peer = ?", "DELETE FROM group_history WHERE peer = ?"}) {
         Query query(db_);
         query.prepare(statement);
         query.bind(peer);
@@ -1106,6 +1158,10 @@ bool TranscriptStore::forgetPeer(const std::string& peer)
 
 bool TranscriptStore::setGroupState(const std::string& peer, const GroupState& state)
 {
+    Transaction change(db_);
+    if (!change.begun()) {
+        return failed();
+    }
     Query query(db_);
     query.prepare("INSERT OR REPLACE INTO group_state (peer, kind, members, write, admin, at)"
                   " VALUES (?, ?, ?, ?, ?, ?)");
@@ -1115,19 +1171,29 @@ bool TranscriptStore::setGroupState(const std::string& peer, const GroupState& s
     query.bind(state.write ? 1 : 0);
     query.bind(state.admin ? 1 : 0);
     query.bind(state.at);
-    return query.exec() || failed();
+    Query history(db_);
+    history.prepare(state.loading() ? "INSERT OR REPLACE INTO group_history (peer, total, done) VALUES (?, ?, ?)"
+                                    : "DELETE FROM group_history WHERE peer = ?");
+    history.bind(peer);
+    if (state.loading()) {
+        history.bind(state.historyTotal);
+        history.bind(state.historyDone);
+    }
+    return (query.exec() && history.exec() && change.commit()) || failed();
 }
 
 std::optional<GroupState> TranscriptReader::groupState(const std::string& peer) const
 {
     Query query(db_);
-    query.prepare("SELECT kind, members, write, admin, at FROM group_state WHERE peer = ?");
+    query.prepare("SELECT kind, members, write, admin, at, COALESCE(total, 0), COALESCE(done, 0)"
+                  " FROM group_state LEFT JOIN group_history USING (peer) WHERE peer = ?");
     query.bind(peer);
     if (!query.exec() || !query.next()) {
         return std::nullopt;
     }
     return GroupState{
-        query.text(0), query.number(1), query.flag(2), query.flag(3), query.number(4)};
+        query.text(0), query.number(1), query.flag(2), query.flag(3), query.number(4),
+        query.number(5), query.number(6)};
 }
 
 bool TranscriptStore::dropGroupState(const std::string& peer)
@@ -1137,7 +1203,8 @@ bool TranscriptStore::dropGroupState(const std::string& peer)
         return failed();
     }
     for (const char* const statement : {"DELETE FROM group_state WHERE peer = ?",
-             "DELETE FROM group_members WHERE peer = ?", "DELETE FROM group_rosters WHERE peer = ?"}) {
+             "DELETE FROM group_members WHERE peer = ?", "DELETE FROM group_rosters WHERE peer = ?",
+             "DELETE FROM group_history WHERE peer = ?"}) {
         Query query(db_);
         query.prepare(statement);
         query.bind(peer);

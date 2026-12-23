@@ -92,6 +92,10 @@ struct GroupState {
     bool write = false;
     bool admin = false;
     std::int64_t at = 0;
+    std::int64_t historyTotal = 0;
+    std::int64_t historyDone = 0;
+
+    bool loading() const { return historyDone < historyTotal; }
 };
 
 enum class MemberListState {
@@ -201,6 +205,13 @@ protected:
     std::filesystem::path path_;
 
 private:
+    struct Place {
+        std::int64_t orderKey = 0;
+        std::int64_t id = 0;
+    };
+    // Where a row stands in its chat; none when the chat holds nothing that old.
+    std::optional<Place> placeOf(const std::string& peer, std::int64_t id) const;
+
     mutable std::mutex vaultMutex_;
     mutable std::shared_ptr<const FileVault> vault_;
 };

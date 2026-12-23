@@ -123,6 +123,12 @@ enum class GroupKind {
     eChannel,
 };
 
+// History on its way to a newcomer: done of total posts, the last one with done == total.
+struct GroupHistory {
+    std::int64_t total = 0;
+    std::int64_t done = 0;
+};
+
 struct GroupBlock {
     GroupKind kind = GroupKind::eGroup;
     std::int64_t members = 0;
@@ -131,6 +137,7 @@ struct GroupBlock {
     std::int64_t at = 0;
     // Seconds, one of kChatTimerChoices.
     std::int64_t timer = 0;
+    std::optional<GroupHistory> history{};
 };
 
 nlohmann::json groupBlockToJson(const GroupBlock& block);
@@ -200,6 +207,7 @@ struct RelayedPost {
     nlohmann::json fileOffer;
     MemberListLetter members;
     bool pinned = false;
+    std::optional<GroupHistory> history{};
 };
 
 inline constexpr std::int64_t kLowEpochReserveDays = 14;

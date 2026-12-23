@@ -78,6 +78,10 @@ std::int64_t TranscriptIngest::orderFloor(const IncomingMessage& message) const
     if (anchor > 0) {
         return anchor + 1;
     }
+    // The host stamps every post, so a group's own clock orders them.
+    if (message.group && (message.fromHost || !message.author.empty())) {
+        return 0;
+    }
     const std::int64_t otherSide = store_.newestOrderKey(peer, !message.sentByUs);
     return otherSide > 0 ? otherSide + 1 : 0;
 }
@@ -136,7 +140,7 @@ bool TranscriptIngest::takeIn(const IncomingMessage& message)
     const std::string& incomingId = message.e2eId;
 
     if (!incomingId.empty() && store_.idForKey(peer, incomingId, message.sentByUs) != 0) {
-        return true;
+        return message.sentByUs || !message.group || noteGroupBlock(message);
     }
     if (type == kTypeCallRecord) {
         return appendCallRecord(message);
@@ -447,8 +451,12 @@ bool TranscriptIngest::takeIn(const IncomingMessage& message)
             return false;
         }
     }
+    const bool history = message.group && message.group->history;
+    if (history && !store_.setLastReadId(peer, m.id)) {
+        return false;
+    }
     listener_.rowAdded(peer, m.id, false);
-    if (!m.outgoing) {
+    if (!m.outgoing && !history) {
         listener_.messageArrived(peer);
     }
     return true;
@@ -509,6 +517,10 @@ bool TranscriptIngest::noteGroupBlock(const IncomingMessage& message)
     state.write = message.group->write;
     state.admin = message.group->admin;
     state.at = message.group->at;
+    if (message.group->history) {
+        state.historyTotal = message.group->history->total;
+        state.historyDone = message.group->history->done;
+    }
     if (held && held->at > state.at) {
         return true;
     }
@@ -537,6 +549,7 @@ bool TranscriptIngest::noteGroupBlock(const IncomingMessage& message)
 bool TranscriptIngest::applyGroupReactions(const std::string& peer, const std::string& json)
 {
     const nlohmann::json entries = parseJsonOrDiscarded(json);
+    const std::optional<GroupState> group = store_.groupState(peer);
     if (entries.is_array()) {
         for (const nlohmann::json& entry : entries) {
             if (!entry.is_object()) {
@@ -572,7 +585,7 @@ bool TranscriptIngest::applyGroupReactions(const std::string& peer, const std::s
                 return false;
             }
             const std::string added = emojiAddedMost(before, counts);
-            if (!added.empty()) {
+            if (!added.empty() && !(group && group->loading())) {
                 listener_.groupReactionAdded(peer, ref, added);
             }
         }
