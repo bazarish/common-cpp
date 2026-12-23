@@ -1,5 +1,5 @@
 diff --git a/libi2pd/Log.cpp b/libi2pd/Log.cpp
-index 5ed40086..a386bd45 100644
+index fc44fd7e..c28c0418 100644
 --- a/libi2pd/Log.cpp
 +++ b/libi2pd/Log.cpp
 @@ -13,6 +13,7 @@
@@ -10,15 +10,7 @@ index 5ed40086..a386bd45 100644
  
  namespace i2p
  {
-@@ -87,6 +88,7 @@ namespace log
- 		if (!m_IsRunning)
- 		{
- 			m_IsRunning = true;
-+			m_IsStopped = false;
- 			m_Thread = new std::thread (std::bind (&Log::Run, this));
- 		}
- 	}
-@@ -188,6 +190,10 @@ namespace log
+@@ -189,6 +190,10 @@ namespace log
  						<< "/" << g_LogLevelStr[msg->level]
  						<< " - " << msg->text << std::endl;
  				break;
@@ -29,7 +21,7 @@ index 5ed40086..a386bd45 100644
  			case eLogStdout:
  			default:
  				std::cout << TimeAsString(msg->timestamp)
-@@ -258,6 +264,13 @@ namespace log
+@@ -259,6 +264,13 @@ namespace log
  		m_LogStream = os;
  	}
  
