@@ -130,3 +130,7 @@ file here.
   netdb accepted. Upstream also counts those it rejected as expired or unusable, so an
   archive older than 27 hours ends the reseed with no router known and the other servers
   are never asked. Drop this patch if/when upstream counts them so.
+- `0013-libi2pd-unsigned-leaseset.patch` - an encrypted leaseset that could not be signed,
+  as when the b33 offline keys have none for the day, is not published. Upstream publishes
+  the empty one and reads through its null buffer, which ends the router. Drop this patch
+  if/when upstream refuses it.
