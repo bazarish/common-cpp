@@ -1,5 +1,5 @@
 diff --git a/libi2pd/Reseed.cpp b/libi2pd/Reseed.cpp
-index 2170bb3b..7522fec1 100644
+index 1800458c..d8a932ff 100644
 --- a/libi2pd/Reseed.cpp
 +++ b/libi2pd/Reseed.cpp
 @@ -347,6 +347,13 @@ namespace data

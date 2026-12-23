@@ -32,6 +32,7 @@ constexpr char kWarnAtError[] = "warn line at error";
 constexpr char kErrorAtError[] = "error line at error";
 constexpr char kWarnAfterNone[] = "warn line after none";
 constexpr char kInfoAtInfo[] = "info line at info";
+constexpr char kInfoAfterRestart[] = "info line after restart";
 
 class Heard {
 public:
@@ -121,6 +122,14 @@ try {
             CHECK(!heard.has(silent));
         }
 
+        setI2pLogLevel(I2pLogLevel::eNone);
+        router.stop();
+    }
+    {
+        bazarish::i2p::Router router(bazarish::i2p::offlineRouter(dir));
+        setI2pLogLevel(I2pLogLevel::eInfo);
+        LogPrint(eLogInfo, kInfoAfterRestart);
+        CHECK(testutil::waitFor([&heard]() { return heard.has(kInfoAfterRestart); }));
         setI2pLogLevel(I2pLogLevel::eNone);
         router.stop();
     }

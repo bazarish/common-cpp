@@ -73,10 +73,10 @@ index 80d7263a..ec250e71 100644
  			std::shared_ptr<const IdentityEx> GetPublic () const { return m_Public; };
  			const uint8_t * GetPrivateKey () const { return m_PrivateKey; };
 diff --git a/libi2pd/LeaseSet.cpp b/libi2pd/LeaseSet.cpp
-index f776a8b1..562b07bc 100644
+index c250dbf3..59e95387 100644
 --- a/libi2pd/LeaseSet.cpp
 +++ b/libi2pd/LeaseSet.cpp
-@@ -1008,7 +1008,7 @@ namespace data
+@@ -1009,7 +1009,7 @@ namespace data
  		{
  			publicKeyLen = blindedKey.BlindPrivateKey (keys.GetSigningPrivateKey (), date, blindedPriv, blindedPub);
  			blindedSigner.reset (i2p::data::PrivateKeys::CreateSigner (blindedKey.GetBlindedSigType (), blindedPriv));

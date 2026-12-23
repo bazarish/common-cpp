@@ -1,8 +1,8 @@
 diff --git a/libi2pd_client/ClientContext.cpp b/libi2pd_client/ClientContext.cpp
-index 94587d00..4867c782 100644
+index 98dc7145..97721fce 100644
 --- a/libi2pd_client/ClientContext.cpp
 +++ b/libi2pd_client/ClientContext.cpp
-@@ -1087,7 +1087,7 @@ namespace client
+@@ -1108,7 +1108,7 @@ namespace client
  							localDestination->SetPublic (true);
  					}
  					auto torrentsTunnel = std::make_shared<i2p::torrents::TorrentsTunnel> (name,
@@ -12,7 +12,7 @@ index 94587d00..4867c782 100644
  					if (inserted)
  					{
 diff --git a/libi2pd_client/Torrents.cpp b/libi2pd_client/Torrents.cpp
-index a73ea8d8..9d8aed82 100644
+index 91b37804..99422f89 100644
 --- a/libi2pd_client/Torrents.cpp
 +++ b/libi2pd_client/Torrents.cpp
 @@ -219,6 +219,7 @@ namespace torrents
@@ -79,7 +79,26 @@ index a73ea8d8..9d8aed82 100644
  		if (m_File.is_open () && !m_File)
  		{
  			// a failed read or write leaves the error flag set, and the stream stays
-@@ -755,7 +770,15 @@ namespace torrents
+@@ -348,15 +363,15 @@ namespace torrents
+ 		if (!f) return false;
+ 		f.close ();
+ 		// reserve
+-		if (m_FileLength > 0)
++		if (m_DataLength > 0)
+ 		{
+ 			try
+ 			{
+-				std::filesystem::resize_file (filePath, m_FileLength);
++				std::filesystem::resize_file (filePath, m_DataLength);
+ 			}
+ 			catch (std::exception& ex)
+ 			{
+-				LogPrint (eLogError, "Torrents: Can't resize file ", filePath, " to ", m_FileLength, " : ", ex.what());
++				LogPrint (eLogError, "Torrents: Can't resize file ", filePath, " to ", m_DataLength, " : ", ex.what());
+ 				return false;
+ 			}
+ 		}
+@@ -798,7 +813,15 @@ namespace torrents
  			m_Error = eTorrentErrorNonSupportedVersion;
  		}
  		if (m_IsSingleFile && !m_Name.empty ()) // single file
@@ -96,7 +115,7 @@ index a73ea8d8..9d8aed82 100644
  		// save info
  		m_Info.resize (len);
  		memcpy (m_Info.data (), (const uint8_t *)buf.data (), len);
-@@ -1102,7 +1125,7 @@ namespace torrents
+@@ -1145,7 +1168,7 @@ namespace torrents
  			}
  			// try suggested piece
  			int suggestedIndex = conn->ResetSuggestedPieceIndex ();
@@ -105,7 +124,7 @@ index a73ea8d8..9d8aed82 100644
  			{
  				Piece& piece = m_Pieces[suggestedIndex];
  				if (!piece.IsComplete () && !piece.IsRequested ())
-@@ -1112,6 +1135,31 @@ namespace torrents
+@@ -1155,6 +1178,31 @@ namespace torrents
  						return { (uint32_t)suggestedIndex, offset, len };
  				}
  			}
@@ -137,7 +156,7 @@ index a73ea8d8..9d8aed82 100644
  			// try another piece if not current piece or no more blocks in current piece
  			using PieceNumPeers = std::tuple<uint32_t, size_t, uint_fast32_t>; // (index, num peers, random value)
  			std::set<PieceNumPeers, std::function<bool(const PieceNumPeers&, const PieceNumPeers&)> >
-@@ -1147,6 +1195,18 @@ namespace torrents
+@@ -1190,6 +1238,18 @@ namespace torrents
  		return { 0, 0, 0 };
  	}
  
@@ -156,7 +175,7 @@ index a73ea8d8..9d8aed82 100644
  	bool Torrent::UpdateStatus (uint64_t ts)
  	{
  		auto conns = GetConnections (); // cleanup expired connections
-@@ -1159,11 +1219,31 @@ namespace torrents
+@@ -1202,11 +1262,31 @@ namespace torrents
  				it.Reset ();
  		}
  		if (!complete)
@@ -188,7 +207,7 @@ index a73ea8d8..9d8aed82 100644
  	void Torrent::SetComplete ()
  	{
  		m_IsComplete = true;
-@@ -1174,8 +1254,70 @@ namespace torrents
+@@ -1217,8 +1297,70 @@ namespace torrents
  			it->Complete ();
  	}
  
@@ -259,7 +278,7 @@ index a73ea8d8..9d8aed82 100644
  		auto [bitfield, have] = CreateBitfield ();
  		if (!have) return; // empty
  		std::filesystem::path resumeFilePath = m_FullPath; resumeFilePath += ".resume";
-@@ -1481,22 +1623,27 @@ namespace torrents
+@@ -1524,22 +1666,27 @@ namespace torrents
  			auto filename = it->GetFullFilePath ();
  			if (it->IsPart ()) filename += ".part";
  			std::ifstream f (filename, std::ifstream::binary);
@@ -290,7 +309,7 @@ index a73ea8d8..9d8aed82 100644
  				nextPieceOffset += len;
  				if (nextPieceOffset == m_Pieces[m_NumPiecesChecked].GetSize ())
  				{
-@@ -1505,6 +1652,7 @@ namespace torrents
+@@ -1548,6 +1695,7 @@ namespace torrents
  					{
  						if (!pieceFailed)
  						{
@@ -298,7 +317,7 @@ index a73ea8d8..9d8aed82 100644
  							uint8_t digest[SHA_DIGEST_LENGTH];
  							EVP_DigestInit_ex (mdCtx, md, nullptr);
  							EVP_DigestUpdate (mdCtx, piece.data (), nextPieceOffset);
-@@ -1636,8 +1784,11 @@ namespace torrents
+@@ -1679,8 +1827,11 @@ namespace torrents
  		}
  	}
  
@@ -312,7 +331,7 @@ index a73ea8d8..9d8aed82 100644
  		m_Stream (stream), m_Origin (ePeerConnectionOriginIncoming), m_ReceiveBufferOffset (0),
  		m_NextMsgLength (0), m_MaxNumRequests (MIN_NUM_REQUESTS), m_IsHandshakeSent (false),
  		m_IsEstablished (false), m_IsChoked (true), m_IsRemoteChoked (true),
-@@ -1649,8 +1800,8 @@ namespace torrents
+@@ -1692,8 +1843,8 @@ namespace torrents
  		ResetStats ();
  	}
  
@@ -323,7 +342,7 @@ index a73ea8d8..9d8aed82 100644
  		PeerConnectionOrigin origin): PeerConnection (owner, stream)
  	{
  		m_Torrent = torrent;
-@@ -1684,7 +1835,13 @@ namespace torrents
+@@ -1727,7 +1878,13 @@ namespace torrents
  			m_HandshakeReceiveTimer->cancel ();
  			m_HandshakeReceiveTimer = nullptr;
  		}
@@ -338,7 +357,7 @@ index a73ea8d8..9d8aed82 100644
  	}
  
  	void PeerConnection::ResetStats ()
-@@ -1730,7 +1887,7 @@ namespace torrents
+@@ -1773,7 +1930,7 @@ namespace torrents
  
  	std::shared_ptr<TorrentsTunnel> PeerConnection::GetTorrentsTunnel () const
  	{
@@ -347,7 +366,7 @@ index a73ea8d8..9d8aed82 100644
  	}
  
  	bool PeerConnection::IsPieceAvailable (size_t ind) const
-@@ -1762,7 +1919,7 @@ namespace torrents
+@@ -1805,7 +1962,7 @@ namespace torrents
  		else
  		{
  			LogPrint (eLogWarning, "Torrents: Connection with peer ",
@@ -356,7 +375,7 @@ index a73ea8d8..9d8aed82 100644
  			Terminate ();
  			return;
  		}
-@@ -1770,8 +1927,8 @@ namespace torrents
+@@ -1813,8 +1970,8 @@ namespace torrents
  
  	void PeerConnection::ReceiveHandshake ()
  	{
@@ -367,7 +386,7 @@ index a73ea8d8..9d8aed82 100644
  		ScheduleHandshakeReceiveTimer ();
  		StreamReceive ();
  	}
-@@ -2064,7 +2221,7 @@ namespace torrents
+@@ -2107,7 +2264,7 @@ namespace torrents
  				else
  				{
  					LogPrint (eLogWarning, "Torrents: Incoming connection with peer ",
@@ -376,7 +395,7 @@ index a73ea8d8..9d8aed82 100644
  					Terminate ();
  					return 0;
  				}
-@@ -2927,6 +3084,11 @@ namespace torrents
+@@ -2975,6 +3132,11 @@ namespace torrents
  		return {};
  	}
  
@@ -388,7 +407,7 @@ index a73ea8d8..9d8aed82 100644
  	bool PeerConnection::RequestNextBlocks ()
  	{
  		if (m_IsChoked || !m_Torrent || m_Torrent->IsComplete ()) return false;
-@@ -2957,11 +3119,7 @@ namespace torrents
+@@ -3005,11 +3167,7 @@ namespace torrents
  	std::optional<i2p::data::IdentHash> PeerConnection::GetRemoteIdentHash () const
  	{
  		if (m_Stream)
@@ -402,7 +421,7 @@ index a73ea8d8..9d8aed82 100644
  	}
  
 diff --git a/libi2pd_client/Torrents.h b/libi2pd_client/Torrents.h
-index 3bb608e4..a1ce6495 100644
+index ba8b8e54..c3d6228d 100644
 --- a/libi2pd_client/Torrents.h
 +++ b/libi2pd_client/Torrents.h
 @@ -28,9 +28,11 @@
@@ -451,7 +470,7 @@ index 3bb608e4..a1ce6495 100644
  				m_LastAccessTime (0), m_LastFlushTime (0) {};
  
  			bool Save (size_t offset, const uint8_t * buf, size_t len);
-@@ -153,11 +167,18 @@ namespace torrents
+@@ -152,16 +166,23 @@ namespace torrents
  			bool IsPart () const { return m_IsPart; }
  			bool IsPadding () const { return m_IsPadding; }
  			void UpdateFullPath (const std::filesystem::path& rootDir);
@@ -460,6 +479,12 @@ index 3bb608e4..a1ce6495 100644
 +			// bytes kept on disk; past them the file reads as zeros and writes are dropped
 +			size_t GetDataLength () const { return m_DataLength; }
 +			void SetDataLength (size_t dataLength) { m_DataLength = std::min (dataLength, m_FileLength); }
++			bool CreateAndReserve ();
+ 
+ 		private:
+ 
+ 			void Open ();
+-			bool CreateAndReserve ();
  
  		private:
  
@@ -471,7 +496,7 @@ index 3bb608e4..a1ce6495 100644
  			bool m_IsPart, m_IsPadding;
  			std::fstream m_File;
  			uint64_t m_LastAccessTime, m_LastFlushTime; // monotonic seconds
-@@ -267,12 +288,13 @@ namespace torrents
+@@ -271,12 +292,13 @@ namespace torrents
  		eTorrentErrorMalformedMetaInfo = 1,
  		eTorrentErrorNonSupportedVersion = 2,
  		eTorrentErrorFilesystemError = 3,
@@ -486,7 +511,7 @@ index 3bb608e4..a1ce6495 100644
  	};
  
  	using RequestedBlock = std::tuple<uint32_t, uint32_t, uint32_t>; // (index, offset, len)
-@@ -303,6 +325,17 @@ namespace torrents
+@@ -307,6 +329,17 @@ namespace torrents
  			void SetComplete ();
  			bool IsStopped () const { return m_IsStopped; }
  			void SetStopped (bool stopped) { m_IsStopped = stopped; }
@@ -504,7 +529,7 @@ index 3bb608e4..a1ce6495 100644
  			bool IsActive () const { return !m_Connections.empty (); }
  			TorrentStatus GetStatus () const;
  			bool IsSingleFile () const { return m_IsSingleFile; }
-@@ -322,6 +355,24 @@ namespace torrents
+@@ -326,6 +359,24 @@ namespace torrents
  			void SetError (TorrentError error) { m_Error = error; }
  			const std::filesystem::path& GetFullPath () const { return m_FullPath; }
  			void SetFullPath (const std::filesystem::path& fullPath) { m_FullPath = fullPath; }
@@ -529,7 +554,7 @@ index 3bb608e4..a1ce6495 100644
  			const std::list<std::shared_ptr<TorrentFile> >& GetFiles () const { return m_Files; }
  			std::list<std::shared_ptr<TorrentFile> >& GetFiles () { return m_Files; }
  			size_t GetLength () const { return m_Length; }
-@@ -333,6 +384,7 @@ namespace torrents
+@@ -337,6 +388,7 @@ namespace torrents
  			size_t GetLeft () const;
  			std::string GetHexStringInfoHash () const; // in url format
  			size_t GetNumPieces () const { return m_Pieces.size (); }
@@ -537,7 +562,7 @@ index 3bb608e4..a1ce6495 100644
  			Piece& GetPiece (int index) { return m_Pieces[index]; }
  			std::pair<std::vector<uint8_t>, boost::logic::tribool> CreateBitfield () const; // (bitfield, true - all false - none)
  			bool ApplyBitfield (const std::vector<uint8_t>& bitfield); // return true if complete
-@@ -400,12 +452,20 @@ namespace torrents
+@@ -404,12 +456,20 @@ namespace torrents
  			size_t ParseFiles (std::string_view buf);
  			static std::string AdjustName (std::string_view name); // name field from torrent file before to become file path
  			void CheckTrackerStatsSize (size_t trackerID);
@@ -559,7 +584,7 @@ index 3bb608e4..a1ce6495 100644
  			size_t m_Length, m_PieceLength;
  			std::vector<uint8_t> m_Info; // for BEP9
  			std::unique_ptr<Blocks> m_InfoDownloadBlocks;
-@@ -414,6 +474,9 @@ namespace torrents
+@@ -418,6 +478,9 @@ namespace torrents
  			std::vector<TrackerStats> m_TrackerStats;
  			std::unordered_map<i2p::data::IdentHash, std::weak_ptr<PeerConnection> > m_Connections; // remote ident hash -> connection
  			bool m_IsComplete, m_IsStopped, m_IsSingleFile, m_HasPaddings, m_IsVerifying;
@@ -569,7 +594,7 @@ index 3bb608e4..a1ce6495 100644
  			std::list<std::shared_ptr<TorrentFile> > m_Files;
  			size_t m_Uploaded, m_Downloaded;
  			uint64_t m_NextUpdateStatusTime, m_NextUpdateResumeFileTime, m_NextReconnectTime,
-@@ -431,7 +494,7 @@ namespace torrents
+@@ -435,7 +498,7 @@ namespace torrents
  	};
  
  	class TorrentsTunnel;
@@ -578,7 +603,7 @@ index 3bb608e4..a1ce6495 100644
  	{
  		using ExtendedMessageHandler = void (PeerConnection::*)(const uint8_t * buf, size_t len);
  
-@@ -439,8 +502,8 @@ namespace torrents
+@@ -443,8 +506,8 @@ namespace torrents
  
  			using PeerID = std::array<uint8_t, 20>;
  
@@ -589,7 +614,7 @@ index 3bb608e4..a1ce6495 100644
  				std::shared_ptr<Torrent> torrent, PeerConnectionOrigin origin = ePeerConnectionOriginTracker); // outgoing
  			~PeerConnection ();
  
-@@ -452,7 +515,7 @@ namespace torrents
+@@ -456,7 +519,7 @@ namespace torrents
  
  			bool IsEstablished () const { return m_IsEstablished; };
  			bool IsPieceAvailable (size_t ind) const;
@@ -598,7 +623,7 @@ index 3bb608e4..a1ce6495 100644
  			std::shared_ptr<Torrent> GetTorrent () const { return m_Torrent; }
  			int GetLastRequestedPieceIndex () const { return m_LastRequestedPieceIndex; }
  			int ResetSuggestedPieceIndex () { auto index = m_SuggestedPieceIndex; m_SuggestedPieceIndex = -1; return index; }
-@@ -472,6 +535,7 @@ namespace torrents
+@@ -476,6 +539,7 @@ namespace torrents
  			bool IsInterested () const  { return m_IsInterested; }
  			bool IsRemoteInterested () const  { return m_IsRemoteInterested; }
  			bool IsChoked () const  { return m_IsChoked; }
@@ -606,7 +631,7 @@ index 3bb608e4..a1ce6495 100644
  			bool IsRemoteChoked () const  { return m_IsRemoteChoked; }
  			size_t GetDownloaded () const { return m_Downloaded; }
  			size_t GetUploaded () const { return m_Uploaded; }
-@@ -481,6 +545,8 @@ namespace torrents
+@@ -485,6 +549,8 @@ namespace torrents
  			void ResetDownloadStats ();
  			void ResetUploadStats ();
  			void Terminate ();
@@ -615,7 +640,7 @@ index 3bb608e4..a1ce6495 100644
  			void ScheduleHandshakeReceiveTimer ();
  			std::shared_ptr<TorrentsTunnel> GetTorrentsTunnel () const;
  
-@@ -533,7 +599,9 @@ namespace torrents
+@@ -537,7 +603,9 @@ namespace torrents
  
  		private:
  
@@ -923,7 +948,7 @@ index f3aa2589..bbbb3a34 100644
  				peer["port"] = TORRENT_PORT;
  				peer["identHash"] = identHashStr;
 diff --git a/libi2pd_client/TorrentsTunnel.cpp b/libi2pd_client/TorrentsTunnel.cpp
-index 41449292..e2205464 100644
+index 1b531ce1..fea2ba0f 100644
 --- a/libi2pd_client/TorrentsTunnel.cpp
 +++ b/libi2pd_client/TorrentsTunnel.cpp
 @@ -27,15 +27,14 @@ namespace i2p
@@ -1050,7 +1075,7 @@ index 41449292..e2205464 100644
  		auto torrentFilePath = torrent->GetFullPath (); torrentFilePath += ".torrent";
  		std::ofstream f(torrentFilePath, std::ofstream::binary);
  		if (f)
-@@ -178,20 +212,39 @@ namespace torrents
+@@ -178,21 +212,50 @@ namespace torrents
  	void TorrentsTunnel::InitTorrentFiles (std::shared_ptr<Torrent> torrent)
  	{
  		if (!torrent || torrent->GetError () == eTorrentErrorMalformedMetaInfo) return;
@@ -1084,16 +1109,13 @@ index 41449292..e2205464 100644
 -				it->UpdateFullPath (torrent->GetFullPath ());
 +				it->UpdateFullPath (dataPath);
  			if (!it->IsPadding () && !std::filesystem::exists (it->GetFullFilePath ()))
- 			{
- 				auto partFilePath = it->GetFullFilePath (); partFilePath += ".part";
- 				if (!std::filesystem::exists (partFilePath))
- 				{
--					if (!CreateAndReserveFile (partFilePath, it->GetFileLength ()))
-+					if (!CreateAndReserveFile (partFilePath, it->GetDataLength ()))
- 						torrent->SetError (eTorrentErrorFilesystemError);
- 				}
++			{
++				auto partFilePath = it->GetFullFilePath (); partFilePath += ".part";
++				if (!std::filesystem::exists (partFilePath) && !it->CreateAndReserve ())
++					torrent->SetError (eTorrentErrorFilesystemError);
  				completed = false;
-@@ -200,7 +253,12 @@ namespace torrents
++			}
+ 		}
  		if (completed) torrent->SetComplete ();
  
  		auto resumeFilePath = torrent->GetFullPath (); resumeFilePath += ".resume";
@@ -1107,15 +1129,12 @@ index 41449292..e2205464 100644
  		{
  			if (!torrent->IsComplete ())
  			{
-@@ -224,6 +282,7 @@ namespace torrents
+@@ -216,11 +279,12 @@ namespace torrents
  		}
  		if (!torrent->IsComplete () && torrent->HasPaddings ())
  			torrent->SetPaddingBlocks ();
 +		torrent->SetPlaced ();
  	}
- 
- 	bool TorrentsTunnel::CreateAndReserveFile (const std::filesystem::path& filePath, size_t reserve)
-@@ -265,7 +324,7 @@ namespace torrents
  
  	void TorrentsTunnel::SaveMagnetFile (std::shared_ptr<Torrent> torrent)
  	{
@@ -1124,7 +1143,7 @@ index 41449292..e2205464 100644
  		auto filename = m_TorrentsDir/(torrent->GetInfoHash ().ToHexString () + ".magnet");
  		boost::property_tree::ptree pt;
  		pt.put ("dn", torrent->GetName ());
-@@ -322,7 +381,9 @@ namespace torrents
+@@ -277,7 +341,9 @@ namespace torrents
  			bool completed = true;
  			for (auto it: torrent->GetFiles ())
  			{
@@ -1135,7 +1154,7 @@ index 41449292..e2205464 100644
  				{
  					auto partFilePath = it->GetFullFilePath (); partFilePath += ".part";
  					if (std::filesystem::exists (partFilePath))
-@@ -368,6 +429,11 @@ namespace torrents
+@@ -323,6 +389,11 @@ namespace torrents
  	void TorrentsTunnel::VerifyAndCompleteTorrent (std::shared_ptr<Torrent> torrent)
  	{
  		if (!torrent || torrent->IsComplete ()) return;
@@ -1147,7 +1166,7 @@ index 41449292..e2205464 100644
  		boost::asio::post (GetDiskIOService (), [this, torrent]()
  		{
  			// we start verification from disk I/O thread to make sure all pending pieces get written
-@@ -445,6 +511,26 @@ namespace torrents
+@@ -400,6 +471,26 @@ namespace torrents
  			LogPrint (eLogInfo, "TorentsTunnel: Invalid torrent file content ", (int)torrent->GetError ());
  			return { nullptr, 0 };
  		}
@@ -1174,7 +1193,7 @@ index 41449292..e2205464 100644
  		auto it = m_Torrents.find (torrent->GetInfoHash ());
  		if (it == m_Torrents.end ())
  		{
-@@ -641,6 +727,7 @@ namespace torrents
+@@ -596,6 +687,7 @@ namespace torrents
  	{
  		if (!torrent) return;
  		StopTorrent (torrent);
@@ -1182,7 +1201,7 @@ index 41449292..e2205464 100644
  		boost::asio::post (GetDiskIOService (), [this, torrent, deleteFiles]()
  			{
  				// delete magnet file
-@@ -861,29 +948,19 @@ namespace torrents
+@@ -816,29 +908,19 @@ namespace torrents
  				InitTorrentFiles (torrent);
  				// delete magnet file
  				auto filename = m_TorrentsDir/(torrent->GetInfoHash ().ToHexString () + ".magnet");
@@ -1219,7 +1238,7 @@ index 41449292..e2205464 100644
  	}
  
  	void TorrentsTunnel::RequestTorrentTrackers (std::shared_ptr<Torrent> torrent, TrackerAnnounceEvent event)
-@@ -923,7 +1000,7 @@ namespace torrents
+@@ -878,7 +960,7 @@ namespace torrents
  		std::map<std::string, std::string> params;
  		params.emplace ("info_hash", torrent->GetHexStringInfoHash ());
  		params.emplace ("peer_id", m_PeerID);
@@ -1228,7 +1247,7 @@ index 41449292..e2205464 100644
  		params.emplace ("port", std::to_string (TORRENT_PORT)); // 6881
  		params.emplace ("compact", "1");
  		params.emplace ("uploaded", std::to_string (torrent->GetUploaded ()));
-@@ -941,21 +1018,27 @@ namespace torrents
+@@ -896,21 +978,27 @@ namespace torrents
  		req->set (boost::beast::http::field::host, reqURL.host);
  		req->set (boost::beast::http::field::user_agent, "I2PSocketEepGet");
  		req->keep_alive (false); // Connection: close
@@ -1260,7 +1279,7 @@ index 41449292..e2205464 100644
  		std::shared_ptr<boost::beast::http::request<boost::beast::http::string_body> > req, size_t trackerID)
  	{
  		if (!ecode)
-@@ -986,12 +1069,12 @@ namespace torrents
+@@ -941,12 +1029,12 @@ namespace torrents
  	{
  		if (!torrent || torrent->IsConnectedToPeer (peer)) return;
  		LogPrint (eLogDebug, "TorrentsTunnel: Connecting to peer ", peer.ToBase32 () + ".b32.i2p");
@@ -1275,7 +1294,7 @@ index 41449292..e2205464 100644
  			{
  				if (stream)
  				{
-@@ -1074,7 +1157,7 @@ namespace torrents
+@@ -1039,7 +1127,7 @@ namespace torrents
  						if (!it.second->GetNextTrackerRequestTime (i) &&  // first time
  							(std::get<1>(m_Trackers[i]) || it.second->GetAnnounceTrackerID () == (int)i))
  						{
@@ -1284,7 +1303,7 @@ index 41449292..e2205464 100644
  								(TRACKER_INITIAL_REQUEST_INTERVAL_VARIANCE*(m_Torrents.size ()/TRACKER_INITIAL_REQUEST_BATCH_SIZE + 1));
  							if (initialInterval <= TRACKER_REQUESTS_CHECK_TIMEOUT) initialInterval = 0; // request immeditely
  							it.second->SetNextTrackerRequestTime (i, ts + initialInterval);
-@@ -1088,7 +1171,7 @@ namespace torrents
+@@ -1053,7 +1141,7 @@ namespace torrents
  							}
  							if (RequestTracker (i, it.second, eTrackerAnnounceEventNone))
  							{
@@ -1293,7 +1312,7 @@ index 41449292..e2205464 100644
  								it.second->SetNextTrackerRequestTime (i, ts + nextInterval);
  							}
  						}
-@@ -1103,15 +1186,15 @@ namespace torrents
+@@ -1068,15 +1156,15 @@ namespace torrents
  								if (m_DHT) m_DHT->GetPeersAndAnnounce (it.second);
  								if (it.second->GetLastDHTAnnounceTime ())
  									it.second->SetNextDHTUpdateTime (ts/1000 + DHT_TORRENT_UPDATE_INTERVAL +
@@ -1312,7 +1331,7 @@ index 41449292..e2205464 100644
  					}
  				}
  			}
-@@ -1131,10 +1214,10 @@ namespace torrents
+@@ -1096,10 +1184,10 @@ namespace torrents
  		if (ecode != boost::asio::error::operation_aborted)
  		{
  			auto ts = i2p::util::GetMonotonicSeconds ();
@@ -1325,7 +1344,7 @@ index 41449292..e2205464 100644
  				});
  			ScheduleKeepAliveCheck ();
  		}
-@@ -1162,7 +1245,7 @@ namespace torrents
+@@ -1127,7 +1215,7 @@ namespace torrents
  						if (numPeers)
  							LogPrint (eLogDebug, "TorrentsTunnel: Reconnecting to ", numPeers, " peers");
  					}
@@ -1334,7 +1353,7 @@ index 41449292..e2205464 100644
  				}
  
  			ScheduleReconnectCheck ();
-@@ -1201,7 +1284,7 @@ namespace torrents
+@@ -1168,7 +1256,7 @@ namespace torrents
  							if (ts > it->GetLastAccessTime () + TORRENT_FILE_INACTIVITY_TIMEOUT)
  								it->Close ();
  					});
@@ -1343,7 +1362,7 @@ index 41449292..e2205464 100644
  				}
  			ScheduleStatusUpdate ();
  		}
-@@ -1211,11 +1294,10 @@ namespace torrents
+@@ -1178,11 +1266,10 @@ namespace torrents
  	{
  		if (!torrent) return;
  		torrent->StartCountingPeers ();
@@ -1357,7 +1376,7 @@ index 41449292..e2205464 100644
  					if (conn->GetTorrent () == torrent)
  						torrent->ApplyPeerRemoteBitfield (conn->GetRemoteBitfield ());
  				}
-@@ -1418,6 +1500,11 @@ namespace torrents
+@@ -1385,6 +1472,11 @@ namespace torrents
  			LogPrint (eLogInfo, "TorrentsTunnel: Non-I2P address ", reqURL.host, " in tracker announce");
  			return -1;
  		}
@@ -1369,7 +1388,7 @@ index 41449292..e2205464 100644
  		auto reqAddr = i2p::client::context.GetAddressBook ().GetAddress (reqURL.host);
  		if (reqAddr)
  		{
-@@ -1452,8 +1539,12 @@ namespace torrents
+@@ -1419,8 +1511,12 @@ namespace torrents
  		{
  			if (!m_DHT)
  			{
@@ -1385,7 +1404,7 @@ index 41449292..e2205464 100644
  			}
  		});
 diff --git a/libi2pd_client/TorrentsTunnel.h b/libi2pd_client/TorrentsTunnel.h
-index 8bea6d59..4087206a 100644
+index 7b8ccc7e..62ae72e0 100644
 --- a/libi2pd_client/TorrentsTunnel.h
 +++ b/libi2pd_client/TorrentsTunnel.h
 @@ -22,13 +22,13 @@
@@ -1404,7 +1423,7 @@ index 8bea6d59..4087206a 100644
  #include "Torrents.h"
  #include "TorrentsDHT.h"
  
-@@ -75,7 +75,7 @@ namespace torrents
+@@ -76,7 +76,7 @@ namespace torrents
  		"", "completed", "started", "stopped"
  	};
  
@@ -1413,7 +1432,7 @@ index 8bea6d59..4087206a 100644
  	{
  		private:
  
-@@ -94,12 +94,17 @@ namespace torrents
+@@ -95,12 +95,17 @@ namespace torrents
  
  		public:
  
@@ -1434,7 +1453,7 @@ index 8bea6d59..4087206a 100644
  			auto& GetDiskIOService () { return m_DiskIOService.GetService (); };
  
  			const std::string& GetPeerID () const { return m_PeerID; }
-@@ -112,6 +117,8 @@ namespace torrents
+@@ -113,6 +118,8 @@ namespace torrents
  			std::vector<int> GetTorrentIDs () const;
  			std::list<std::shared_ptr<Torrent> > GetTorrents () const;
  			std::pair<std::shared_ptr<Torrent>, int> AddTorrent (std::string_view torrentFileContent); // retrun (torrent, id)
@@ -1443,7 +1462,7 @@ index 8bea6d59..4087206a 100644
  			std::pair<std::shared_ptr<Torrent>, int> AddMagnet (std::string_view magnet); // return (torrent, id)
  			std::pair<std::shared_ptr<Torrent>, int> AddInfoHash (const Torrent::InfoHash& infoHash);
  			void UpdateTorrentInfo (std::shared_ptr<Torrent> torrent); // magnet
-@@ -133,12 +140,20 @@ namespace torrents
+@@ -134,12 +141,20 @@ namespace torrents
  			void StopDHT ();
  			bool SupportsWeb () const { return m_Web; }
  

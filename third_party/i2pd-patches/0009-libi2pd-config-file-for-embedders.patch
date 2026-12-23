@@ -1,5 +1,5 @@
 diff --git a/libi2pd/Config.cpp b/libi2pd/Config.cpp
-index 46f5a60c..5eecaea4 100644
+index 096f43c6..db42777d 100644
 --- a/libi2pd/Config.cpp
 +++ b/libi2pd/Config.cpp
 @@ -11,6 +11,8 @@
@@ -11,7 +11,7 @@ index 46f5a60c..5eecaea4 100644
  #include <boost/program_options/cmdline.hpp>
  #include <boost/program_options/options_description.hpp>
  #include <boost/program_options/parsers.hpp>
-@@ -519,6 +521,26 @@ namespace config {
+@@ -520,6 +522,26 @@ namespace config {
  		};
  	}
  
@@ -39,20 +39,20 @@ index 46f5a60c..5eecaea4 100644
  	{
  		notify(m_Options);
 diff --git a/libi2pd/Config.h b/libi2pd/Config.h
-index 47f3cdd9..a9e41bae 100644
+index bf81cb53..3abc64f7 100644
 --- a/libi2pd/Config.h
 +++ b/libi2pd/Config.h
-@@ -10,6 +10,7 @@
- #define CONFIG_H
+@@ -11,6 +11,7 @@
  
  #include <string>
+ #include <filesystem>
 +#include <vector>
  #include <boost/program_options/options_description.hpp>
  #include <boost/program_options/variables_map.hpp>
  
-@@ -66,6 +67,13 @@ namespace config {
+@@ -67,6 +68,13 @@ namespace config {
  	 */
- 	void ParseConfig(const std::string& path);
+ 	void ParseConfig(const std::filesystem::path& path);
  
 +	/**
 +	 * @brief Parses a config file for an embedder, which cannot have the process exit

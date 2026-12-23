@@ -1,5 +1,5 @@
 diff --git a/libi2pd/Destination.cpp b/libi2pd/Destination.cpp
-index fa144105..92ff0398 100644
+index 6b0c457b..0b55c458 100644
 --- a/libi2pd/Destination.cpp
 +++ b/libi2pd/Destination.cpp
 @@ -845,6 +845,15 @@ namespace client
