@@ -167,7 +167,7 @@ std::string readFileText(const fs::path& path)
 {
     std::ifstream in(path, std::ios::binary);
     if (!in) {
-        throw std::runtime_error("failed to open " + utf8OfPath(path));
+        throw std::runtime_error("failed to open " + utf8OfPath(path) + ": " + std::strerror(errno));
     }
     return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
 }
@@ -176,7 +176,7 @@ Bytes readFileBytes(const fs::path& path)
 {
     std::ifstream in(path, std::ios::binary);
     if (!in) {
-        throw std::runtime_error("failed to open " + utf8OfPath(path));
+        throw std::runtime_error("failed to open " + utf8OfPath(path) + ": " + std::strerror(errno));
     }
     return Bytes(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
 }
