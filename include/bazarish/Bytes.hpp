@@ -7,6 +7,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace bazarish {
@@ -53,5 +54,13 @@ Bytes randomBytes(std::size_t count);
 std::uint64_t randomBelow(std::uint64_t bound);
 // Uniform in [low, high]; low when high is below it.
 std::uint64_t randomBetween(std::uint64_t low, std::uint64_t high);
+
+template <typename T>
+void shuffleSecurely(std::vector<T>& items)
+{
+    for (std::size_t i = items.size(); i > 1; --i) {
+        std::swap(items[i - 1], items[static_cast<std::size_t>(randomBelow(i))]);
+    }
+}
 
 }  // namespace bazarish

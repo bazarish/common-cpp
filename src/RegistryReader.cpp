@@ -19,8 +19,10 @@ bool newer(const Head& a, const Head& b)
     return a.epoch != b.epoch ? a.epoch > b.epoch : a.seq > b.seq;
 }
 
-std::vector<ProvenEntry> askAll(const std::vector<std::string>& hosts, const std::string& target,
-    const RegistryGet& get, const std::function<ProvenEntry(const std::string&, const Bytes&)>& check)
+using Check = std::function<ProvenEntry(const std::string&, const Bytes&)>;
+
+std::vector<ProvenEntry> askAll(
+    const std::vector<std::string>& hosts, const std::string& target, const RegistryGet& get, const Check& check)
 {
     std::vector<std::future<std::optional<Bytes>>> asked;
     for (const std::string& host : hosts) {
@@ -45,10 +47,68 @@ std::vector<ProvenEntry> askAll(const std::vector<std::string>& hosts, const std
             log::warn("registry: the answer of {} does not check out: {}", hosts[i], error.what());
         }
     }
-    if (checked.empty()) {
+    return checked;
+}
+
+const std::vector<ProvenEntry>& requireAnswer(const std::vector<ProvenEntry>& answers)
+{
+    if (answers.empty()) {
         throw RegistryUnavailable("no registry node gave an answer that checks out");
     }
-    return checked;
+    return answers;
+}
+
+// A node that stays silent, or whose answer does not check out or is behind the floor, gives its turn to the next.
+std::vector<ProvenEntry> askSome(std::vector<std::string> hosts, const std::string& target, const RegistryGet& get,
+    const Check& check, const HeadFloor& floor)
+{
+    shuffleSecurely(hosts);
+    std::vector<ProvenEntry> current;
+    bool behind = false;
+    for (std::size_t asked = 0; asked < hosts.size() && current.size() < kLookupAnswers;) {
+        const std::size_t count = std::min(kLookupAnswers - current.size(), hosts.size() - asked);
+        const auto from = hosts.begin() + static_cast<std::ptrdiff_t>(asked);
+        for (ProvenEntry& entry : askAll({from, from + static_cast<std::ptrdiff_t>(count)}, target, get, check)) {
+            if (floor.admits(entry.head.head)) {
+                current.push_back(std::move(entry));
+            } else {
+                behind = true;
+            }
+        }
+        asked += count;
+    }
+    if (current.empty() && behind) {
+        throw RegistryStale("the registry answered with a head older than one already seen");
+    }
+    return current;
+}
+
+Check slotCheck(const NameSlot& slot, const OwnerKey& root, const std::uint64_t now)
+{
+    return [&slot, &root, now](const std::string& host, const Bytes& body) {
+        return checkProvenAnswer(host, body, "leaf", slotKey(slot.slot), true, root, now);
+    };
+}
+
+NameAnswer judge(const NameSlot& slot, const std::vector<ProvenEntry>& answers, const RegistryGet& get, HeadFloor& floor)
+{
+    requireAnswer(answers);
+    for (const ProvenEntry& a : answers) {
+        for (const ProvenEntry& b : answers) {
+            if (!a.item.has_value() || !b.item.has_value() || a.item == b.item) {
+                continue;
+            }
+            const Leaf left = decodeLeaf(*a.item);
+            const Leaf right = decodeLeaf(*b.item);
+            if (left.record.has_value() && right.record.has_value() && left.record->seq == right.record->seq
+                && !(left.record == right.record)) {
+                throw RegistryConflict("two records of one seq differ");
+            }
+        }
+    }
+    const ProvenEntry& newest = chooseNewest(answers, get);
+    floor.admit(newest.head.head);
+    return nameFrom(slot, newest);
 }
 
 }  // namespace
@@ -177,10 +237,21 @@ HeadFloor::HeadFloor(const std::uint64_t epoch, const std::uint64_t seq, Save sa
 {
 }
 
+bool HeadFloor::admits(const Head& head) const
+{
+    const std::lock_guard<std::mutex> lock(mutex_);
+    return !below(head);
+}
+
+bool HeadFloor::below(const Head& head) const
+{
+    return head.epoch < epoch_ || (head.epoch == epoch_ && head.seq < seq_);
+}
+
 void HeadFloor::admit(const Head& head)
 {
     const std::lock_guard<std::mutex> lock(mutex_);
-    if (head.epoch < epoch_ || (head.epoch == epoch_ && head.seq < seq_)) {
+    if (below(head)) {
         throw RegistryStale("the registry answered with a head older than one already seen");
     }
     if (head.epoch == epoch_ && head.seq == seq_) {
@@ -194,32 +265,14 @@ void HeadFloor::admit(const Head& head)
 NameAnswer resolveName(const AliasQuery& query, const std::vector<std::string>& hosts, const RegistryGet& get,
     const OwnerKey& root, const std::uint64_t now, HeadFloor& floor)
 {
-    return resolveSlot(deriveSlot(query), hosts, get, root, now, floor);
+    const NameSlot slot = deriveSlot(query);
+    return judge(slot, askSome(hosts, slotTarget(slot.slot), get, slotCheck(slot, root, now), floor), get, floor);
 }
 
 NameAnswer resolveSlot(const NameSlot& slot, const std::vector<std::string>& hosts, const RegistryGet& get,
     const OwnerKey& root, const std::uint64_t now, HeadFloor& floor)
 {
-    const std::vector<ProvenEntry> answers
-        = askAll(hosts, slotTarget(slot.slot), get, [&](const std::string& host, const Bytes& body) {
-              return checkProvenAnswer(host, body, "leaf", slotKey(slot.slot), true, root, now);
-          });
-    for (const ProvenEntry& a : answers) {
-        for (const ProvenEntry& b : answers) {
-            if (!a.item.has_value() || !b.item.has_value() || a.item == b.item) {
-                continue;
-            }
-            const Leaf left = decodeLeaf(*a.item);
-            const Leaf right = decodeLeaf(*b.item);
-            if (left.record.has_value() && right.record.has_value() && left.record->seq == right.record->seq
-                && !(left.record == right.record)) {
-                throw RegistryConflict("two records of one seq differ");
-            }
-        }
-    }
-    const ProvenEntry& newest = chooseNewest(answers, get);
-    floor.admit(newest.head.head);
-    return nameFrom(slot, newest);
+    return judge(slot, askAll(hosts, slotTarget(slot.slot), get, slotCheck(slot, root, now)), get, floor);
 }
 
 CellAnswer readCell(const Bytes& cellId, const std::vector<std::string>& hosts, const RegistryGet& get,
@@ -229,7 +282,7 @@ CellAnswer readCell(const Bytes& cellId, const std::vector<std::string>& hosts, 
         = askAll(hosts, "/api/cell/" + toHex(cellId), get, [&](const std::string& host, const Bytes& body) {
               return checkProvenAnswer(host, body, "cell", cellId, false, root, now);
           });
-    const ProvenEntry& newest = chooseNewest(answers, get);
+    const ProvenEntry& newest = chooseNewest(requireAnswer(answers), get);
     floor.admit(newest.head.head);
     CellAnswer answer{std::nullopt, newest.head};
     if (newest.item.has_value()) {

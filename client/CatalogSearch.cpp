@@ -22,14 +22,6 @@ namespace bazarish::client {
 
 namespace {
 
-template <typename T>
-void shuffleSecurely(std::vector<T>& items)
-{
-    for (std::size_t i = items.size(); i > 1; --i) {
-        std::swap(items[i - 1], items[static_cast<std::size_t>(randomBelow(i))]);
-    }
-}
-
 constexpr char kCatalogLabel[] = "catalog search";
 constexpr int kStatusOk = 200;
 constexpr std::size_t kHalf = 2;

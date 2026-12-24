@@ -14,6 +14,9 @@
 
 namespace bazarish::registry {
 
+// How many nodes, picked at random, a lookup of a name compares.
+inline constexpr std::size_t kLookupAnswers = 3;
+
 using RegistryGet = std::function<std::optional<Bytes>(const std::string& host, const std::string& target)>;
 
 class RegistryUnavailable : public std::runtime_error {
@@ -38,10 +41,13 @@ public:
 
     HeadFloor(std::uint64_t epoch, std::uint64_t seq, Save save);
 
+    bool admits(const Head& head) const;
     void admit(const Head& head);
 
 private:
-    std::mutex mutex_;
+    bool below(const Head& head) const;
+
+    mutable std::mutex mutex_;
     std::uint64_t epoch_ = 0;
     std::uint64_t seq_ = 0;
     const Save save_;
@@ -79,6 +85,7 @@ struct NameAnswer {
 
 NameAnswer nameFrom(const NameSlot& slot, const ProvenEntry& proven);
 
+// Every node is asked: the owner of a slot acts on its newest state.
 NameAnswer resolveSlot(const NameSlot& slot, const std::vector<std::string>& hosts, const RegistryGet& get,
     const OwnerKey& root, std::uint64_t now, HeadFloor& floor);
 
