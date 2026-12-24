@@ -1038,6 +1038,7 @@ void TorrentShelf::addMagnet(const std::string& id, const std::string& magnet,
     std::copy_if(parsed.trackers.begin(), parsed.trackers.end(), std::back_inserter(entry->trackers),
         isB32Tracker);
     std::copy_if(parsed.peers.begin(), parsed.peers.end(), std::back_inserter(entry->ticket.peers), isPlainB32);
+    streamIfPlayable(*entry);
     list(entry);
     open(*entry);
     save();
@@ -1059,9 +1060,17 @@ void TorrentShelf::addTorrentFile(const std::string& id, const Bytes& torrentFil
     entry->size = meta.length;
     entry->folder = folder;
     entry->torrentFile = torrentFile;
+    streamIfPlayable(*entry);
     list(entry);
     open(*entry);
     save();
+}
+
+void TorrentShelf::streamIfPlayable(Entry& entry) const
+{
+    if (playableKind(entry.name) != Playable::eNone) {
+        entry.note = vault_->fileFor(entry.fileId);
+    }
 }
 
 void TorrentShelf::requireUnlisted(const std::string& infoHash, const std::string& except) const
@@ -1919,6 +1928,9 @@ bool TorrentShelf::settle(const std::shared_ptr<Entry>& entry, const std::int64_
         entry->size = state.length;
     }
     if (!entry->note.empty() && state.prefix != entry->toldHave) {
+        if (entry->path.empty() && !state.folder && !state.files.empty()) {
+            noteStreamedAt(*vault_, entry->note, state.files.front().path);
+        }
         entry->toldHave = state.prefix;
         noteStoredMediaHave(*vault_, entry->note, std::min<std::uint64_t>(state.prefix, entry->size));
     }

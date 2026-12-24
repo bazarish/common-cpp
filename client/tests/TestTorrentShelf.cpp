@@ -771,6 +771,17 @@ try {
         CHECK(saved.text().find(peer) != std::string::npos);
         CHECK(saved.text().find("host.i2p") == std::string::npos);
         CHECK(plainShelf.drop("m4"));
+        const auto noteOf = [&saved](const std::string& id) {
+            const nlohmann::json listed = nlohmann::json::parse(saved.text());
+            const auto found = std::find_if(
+                listed.begin(), listed.end(), [&id](const nlohmann::json& entry) { return entry.at("fileId") == id; });
+            CHECK(found != listed.end());
+            return found->at("note").get<std::string>();
+        };
+        plainShelf.addMagnet("m5", "magnet:?xt=urn:btih:" + std::string(40, 'd') + "&dn=song.mp3", folder);
+        CHECK(!noteOf("m5").empty());
+        CHECK(noteOf("m1").empty());
+        CHECK(plainShelf.drop("m5"));
         const std::int64_t addedAt = itemOf(plainShelf, "m1")->addedAtMs;
         CHECK(addedAt > 0);
         CHECK(saved.text().find(kTrackerB32) != std::string::npos);

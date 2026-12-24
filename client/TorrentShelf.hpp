@@ -189,6 +189,7 @@ private:
     void build(const std::shared_ptr<Entry>& entry, const std::string& torrentName);
     void list(std::shared_ptr<Entry> entry);
     // Under mutex_: refuses a torrent listed under any id but except.
+    void streamIfPlayable(Entry& entry) const;
     void requireUnlisted(const std::string& infoHash, const std::string& except) const;
     std::optional<std::string> dropHeld(const std::string& fileId, bool keepStored = false);
     std::shared_ptr<Entry> find(const std::string& fileId);
