@@ -58,7 +58,8 @@ inline constexpr char kMasterAddress[] = "alias3huye47ahu2as5grktyc75w5wqr45elav
 inline constexpr char kMasterFingerprint[] = "pkv2cseuz2y52dgqc5ayvgbsumjwypuga72fvfilgdfakudbun7a";
 inline constexpr const char* kRelayAddresses[] = {
     "wbjrfmwgawh5mh42hjm3xe7ohrnewahr32scqa7ccangcdnrgkdq.b32.i2p#k4gfuaetu5gvhg3d4dftuz5eisdh4h6lhueu6vzzv7bbix3oa6wa",
-    "3rsgmfdtfqh25rjwg6zhub2xbsu2qe26fpgjdljpflu2qvqeb2vq.b32.i2p#err4avoamzlkr2fqtecmmeb5qdanovc53ujhf57vmqdizzdomkeq"};
+    "3rsgmfdtfqh25rjwg6zhub2xbsu2qe26fpgjdljpflu2qvqeb2vq.b32.i2p#err4avoamzlkr2fqtecmmeb5qdanovc53ujhf57vmqdizzdomkeq",
+    "u52zzk2wx4d7gygb2w3hx3y3hqvw7utrerybejjckmvrpeiqujcq.b32.i2p#ooqw6esxncgugxccc7qsphf4li5lecmrjtphbx76ql5hyyrztvba"};
 
 OwnerKey builtInRoot();
 std::string masterPeerAddress();
