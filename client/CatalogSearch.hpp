@@ -7,8 +7,9 @@
 
 #include <nlohmann/json.hpp>
 
-#include <atomic>
 #include <cstdint>
+#include <functional>
+#include <stop_token>
 #include <string>
 #include <vector>
 
@@ -43,7 +44,13 @@ struct CatalogSearch {
     std::vector<KnownNode> known;
 };
 
+// Both are called from the search's own threads.
+struct CatalogWatch {
+    catalog::AskWatch step;
+    std::function<void(const std::vector<CatalogHit>& hits)> found;
+};
+
 CatalogSearch searchCatalogOverI2p(i2p::Router& router, i2p::Privacy privacy, const std::string& accountLabel,
-    const std::string& query, std::vector<KnownNode> known, const std::atomic<bool>& cancelled);
+    const std::string& query, std::vector<KnownNode> known, const CatalogWatch& watch, const std::stop_token& stop);
 
 }  // namespace bazarish::client

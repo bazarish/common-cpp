@@ -13,8 +13,13 @@
 #include <bazarish/SealedPeer.hpp>
 
 #include <algorithm>
+#include <condition_variable>
 #include <future>
 #include <map>
+#include <mutex>
+#include <optional>
+#include <set>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -56,38 +61,113 @@ std::shared_ptr<i2p::Endpoint> searchEndpoint(
     return endpoint;
 }
 
-std::vector<std::string> nodesAtTrackers(i2p::Endpoint& endpoint, const peer::RawAsk& raw,
-    const std::atomic<bool>& cancelled)
-{
-    std::vector<std::string> addresses;
-    for (const catalog::Tracker& tracker : catalog::trackers()) {
-        if (cancelled) {
-            break;
-        }
-        std::vector<std::string> hosts;
-        try {
-            hosts = catalog::peekTracker(endpoint, tracker);
-        } catch (const std::exception& error) {
-            log::info("catalog: tracker {}: {}", log::redact(tracker.host), error.what());
-            continue;
-        }
-        for (const std::string& host : hosts) {
-            if (cancelled || addresses.size() == catalog::kKnownNodes) {
-                break;
-            }
-            const std::optional<Bytes> card = raw(host, "GET", peer::kCardPath, {});
-            if (!card.has_value()) {
-                continue;
-            }
-            try {
-                addresses.push_back(peer::formatAddress(peer::Address{host, peer::cardFingerprint(*card)}));
-            } catch (const std::exception& error) {
-                log::info("catalog: {} shows no node card: {}", log::redact(host), error.what());
-            }
+class NodeHunt {
+public:
+    NodeHunt(i2p::Endpoint& endpoint, const peer::RawAsk& raw)
+        : endpoint_(endpoint)
+        , raw_(raw)
+    {
+        for (const catalog::Tracker& tracker : catalog::trackers()) {
+            start([this, tracker] { askTracker(tracker); });
         }
     }
-    return addresses;
-}
+
+    ~NodeHunt()
+    {
+        {
+            std::unique_lock<std::mutex> lock(mutex_);
+            changed_.wait(lock, [this] { return running_ == 0; });
+        }
+        threads_.clear();
+    }
+
+    NodeHunt(const NodeHunt&) = delete;
+    NodeHunt& operator=(const NodeHunt&) = delete;
+
+    std::vector<std::string> waitForNode()
+    {
+        std::unique_lock<std::mutex> lock(mutex_);
+        changed_.wait(lock, [this] { return !nodes_.empty() || running_ == 0; });
+        return nodes_;
+    }
+
+    std::vector<std::string> nodes() const
+    {
+        const std::lock_guard<std::mutex> lock(mutex_);
+        return nodes_;
+    }
+
+private:
+    void start(std::function<void()> work)
+    {
+        const std::lock_guard<std::mutex> lock(mutex_);
+        ++running_;
+        threads_.emplace_back([this, work = std::move(work)] {
+            work();
+            const std::lock_guard<std::mutex> held(mutex_);
+            --running_;
+            changed_.notify_all();
+        });
+    }
+
+    void askTracker(const catalog::Tracker& tracker)
+    {
+        try {
+            for (const std::string& host : catalog::peekTracker(endpoint_, tracker)) {
+                if (firstTimeNamed(host)) {
+                    start([this, host] { askCard(host); });
+                }
+            }
+        } catch (const std::exception& error) {
+            log::info("catalog: tracker {}: {}", log::redact(tracker.host), error.what());
+        }
+    }
+
+    bool firstTimeNamed(const std::string& host)
+    {
+        const std::lock_guard<std::mutex> lock(mutex_);
+        return named_.size() < catalog::kKnownNodes && named_.insert(host).second;
+    }
+
+    void askCard(const std::string& host)
+    {
+        const std::optional<Bytes> card = raw_(host, "GET", peer::kCardPath, {});
+        if (!card.has_value()) {
+            return;
+        }
+        try {
+            const std::string address = peer::formatAddress(peer::Address{host, peer::cardFingerprint(*card)});
+            const std::lock_guard<std::mutex> lock(mutex_);
+            nodes_.push_back(address);
+            changed_.notify_all();
+        } catch (const std::exception& error) {
+            log::info("catalog: {} shows no node card: {}", log::redact(host), error.what());
+        }
+    }
+
+    i2p::Endpoint& endpoint_;
+    const peer::RawAsk& raw_;
+    mutable std::mutex mutex_;
+    std::condition_variable changed_;
+    std::size_t running_ = 0;
+    std::set<std::string> named_;
+    std::vector<std::string> nodes_;
+    std::vector<std::jthread> threads_;
+};
+
+class StopAtExit {
+public:
+    explicit StopAtExit(i2p::Endpoint& endpoint)
+        : endpoint_(endpoint)
+    {
+    }
+    ~StopAtExit() { endpoint_.stop(); }
+    StopAtExit(const StopAtExit&) = delete;
+    StopAtExit& operator=(const StopAtExit&) = delete;
+
+private:
+    i2p::Endpoint& endpoint_;
+};
 
 }  // namespace
 
@@ -188,14 +268,18 @@ std::vector<KnownNode> keepKnown(std::vector<KnownNode> known, const std::vector
 }
 
 CatalogSearch searchCatalogOverI2p(i2p::Router& router, const i2p::Privacy privacy, const std::string& accountLabel,
-    const std::string& query, std::vector<KnownNode> known, const std::atomic<bool>& cancelled)
+    const std::string& query, std::vector<KnownNode> known, const CatalogWatch& watch, const std::stop_token& stop)
 {
     const catalog::SearchRequest request{query, catalog::kSearchResults};
     static_cast<void>(catalog::queryTerms(request.query));
     const std::shared_ptr<i2p::Endpoint> endpoint = searchEndpoint(router, privacy, accountLabel);
-    const peer::RawAsk raw = catalog::rawAskOver(endpoint);
+    const std::stop_callback onStop(stop, [&endpoint] { endpoint->stop(); });
+    const peer::RawAsk raw = catalog::rawAskOver(endpoint, watch.step);
+    std::optional<NodeHunt> hunt;
+    const StopAtExit stopAtExit(*endpoint);
     if (known.empty()) {
-        known = keepKnown(std::move(known), nodesAtTrackers(*endpoint, raw, cancelled));
+        hunt.emplace(*endpoint, raw);
+        known = keepKnown(std::move(known), hunt->waitForNode());
     }
     std::vector<std::size_t> order(known.size());
     for (std::size_t i = 0; i < order.size(); ++i) {
@@ -204,42 +288,52 @@ CatalogSearch searchCatalogOverI2p(i2p::Router& router, const i2p::Privacy priva
     shuffleSecurely(order);
     order.erase(order.begin() + static_cast<std::ptrdiff_t>(std::min(order.size(), catalog::kSearchNodes)), order.end());
 
+    const auto rank = [](const std::vector<catalog::SearchAnswer>& answers) {
+        return rankHits(answers, registry::builtInRoot(), static_cast<std::uint64_t>(systemUtcSeconds()));
+    };
     peer::Client client(router.backend() == i2p::Backend::eGateway ? peer::Padding::eBuckets : peer::Padding::eNone);
-    std::vector<std::future<std::optional<catalog::SearchAnswer>>> asked;
+    std::mutex mutex;
+    std::vector<catalog::SearchAnswer> answers;
+    std::vector<std::future<bool>> asked;
     for (const std::size_t index : order) {
         const std::string address = known[index].address;
-        asked.push_back(std::async(std::launch::async, [&client, &raw, &request, address]() -> std::optional<catalog::SearchAnswer> {
+        asked.push_back(std::async(std::launch::async, [&client, &raw, &request, &mutex, &answers, &rank, &watch, address] {
             try {
-                const std::optional<tunnel::Response> answer = client.ask(peer::parseAddress(address),
+                const std::optional<tunnel::Response> response = client.ask(peer::parseAddress(address),
                     peer::requestFor("POST", catalog::kSearchPath, catalog::encodeSearchRequest(request)), raw);
-                if (!answer.has_value() || answer->status != kStatusOk) {
-                    return std::nullopt;
+                if (!response.has_value() || response->status != kStatusOk) {
+                    return false;
                 }
-                return catalog::decodeSearchAnswer(answer->body);
+                catalog::SearchAnswer answer = catalog::decodeSearchAnswer(response->body);
+                const std::lock_guard<std::mutex> lock(mutex);
+                answers.push_back(std::move(answer));
+                watch.found(rank(answers));
+                return true;
             } catch (const std::exception& error) {
                 log::info("catalog: a search at {} failed: {}", log::redact(address), error.what());
-                return std::nullopt;
+                return false;
             }
         }));
     }
     CatalogSearch result;
     result.asked = order.size();
-    std::vector<catalog::SearchAnswer> answers;
-    std::vector<std::string> heard;
     for (std::size_t i = 0; i < order.size(); ++i) {
-        std::optional<catalog::SearchAnswer> answer = asked[i].get();
         KnownNode& node = known[order[i]];
-        if (!answer.has_value()) {
+        if (asked[i].get()) {
+            node.failures = 0;
+        } else if (!stop.stop_requested()) {
             ++node.failures;
-            continue;
         }
-        node.failures = 0;
-        heard.insert(heard.end(), answer->nodes.begin(), answer->nodes.end());
-        answers.push_back(std::move(*answer));
     }
-    endpoint->stop();
+    std::vector<std::string> heard;
+    if (hunt.has_value()) {
+        heard = hunt->nodes();
+    }
+    for (const catalog::SearchAnswer& answer : answers) {
+        heard.insert(heard.end(), answer.nodes.begin(), answer.nodes.end());
+    }
     result.answered = answers.size();
-    result.hits = rankHits(answers, registry::builtInRoot(), static_cast<std::uint64_t>(systemUtcSeconds()));
+    result.hits = rank(answers);
     result.known = keepKnown(std::move(known), heard);
     return result;
 }

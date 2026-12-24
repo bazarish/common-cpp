@@ -10,6 +10,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -137,6 +138,9 @@ std::vector<std::string> joinTracker(
 // Reads the swarm without joining it, for a client that is no node.
 std::vector<std::string> peekTracker(i2p::Endpoint& endpoint, const Tracker& tracker);
 
-peer::RawAsk rawAskOver(std::shared_ptr<i2p::Endpoint> endpoint);
+enum class AskStep { eConnecting, eWaiting };
+using AskWatch = std::function<void(AskStep step, const std::string& host)>;
+
+peer::RawAsk rawAskOver(std::shared_ptr<i2p::Endpoint> endpoint, AskWatch watch = {});
 
 }  // namespace bazarish::catalog

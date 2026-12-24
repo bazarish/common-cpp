@@ -530,11 +530,17 @@ std::vector<std::string> peekTracker(i2p::Endpoint& endpoint, const Tracker& tra
     return askTracker(endpoint, tracker, "", randomBytes(kInfoHashBytes), {});
 }
 
-peer::RawAsk rawAskOver(std::shared_ptr<i2p::Endpoint> endpoint)
+peer::RawAsk rawAskOver(std::shared_ptr<i2p::Endpoint> endpoint, AskWatch watch)
 {
-    return [endpoint = std::move(endpoint)](const std::string& host, const std::string& method, const std::string& path,
+    return [endpoint = std::move(endpoint), watch = std::move(watch)](const std::string& host, const std::string& method, const std::string& path,
                const Bytes& body) -> std::optional<Bytes> {
+        const auto tell = [&watch, &host](const AskStep step) {
+            if (watch) {
+                watch(step, host);
+            }
+        };
         try {
+            tell(AskStep::eConnecting);
             const std::unique_ptr<i2p::Stream> stream = endpoint->connect(host, kDialTimeout);
             if (!stream) {
                 log::info("catalog: {} has no lease set", log::redact(host));
@@ -546,6 +552,7 @@ peer::RawAsk rawAskOver(std::shared_ptr<i2p::Endpoint> endpoint)
             if (!body.empty()) {
                 stream->writeAll(ByteView(body.data(), body.size()));
             }
+            tell(AskStep::eWaiting);
             const I2pHttpResponse response = readI2pHttpResponse(*stream, kMaxAnswerBytes);
             if (response.status != kStatusOk) {
                 log::info("catalog: {} answered {} to {}", log::redact(host), response.status, path);
