@@ -12,7 +12,7 @@ index 98dc7145..97721fce 100644
  					if (inserted)
  					{
 diff --git a/libi2pd_client/Torrents.cpp b/libi2pd_client/Torrents.cpp
-index 91b37804..f3b9494c 100644
+index 73957098..0983b4e8 100644
 --- a/libi2pd_client/Torrents.cpp
 +++ b/libi2pd_client/Torrents.cpp
 @@ -219,6 +219,7 @@ namespace torrents
@@ -395,136 +395,7 @@ index 91b37804..f3b9494c 100644
  					Terminate ();
  					return 0;
  				}
-@@ -2372,7 +2529,8 @@ namespace torrents
- 				{
- 					while (!s->m_IncomingRequestsQueue.empty () && s->m_NumPieces < MAX_NUM_PIECES)
- 					{
--						s->SendRequestedBlock (s->m_IncomingRequestsQueue.front ());
-+						if (!s->SendRequestedBlock (s->m_IncomingRequestsQueue.front ())) // piece is not loaded yet
-+							s->LoadRequestedBlock (s->m_IncomingRequestsQueue.front ());
- 						s->m_IncomingRequestsQueue.pop_front ();
- 					}
- 					if (s->m_IsRemoteChoked && s->m_IncomingRequestsQueue.size () < 2*MAX_NUM_PIECES)
-@@ -2484,57 +2642,7 @@ namespace torrents
- 					}
- 				}
- 				else if (!SendRequestedBlock ({index, offset, length})) // block was not sent
--				{
--					// try to load from file
--					boost::asio::post (GetTorrentsTunnel ()->GetDiskIOService (),
--					[requestBlock = RequestedBlock{index, offset, length}, torrent = m_Torrent, s = shared_from_this ()]() mutable
--					{
--						bool loaded = true;
--						auto [index, offset, len] = requestBlock;
--						Piece& piece = torrent->GetPiece (index);
--						piece.SetIsSending (true);
--						if (!piece.GetData ()) // don't try to load if already loaded
--						{
--							auto fragments = torrent->GetPieceFileFragments (index);
--							for (auto& it: fragments)
--							{
--								if (!piece.Load (std::move (it)))
--								{
--									torrent->SetError (eTorrentErrorFilesystemError);
--									loaded = false;
--									break;
--								}
--							}
--							if (loaded && !piece.VerifyHash ())
--							{
--								LogPrint (eLogError, "Torrents: Corrupted piece ", index);
--								loaded = false;
--							}
--						}
--						piece.SetIsSending (false);
--						if (loaded)
--							boost::asio::post (s->GetTorrentsTunnel ()->GetService (),
--								[requestedBlock = std::move (requestBlock), s]()
--								{
--									if (!s->SendRequestedBlock (requestedBlock))
--									{
--										LogPrint (eLogError, "Torrents: Couldn't send block from loaded piece");
--										std::apply (std::bind_front(&PeerConnection::SendRejectRequestMsg, s), requestedBlock);
--									}
--								});
--						else
--						{
--							LogPrint (eLogError, "Torrents: Failed to load piece ", index);
--							piece.Reset ();
--							if (s->m_IsFast)
--								boost::asio::post (s->GetTorrentsTunnel ()->GetService (),
--								[requestedBlock = std::move (requestBlock), s]()
--								{
--									std::apply (std::bind_front(&PeerConnection::SendRejectRequestMsg, s), requestedBlock);
--								});
--						}
--					});
--				}
-+					LoadRequestedBlock ({index, offset, length});
- 			}
- 			else
- 			{
-@@ -2551,6 +2659,59 @@ namespace torrents
- 		}
- 	}
- 
-+	void PeerConnection::LoadRequestedBlock (const RequestedBlock& requestedBlock)
-+	{
-+		// try to load from file
-+		boost::asio::post (GetTorrentsTunnel ()->GetDiskIOService (),
-+		[requestBlock = requestedBlock, torrent = m_Torrent, s = shared_from_this ()]() mutable
-+		{
-+			bool loaded = true;
-+			auto [index, offset, len] = requestBlock;
-+			Piece& piece = torrent->GetPiece (index);
-+			piece.SetIsSending (true);
-+			if (!piece.GetData ()) // don't try to load if already loaded
-+			{
-+				auto fragments = torrent->GetPieceFileFragments (index);
-+				for (auto& it: fragments)
-+				{
-+					if (!piece.Load (std::move (it)))
-+					{
-+						torrent->SetError (eTorrentErrorFilesystemError);
-+						loaded = false;
-+						break;
-+					}
-+				}
-+				if (loaded && !piece.VerifyHash ())
-+				{
-+					LogPrint (eLogError, "Torrents: Corrupted piece ", index);
-+					loaded = false;
-+				}
-+			}
-+			piece.SetIsSending (false);
-+			if (loaded)
-+				boost::asio::post (s->GetTorrentsTunnel ()->GetService (),
-+					[requestedBlock = std::move (requestBlock), s]()
-+					{
-+						if (!s->SendRequestedBlock (requestedBlock))
-+						{
-+							LogPrint (eLogError, "Torrents: Couldn't send block from loaded piece");
-+							std::apply (std::bind_front(&PeerConnection::SendRejectRequestMsg, s), requestedBlock);
-+						}
-+					});
-+			else
-+			{
-+				LogPrint (eLogError, "Torrents: Failed to load piece ", index);
-+				piece.Reset ();
-+				if (s->m_IsFast)
-+					boost::asio::post (s->GetTorrentsTunnel ()->GetService (),
-+					[requestedBlock = std::move (requestBlock), s]()
-+					{
-+						std::apply (std::bind_front(&PeerConnection::SendRejectRequestMsg, s), requestedBlock);
-+					});
-+			}
-+		});
-+	}
-+
- 	bool PeerConnection::SendRequestedBlock (const RequestedBlock& requestedBlock)
- 	{
- 		bool ret = true;
-@@ -2975,6 +3136,13 @@ namespace torrents
+@@ -2977,6 +3134,13 @@ namespace torrents
  		return {};
  	}
  
@@ -538,7 +409,7 @@ index 91b37804..f3b9494c 100644
  	bool PeerConnection::RequestNextBlocks ()
  	{
  		if (m_IsChoked || !m_Torrent || m_Torrent->IsComplete ()) return false;
-@@ -3005,11 +3173,7 @@ namespace torrents
+@@ -3007,11 +3171,7 @@ namespace torrents
  	std::optional<i2p::data::IdentHash> PeerConnection::GetRemoteIdentHash () const
  	{
  		if (m_Stream)
@@ -552,7 +423,7 @@ index 91b37804..f3b9494c 100644
  	}
  
 diff --git a/libi2pd_client/Torrents.h b/libi2pd_client/Torrents.h
-index ba8b8e54..a15c751f 100644
+index ba8b8e54..0cb33da2 100644
 --- a/libi2pd_client/Torrents.h
 +++ b/libi2pd_client/Torrents.h
 @@ -28,9 +28,11 @@
@@ -771,11 +642,7 @@ index ba8b8e54..a15c751f 100644
  			void ScheduleHandshakeReceiveTimer ();
  			std::shared_ptr<TorrentsTunnel> GetTorrentsTunnel () const;
  
-@@ -534,10 +600,13 @@ namespace torrents
- 			std::optional<RequestedBlock> GetNextBlockToRequest ();
- 			bool RequestNextBlocks ();
- 			bool SendRequestedBlock (const RequestedBlock& requestedBlock);
-+			void LoadRequestedBlock (const RequestedBlock& requestedBlock);
+@@ -537,7 +603,9 @@ namespace torrents
  
  		private:
  

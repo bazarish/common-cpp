@@ -103,8 +103,7 @@ file here.
   `.magnet` file, and `Torrent::SetResume` gives a torrent its pieces in place of a
   `.resume` file, which it then never writes, so the embedder keeps all of that in its
   own encrypted store.
-  A block asked for while its piece is still on disk is read and sent instead of being
-  dropped from the queue, and requests a silent peer never answered are asked again.
+  Requests a silent peer never answered are asked again.
   `TorrentsNetwork` and `TorrentsStream` are what the torrents reach peers and trackers
   through, so they run where there is no `ClientDestination`: over a router's SAM bridge
   as much as on the embedded router (`CreateDestinationTorrentsNetwork`). `TorrentsTunnel`
