@@ -2,6 +2,7 @@
 #include "I2pBackend.hpp"
 #include "GatewayTorrentHost.hpp"
 
+#include "bazarish/DeviceSleep.hpp"
 #include "bazarish/GatewayChannel.hpp"
 #include "bazarish/GatewayProtocol.hpp"
 #include "bazarish/GatewayStreamBook.hpp"
@@ -42,6 +43,7 @@ constexpr std::chrono::milliseconds kQuietBeforeChurn{1000};
 constexpr char kDecoyCookie[] = "sid";
 constexpr std::chrono::milliseconds kFirstRetry{500};
 constexpr std::chrono::milliseconds kSlowestRetry{15000};
+constexpr std::chrono::milliseconds kSlowestSleepingRetry{120000};
 
 bool answers(const FrameType type)
 {
@@ -55,6 +57,18 @@ std::int64_t millisNow()
     return std::chrono::duration_cast<std::chrono::milliseconds>(
         std::chrono::steady_clock::now().time_since_epoch())
         .count();
+}
+
+std::int64_t sleepProofMillis()
+{
+    return std::chrono::duration_cast<std::chrono::milliseconds>(
+        device::SleepProofClock::now().time_since_epoch())
+        .count();
+}
+
+std::chrono::milliseconds slowestRetry()
+{
+    return device::maySleep() && !backend::appForeground() ? kSlowestSleepingRetry : kSlowestRetry;
 }
 
 std::optional<shape::Clock::time_point> steadyAt(const std::int64_t millis)
@@ -549,6 +563,8 @@ private:
     bool quiet() const;
     bool hasControl() const;
     void foregroundMoved();
+    void deviceWoke();
+    std::vector<http::SocketPtr> socketsHeld() const;
     void abandon();
 
     RouterConfig config_;
@@ -570,6 +586,7 @@ private:
     std::unique_ptr<LossWatch> loss_;
     std::unique_ptr<CarryWatch> carry_;
     std::unique_ptr<ActivityWatch> activity_;
+    std::unique_ptr<device::WakeWatch> woke_;
     bool givenUp_ = false;
 };
 
@@ -1082,6 +1099,7 @@ void GatewayRouter::start()
         link_->wake();
         foregroundMoved();
     });
+    woke_ = std::make_unique<device::WakeWatch>([this]() { deviceWoke(); });
     cover_ = std::thread([this]() { coverLoop(); });
     stateSignal->changed();
 }
@@ -1091,6 +1109,7 @@ void GatewayRouter::stop()
     loss_.reset();
     carry_.reset();
     activity_.reset();
+    woke_.reset();
     {
         const std::lock_guard<std::mutex> lock(pauseMutex_);
         stopping_.store(true);
@@ -1173,7 +1192,7 @@ void GatewayRouter::openControl()
                 const std::lock_guard<std::mutex> lock(link->mutex);
                 if (link->control == gone) {
                     link->control.reset();
-                    link->aloneSince.store(millisNow());
+                    link->aloneSince.store(sleepProofMillis());
                     noteLinkLost();
                 }
             }
@@ -1354,7 +1373,7 @@ void GatewayRouter::closeControl()
         link_->control.reset();
     }
     if (socket) {
-        link_->aloneSince.store(millisNow());
+        link_->aloneSince.store(sleepProofMillis());
         socket->close();
     }
 }
@@ -1395,20 +1414,31 @@ void GatewayRouter::foregroundMoved()
     if (foreground_.exchange(now) == now) {
         return;
     }
-    std::vector<http::SocketPtr> sockets;
-    {
-        const std::lock_guard<std::mutex> lock(link_->mutex);
-        if (link_->control) {
-            sockets.push_back(link_->control);
-        }
-        for (const auto& [flow, socket] : link_->flows) {
-            (void)flow;
-            sockets.push_back(socket);
-        }
-    }
-    for (const http::SocketPtr& socket : sockets) {
+    for (const http::SocketPtr& socket : socketsHeld()) {
         socket->redrawKeepalive();
     }
+}
+
+void GatewayRouter::deviceWoke()
+{
+    for (const http::SocketPtr& socket : socketsHeld()) {
+        socket->deviceWoke();
+    }
+    link_->wake();
+}
+
+std::vector<http::SocketPtr> GatewayRouter::socketsHeld() const
+{
+    std::vector<http::SocketPtr> sockets;
+    const std::lock_guard<std::mutex> lock(link_->mutex);
+    if (link_->control) {
+        sockets.push_back(link_->control);
+    }
+    for (const auto& [flow, socket] : link_->flows) {
+        (void)flow;
+        sockets.push_back(socket);
+    }
+    return sockets;
 }
 
 bool GatewayRouter::hasControl() const
@@ -1532,19 +1562,22 @@ void GatewayRouter::startBurst()
 void GatewayRouter::coverLoop()
 {
     shape::BurstPlan plan(random_, config_.gatewayReadPause.value_or(shape::readPause()));
-    auto openAt = std::chrono::steady_clock::now();
+    using LinkClock = device::SleepProofClock;
+    auto openAt = LinkClock::now();
     std::chrono::milliseconds backoff = kFirstRetry;
+    bool foregroundSeen = backend::appForeground();
     std::uint64_t carrySeen = carryReturns();
     std::uint64_t networkSeen = networkChanges();
     std::uint64_t actionsSeen = backend::userActions();
     bool burstSeen = false;
 
     while (live_.load()) {
-        std::optional<std::chrono::steady_clock::time_point> until;
+        std::optional<LinkClock::time_point> until;
         if (hasControl()) {
-            until = std::chrono::steady_clock::now() + kCoverTick;
+            until = LinkClock::now() + kCoverTick;
         } else if (!networkDown()) {
             until = openAt;
+            device::wakeBy(openAt);
         }
         {
             std::unique_lock<std::mutex> lock(link_->wakeMutex);
@@ -1567,14 +1600,21 @@ void GatewayRouter::coverLoop()
             networkSeen = moved;
             bazarish::log::info("i2p: the device moved network: the gateway's sockets open anew");
             dropSockets();
-            openAt = now;
+            openAt = LinkClock::now();
             backoff = kFirstRetry;
         }
         if (const std::uint64_t carry = carryReturns(); carry != carrySeen) {
             carrySeen = carry;
-            openAt = now;
+            openAt = LinkClock::now();
             backoff = kFirstRetry;
             link_->dueToReattach();
+        }
+        if (const bool foreground = backend::appForeground(); foreground != foregroundSeen) {
+            foregroundSeen = foreground;
+            if (foreground) {
+                openAt = std::min(openAt, LinkClock::now() + kSlowestRetry);
+                backoff = std::min(backoff, kSlowestRetry);
+            }
         }
         const bool exchange = exchanging();
         traffic_->exchanging.store(exchange);
@@ -1590,7 +1630,7 @@ void GatewayRouter::coverLoop()
         burstSeen = burstNow;
 
         if (!hasControl()) {
-            if (now < openAt || networkDown()) {
+            if (LinkClock::now() < openAt || networkDown()) {
                 continue;
             }
             try {
@@ -1614,9 +1654,9 @@ void GatewayRouter::coverLoop()
                 }
                 bazarish::log::warn(
                     "i2p: the gateway would not take a socket: {}", error.what());
-                openAt = std::chrono::steady_clock::now() + backoff;
-                backoff = std::min(backoff * 2, kSlowestRetry);
-                if (millisNow() - link_->aloneSince.load()
+                openAt = LinkClock::now() + backoff;
+                backoff = std::min(backoff * 2, slowestRetry());
+                if (sleepProofMillis() - link_->aloneSince.load()
                     > std::chrono::milliseconds(gateway::kSessionTtl).count()) {
                     abandon();
                 }
@@ -1629,7 +1669,7 @@ void GatewayRouter::coverLoop()
         }
         if (quiet()) {
             closeControl();
-            openAt = now;
+            openAt = LinkClock::now();
         }
         startBurst();
         burstSeen = true;

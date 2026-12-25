@@ -75,6 +75,8 @@ add_library(bazarish_common STATIC
     src/Argon2.cpp
     src/I2pAddress.cpp
     src/Sam.cpp
+    src/DeviceSleep.cpp
+    src/SleepProofClock.cpp
     src/I2p.cpp
     src/RouterStatusJson.cpp
     src/I2pGateway.cpp
@@ -196,6 +198,7 @@ bazarish_add_test(TestGatewayChannel)
 bazarish_add_test(TestMediaPacing)
 bazarish_add_test(TestTrafficShape)
 bazarish_add_test(TestSocketKeepalive)
+bazarish_add_test(TestDeviceSleep)
 bazarish_add_test(TestKeyedSeal)
 bazarish_add_test(TestHttpServer)
 bazarish_add_test(TestEmbeddedRouter)

@@ -737,6 +737,11 @@ void ChannelSocket::redrawKeepalive()
     raw_->redrawKeepalive();
 }
 
+void ChannelSocket::deviceWoke()
+{
+    raw_->deviceWoke();
+}
+
 void ChannelSocket::setWritten(std::function<void()> written)
 {
     raw_->setWritten([weak = std::weak_ptr<BulkLane>(lane_), written = std::move(written)]() {

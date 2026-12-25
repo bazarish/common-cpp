@@ -27,6 +27,7 @@ public:
     virtual void setProbe(std::function<void()>) {}
     // A socket that probes draws the silence before its next probe afresh.
     virtual void redrawKeepalive() {}
+    virtual void deviceWoke() {}
     // Told after each message leaves the queue, on the socket's own thread.
     virtual void setWritten(std::function<void()> written) = 0;
 };

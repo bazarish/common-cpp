@@ -4,6 +4,7 @@
 #include "PresenceSeed.hpp"
 
 #include <bazarish/Bytes.hpp>
+#include <bazarish/DeviceSleep.hpp>
 #include <bazarish/Epochs.hpp>
 #include <bazarish/I2p.hpp>
 #include <bazarish/Clock.hpp>
@@ -174,7 +175,7 @@ private:
         bool awaitsServer = false;
         bool failedSeenKnown = false;
         std::optional<i2p::LeaseSetSeen> failedSeen;
-        std::chrono::steady_clock::time_point recheckAt;
+        device::SleepProofClock::time_point recheckAt;
     };
 
     enum class JobKind { eAttempt, eLookup };
@@ -204,9 +205,9 @@ private:
 
     void workerLoop();
     std::optional<Job> pickLocked();
-    void recheckDueLocked(std::chrono::steady_clock::time_point now);
+    void recheckDueLocked(device::SleepProofClock::time_point now);
     void expireLocked(std::int64_t nowMs, std::vector<Settled>& out);
-    std::optional<std::chrono::steady_clock::time_point> nextDueLocked() const;
+    std::optional<device::SleepProofClock::time_point> nextDueLocked() const;
     Settled settleLocked(std::map<std::uint64_t, Held>::iterator held, const Outcome& outcome);
     void finish(std::vector<Settled> settled);
     static void tell(const std::vector<Notice>& notices);
@@ -219,7 +220,7 @@ private:
     void phase(std::uint64_t seq, const std::string& phase);
     void carryReturned();
     void watch(const std::shared_ptr<DeliveryStream>& stream,
-        std::chrono::steady_clock::time_point deadline);
+        device::SleepProofClock::time_point deadline);
     void unwatch(const std::shared_ptr<DeliveryStream>& stream);
     void watchdogLoop(const std::stop_token& stop);
 
@@ -238,10 +239,11 @@ private:
 
     std::mutex watchMutex_;
     std::condition_variable_any watchCv_;
-    std::vector<std::pair<std::weak_ptr<DeliveryStream>, std::chrono::steady_clock::time_point>>
+    std::vector<std::pair<std::weak_ptr<DeliveryStream>, device::SleepProofClock::time_point>>
         watched_;
     std::jthread watchdog_;
     std::unique_ptr<i2p::CarryWatch> carry_;
+    std::unique_ptr<device::WakeWatch> woke_;
 };
 
 }  // namespace bazarish::client

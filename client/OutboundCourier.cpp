@@ -24,7 +24,7 @@ constexpr std::chrono::seconds kWatchdogTick{1};
 constexpr std::size_t kTracedWriteBytes = 16 * 1024;
 constexpr std::size_t kLineEndBytes = 1;
 
-using Clock = std::chrono::steady_clock;
+using Clock = device::SleepProofClock;
 
 std::int64_t millisSince(const Clock::time_point from, const Clock::time_point to)
 {
@@ -125,6 +125,12 @@ OutboundCourier::OutboundCourier(
         workers_.emplace_back(&OutboundCourier::workerLoop, this);
     }
     carry_ = std::make_unique<i2p::CarryWatch>([this]() { carryReturned(); });
+    woke_ = std::make_unique<device::WakeWatch>([this]() {
+        {
+            const std::lock_guard<std::mutex> lock(mutex_);
+        }
+        cv_.notify_all();
+    });
 }
 
 OutboundCourier::~OutboundCourier()
@@ -142,6 +148,7 @@ void OutboundCourier::stop()
         running_ = false;
     }
     carry_.reset();
+    woke_.reset();
     cv_.notify_all();
     watchdog_.request_stop();
     std::vector<std::shared_ptr<DeliveryStream>> carrying;
@@ -381,7 +388,7 @@ void OutboundCourier::carryReturned()
     }
 }
 
-void OutboundCourier::recheckDueLocked(const std::chrono::steady_clock::time_point now)
+void OutboundCourier::recheckDueLocked(const device::SleepProofClock::time_point now)
 {
     for (auto& [route, gate] : gates_) {
         if (!gate.closed || gate.awaitsServer || route == kOwnMailboxRoute || gate.recheckAt > now) {
@@ -414,10 +421,10 @@ void OutboundCourier::expireLocked(const std::int64_t nowMs, std::vector<Settled
     }
 }
 
-std::optional<std::chrono::steady_clock::time_point> OutboundCourier::nextDueLocked() const
+std::optional<device::SleepProofClock::time_point> OutboundCourier::nextDueLocked() const
 {
-    std::optional<std::chrono::steady_clock::time_point> due;
-    const auto sooner = [&due](const std::chrono::steady_clock::time_point at) {
+    std::optional<device::SleepProofClock::time_point> due;
+    const auto sooner = [&due](const device::SleepProofClock::time_point at) {
         if (!due.has_value() || at < *due) {
             due = at;
         }
@@ -427,7 +434,7 @@ std::optional<std::chrono::steady_clock::time_point> OutboundCourier::nextDueLoc
             sooner(gate.recheckAt);
         }
     }
-    const std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now();
+    const device::SleepProofClock::time_point now = device::SleepProofClock::now();
     const std::int64_t nowMs = utcMillisNow();
     for (const auto& [seq, held] : letters_) {
         if (held.letter.notAfterMs != 0 && !held.inFlight) {
@@ -530,7 +537,7 @@ void OutboundCourier::workerLoop()
                 if (!notices.empty()) {
                     break;
                 }
-                recheckDueLocked(std::chrono::steady_clock::now());
+                recheckDueLocked(device::SleepProofClock::now());
                 expired.swap(withdrawn_);
                 expireLocked(utcMillisNow(), expired);
                 if (!expired.empty()) {
@@ -540,7 +547,7 @@ void OutboundCourier::workerLoop()
                 if (job.has_value()) {
                     break;
                 }
-                const std::optional<std::chrono::steady_clock::time_point> due = nextDueLocked();
+                const std::optional<device::SleepProofClock::time_point> due = nextDueLocked();
                 if (due.has_value()) {
                     cv_.wait_until(lock, *due);
                 } else {
@@ -589,7 +596,7 @@ std::vector<std::pair<DeliveryWatch, std::string>> OutboundCourier::closeGateLoc
 {
     Gate& gate = gates_[route];
     gate.closed = true;
-    gate.recheckAt = std::chrono::steady_clock::now() + timings_.recheck;
+    gate.recheckAt = device::SleepProofClock::now() + timings_.recheck;
     gate.lookupDue = !ownLink && route != kOwnMailboxRoute && static_cast<bool>(links_.lookup);
     gate.awaitsServer = ownLink;
     gate.lookupBlind = false;
@@ -800,8 +807,8 @@ OutboundCourier::Answer OutboundCourier::attemptFederation(const Letter& letter,
     phase(letter.seq, kPhaseSending);
     const std::chrono::seconds carrying(static_cast<std::int64_t>(
         (sealed.size() + letter.payload.size()) / kSlowestDeliveryBytesPerSecond));
-    watch(stream, std::chrono::steady_clock::now() + timings_.reply + carrying);
-    const std::chrono::steady_clock::time_point wroteAt = std::chrono::steady_clock::now();
+    watch(stream, device::SleepProofClock::now() + timings_.reply + carrying);
+    const device::SleepProofClock::time_point wroteAt = device::SleepProofClock::now();
     FederationDeliverResult reply;
     TracedStream traced(*stream);
     try {
@@ -826,7 +833,7 @@ OutboundCourier::Answer OutboundCourier::attemptFederation(const Letter& letter,
 }
 
 void OutboundCourier::watch(const std::shared_ptr<DeliveryStream>& stream,
-    const std::chrono::steady_clock::time_point deadline)
+    const device::SleepProofClock::time_point deadline)
 {
     const std::lock_guard<std::mutex> lock(watchMutex_);
     watched_.emplace_back(stream, deadline);
@@ -849,7 +856,7 @@ void OutboundCourier::watchdogLoop(const std::stop_token& stop)
     std::unique_lock<std::mutex> lock(watchMutex_);
     const auto stopping = [&stop]() { return stop.stop_requested(); };
     while (!watchCv_.wait_for(lock, stop, kWatchdogTick, stopping)) {
-        const std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now();
+        const device::SleepProofClock::time_point now = device::SleepProofClock::now();
         for (const auto& entry : watched_) {
             const std::shared_ptr<DeliveryStream> held = entry.first.lock();
             if (held && entry.second <= now) {

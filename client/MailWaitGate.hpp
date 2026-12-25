@@ -1,6 +1,7 @@
 // Bazarish project (c) 2026
 #pragma once
 
+#include <bazarish/DeviceSleep.hpp>
 #include <bazarish/I2p.hpp>
 
 #include <chrono>
@@ -107,6 +108,7 @@ public:
         , serverDownPauses_(serverDownPauses)
         , asked_([this](const i2p::AskedLookup& asked) { told(asked); })
         , carry_([this]() { wake(); })
+        , woke_([this]() { wake(); })
     {
     }
 
@@ -218,7 +220,7 @@ public:
         {
             const std::lock_guard<std::mutex> lock(mutex_);
             if (!silentSince_.has_value()) {
-                silentSince_ = std::chrono::steady_clock::now();
+                silentSince_ = device::SleepProofClock::now();
             }
             cycleOn_ = facade.link;
             told_.reset();
@@ -236,9 +238,10 @@ public:
         std::unique_lock<std::mutex> lock(mutex_);
         reasking_ = false;
         silentSince_.reset();
-        const std::chrono::milliseconds pause = serverDownPauseLocked();
+        const device::SleepProofClock::time_point until
+            = device::SleepProofClock::now() + serverDownPauseLocked();
         std::optional<MailWaitCause> cause;
-        if (!changed_.wait_for(lock, pause, [this, &cause]() {
+        if (!changed_.wait_until(lock, until, [this, &cause]() {
                 cause = stopped_ ? std::optional<MailWaitCause>(MailWaitCause::eStopped)
                                  : causeLocked();
                 return cause.has_value();
@@ -295,9 +298,14 @@ private:
     {
         std::unique_lock<std::mutex> lock(mutex_);
         const bool longSilent = silentSince_.has_value()
-            && std::chrono::steady_clock::now() - *silentSince_ >= silencePauses_.longSilence;
+            && device::SleepProofClock::now() - *silentSince_ >= silencePauses_.longSilence;
+        const device::SleepProofClock::time_point until
+            = device::SleepProofClock::now() + (longSilent ? silencePauses_.longPause : wanted);
         Woken woken;
-        changed_.wait_for(lock, longSilent ? silencePauses_.longPause : wanted, [this, &woken]() {
+        changed_.wait_until(lock, until, [this, &woken, longSilent, until]() {
+            if (!longSilent) {
+                device::wakeBy(until);
+            }
             woken.cause = stopped_ ? std::optional<MailWaitCause>(MailWaitCause::eStopped)
                                    : causeLocked();
             return woken.cause.has_value() || told_.has_value();
@@ -371,13 +379,14 @@ private:
     bool reasking_ = false;
     ServerDownPause serverDownNext_ = ServerDownPause::eFirst;
     std::uint64_t carryAtAsk_ = 0;
-    std::optional<std::chrono::steady_clock::time_point> silentSince_;
+    std::optional<device::SleepProofClock::time_point> silentSince_;
     std::optional<FacadeLink> cycleOn_;
     std::optional<FacadeLookup> told_;
     std::function<void()> onAnswered_;
     // Last, so they go first and no listener outlives the members it touches.
     i2p::AskedLookupWatch asked_;
     i2p::CarryWatch carry_;
+    device::WakeWatch woke_;
 };
 
 }  // namespace bazarish::client

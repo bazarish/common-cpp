@@ -245,6 +245,7 @@ public:
     void closeWhenSent() override;
     bool open() const override;
     void redrawKeepalive() override;
+    void deviceWoke() override;
     void setWritten(std::function<void()> written) override;
 
     const http::SocketPtr& raw() const { return raw_; }

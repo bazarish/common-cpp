@@ -3,12 +3,14 @@
 
 #include "ChromeTlsStream.hpp"
 #include "TlsEngine.hpp"
+#include "bazarish/DeviceSleep.hpp"
 #include "bazarish/HostCache.hpp"
 #include "bazarish/Log.hpp"
 #include "bazarish/Tls.hpp"
 
 #include <utility>
 
+#include <boost/asio/basic_waitable_timer.hpp>
 #include <boost/asio/connect.hpp>
 #include <boost/asio/io_context.hpp>
 #include <boost/asio/post.hpp>
@@ -42,7 +44,7 @@ using asio::ip::tcp;
 #ifdef BAZARISH_CHROME_TLS
 using TlsStream = ChromeTlsStream;
 #endif
-using SteadyClock = std::chrono::steady_clock;
+using LinkClock = device::SleepProofClock;
 using HeaderList = std::vector<std::pair<std::string, std::string>>;
 
 thread_local bool tOnSocketThread = false;
@@ -342,11 +344,19 @@ public:
     void redrawKeepalive() override
     {
         asio::post(*loop_, [self = this->shared_from_this()]() {
-            self->drawnFor_ = SteadyClock::time_point::max();
+            self->drawnFor_ = LinkClock::time_point::max();
             if (self->probe_ && self->open_.load() && !self->probeOut_) {
                 self->armKeepalive();
             }
         });
+    }
+
+    void deviceWoke() override
+    {
+        const std::lock_guard<std::mutex> lock(mutex_);
+        if (open_.load()) {
+            asio::post(*loop_, [self = this->shared_from_this()]() { self->keepaliveDue(); });
+        }
     }
 
     void setProbe(std::function<void()> probe) override
@@ -369,7 +379,7 @@ public:
         closed_ = std::move(closed);
         const std::shared_ptr<ClientSocket> self = this->shared_from_this();
         loop_->restart();
-        lastSent_ = SteadyClock::now();
+        lastSent_ = LinkClock::now();
         lastHeard_ = lastSent_;
         readNext();
         thread_ = std::thread([self]() {
@@ -416,7 +426,8 @@ private:
             ended();
             return;
         }
-        lastHeard_ = SteadyClock::now();
+        lastHeard_ = LinkClock::now();
+        noteStirred();
         quietMoved();
         if (message_) {
             const unsigned char* const at = static_cast<const unsigned char*>(buffer_.data().data());
@@ -478,7 +489,8 @@ private:
                     self->queue_.pop_front();
                     written = self->written_;
                 }
-                self->lastSent_ = SteadyClock::now();
+                self->lastSent_ = LinkClock::now();
+                self->noteStirred();
                 self->quietMoved();
                 if (error) {
                     self->close();
@@ -490,14 +502,21 @@ private:
     }
 
     // Each quiet spell draws its own wait, so no two probes need be the same time apart.
-    SteadyClock::duration silence()
+    LinkClock::duration silence()
     {
-        const SteadyClock::time_point quietSince = std::min(lastSent_, lastHeard_);
+        const LinkClock::time_point quietSince = std::min(lastSent_, lastHeard_);
         if (quietSince != drawnFor_) {
             drawnFor_ = quietSince;
             silence_ = drawSilence_();
         }
         return silence_;
+    }
+
+    void noteStirred() const
+    {
+        if (drawSilence_) {
+            device::stirred();
+        }
     }
 
     void quietMoved()
@@ -516,9 +535,10 @@ private:
     // A probe only after silence either way; one left unanswered past its wait ends the link.
     void armKeepalive()
     {
-        const SteadyClock::time_point due = probeOut_
+        const LinkClock::time_point due = probeOut_
             ? probedAt_ + probeWait_
             : std::min(lastSent_, lastHeard_) + silence();
+        device::wakeBy(due);
         keepalive_.expires_at(due);
         keepalive_.async_wait(
             [self = this->shared_from_this()](const boost::system::error_code& error) {
@@ -530,10 +550,10 @@ private:
 
     void keepaliveDue()
     {
-        if (!open_.load()) {
+        if (!open_.load() || !probe_) {
             return;
         }
-        const SteadyClock::time_point now = SteadyClock::now();
+        const LinkClock::time_point now = LinkClock::now();
         if (probeOut_ && lastHeard_ >= probedAt_) {
             probeOut_ = false;
         }
@@ -565,16 +585,16 @@ private:
     bool writing_ = false;
     bool finishing_ = false;
     std::atomic<bool> open_{true};
-    asio::steady_timer keepalive_;
+    asio::basic_waitable_timer<LinkClock> keepalive_;
     asio::steady_timer farewell_;
     const std::function<std::chrono::milliseconds()> drawSilence_;
-    SteadyClock::duration silence_{};
-    SteadyClock::time_point drawnFor_ = SteadyClock::time_point::max();
+    LinkClock::duration silence_{};
+    LinkClock::time_point drawnFor_ = LinkClock::time_point::max();
     const std::chrono::seconds probeWait_;
     std::function<void()> probe_;
-    SteadyClock::time_point lastSent_{};
-    SteadyClock::time_point lastHeard_{};
-    SteadyClock::time_point probedAt_{};
+    LinkClock::time_point lastSent_{};
+    LinkClock::time_point lastHeard_{};
+    LinkClock::time_point probedAt_{};
     bool probeOut_ = false;
 };
 
