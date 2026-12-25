@@ -53,7 +53,7 @@ constexpr std::array<std::uint8_t, 9> kAlpnWebSocket{
 constexpr std::array<std::uint8_t, 12> kAlpnPage{
     0x02, 'h', '2', 0x08, 'h', 't', 't', 'p', '/', '1', '.', '1'};
 constexpr std::array<std::uint8_t, 2> kAlpsProtocol{'h', '2'};
-// Chrome 157.0.8103.78 (Linux) Trust Anchor IDs, captured 2026-11-12; equal for every host tried.
+// Chrome 159.0.8154.112 (Linux) Trust Anchor IDs, captured 2026-12-25; equal for every host tried.
 constexpr std::array<std::uint8_t, 184> kTrustAnchorIds{
     0x05, 0x82, 0xdf, 0x13, 0x02, 0x01, 0x05, 0x82, 0xdf, 0x13, 0x02, 0x06,
     0x05, 0x82, 0xdf, 0x13, 0x02, 0x0d, 0x05, 0x82, 0xdf, 0x13, 0x02, 0x0e,

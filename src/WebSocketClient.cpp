@@ -58,31 +58,31 @@ constexpr int kHttpsPort = 443;
 constexpr std::chrono::milliseconds kFarewellBound{200};
 constexpr std::string_view kHttp2 = "h2";
 
-// Chrome 157.0.8103.78 as captured 2026-11-12: values, and in each list the order it sends.
+// Chrome 159.0.8154.112 as captured 2026-12-25: values, and in each list the order it sends.
 constexpr std::string_view kBrands
-    = R"("Not-A.Brand";v="99", "Google Chrome";v="157", "Chromium";v="157")";
+    = R"("Google Chrome";v="159", "Not/A)Brand";v="8", "Chromium";v="159")";
 #if defined(__ANDROID__)
 constexpr std::string_view kUserAgent
     = "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) "
-      "Chrome/157.0.0.0 Mobile Safari/537.36";
+      "Chrome/159.0.0.0 Mobile Safari/537.36";
 constexpr std::string_view kPlatform = R"("Android")";
 constexpr std::string_view kMobile = "?1";
 #elif defined(_WIN32)
 constexpr std::string_view kUserAgent
     = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) "
-      "Chrome/157.0.0.0 Safari/537.36";
+      "Chrome/159.0.0.0 Safari/537.36";
 constexpr std::string_view kPlatform = R"("Windows")";
 constexpr std::string_view kMobile = "?0";
 #elif defined(__APPLE__)
 constexpr std::string_view kUserAgent
     = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) "
-      "Chrome/157.0.0.0 Safari/537.36";
+      "Chrome/159.0.0.0 Safari/537.36";
 constexpr std::string_view kPlatform = R"("macOS")";
 constexpr std::string_view kMobile = "?0";
 #else
 constexpr std::string_view kUserAgent
     = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) "
-      "Chrome/157.0.0.0 Safari/537.36";
+      "Chrome/159.0.0.0 Safari/537.36";
 constexpr std::string_view kPlatform = R"("Linux")";
 constexpr std::string_view kMobile = "?0";
 #endif

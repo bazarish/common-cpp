@@ -33,7 +33,7 @@ using Tcp = asio::ip::tcp;
 
 namespace {
 
-// Chrome 157.0.8103.78 on Linux, captured 2026-11-12; JA3N is JA3 with extensions sorted.
+// Chrome 159.0.8154.112 on Linux, captured 2026-12-25; JA3N is JA3 with extensions sorted.
 constexpr char kChromePageJa4[] = "t13d1517h2_8daaf6152771_cb7bf5808d99";
 constexpr char kChromeWebSocketJa4[] = "t13d1516h1_8daaf6152771_5b37b36a67c0";
 constexpr char kChromePageJa3n[] = "bd4930bd9b000ee684830e44bab76fdf";

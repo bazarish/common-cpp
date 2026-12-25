@@ -33,7 +33,7 @@ constexpr std::string_view kSeparator = ": ";
 constexpr std::size_t kBufferBytes = 4096;
 // Base64 of the 16 random bytes RFC 6455 4.1 asks for.
 constexpr std::size_t kKeyChars = 24;
-constexpr char kChromeVersion[] = "Chrome/157.0.0.0 ";
+constexpr char kChromeVersion[] = "Chrome/159.0.0.0 ";
 
 // Chrome 157.0.8103.78 as captured 2026-11-12 over https, with a cookie set.
 const std::vector<std::string> kUpgradeOrder{"Host", "Connection", "Pragma", "Cache-Control",
