@@ -12,7 +12,7 @@ index 98dc7145..97721fce 100644
  					if (inserted)
  					{
 diff --git a/libi2pd_client/Torrents.cpp b/libi2pd_client/Torrents.cpp
-index 73957098..0983b4e8 100644
+index 5a3971d0..e4d50fe5 100644
 --- a/libi2pd_client/Torrents.cpp
 +++ b/libi2pd_client/Torrents.cpp
 @@ -219,6 +219,7 @@ namespace torrents
@@ -356,8 +356,8 @@ index 73957098..0983b4e8 100644
 +		if (owner) owner->RemoveHandler (shared_from_this ());
  	}
  
- 	void PeerConnection::ResetStats ()
-@@ -1773,7 +1930,7 @@ namespace torrents
+ 	uint64_t PeerConnection::DecayRate (uint64_t rate, uint64_t lastBlockTimestamp)
+@@ -1775,7 +1932,7 @@ namespace torrents
  
  	std::shared_ptr<TorrentsTunnel> PeerConnection::GetTorrentsTunnel () const
  	{
@@ -366,7 +366,7 @@ index 73957098..0983b4e8 100644
  	}
  
  	bool PeerConnection::IsPieceAvailable (size_t ind) const
-@@ -1805,7 +1962,7 @@ namespace torrents
+@@ -1807,7 +1964,7 @@ namespace torrents
  		else
  		{
  			LogPrint (eLogWarning, "Torrents: Connection with peer ",
@@ -375,7 +375,7 @@ index 73957098..0983b4e8 100644
  			Terminate ();
  			return;
  		}
-@@ -1813,8 +1970,8 @@ namespace torrents
+@@ -1815,8 +1972,8 @@ namespace torrents
  
  	void PeerConnection::ReceiveHandshake ()
  	{
@@ -386,7 +386,7 @@ index 73957098..0983b4e8 100644
  		ScheduleHandshakeReceiveTimer ();
  		StreamReceive ();
  	}
-@@ -2107,7 +2264,7 @@ namespace torrents
+@@ -2109,7 +2266,7 @@ namespace torrents
  				else
  				{
  					LogPrint (eLogWarning, "Torrents: Incoming connection with peer ",
@@ -395,7 +395,7 @@ index 73957098..0983b4e8 100644
  					Terminate ();
  					return 0;
  				}
-@@ -2977,6 +3134,13 @@ namespace torrents
+@@ -2951,6 +3108,13 @@ namespace torrents
  		return {};
  	}
  
@@ -409,7 +409,7 @@ index 73957098..0983b4e8 100644
  	bool PeerConnection::RequestNextBlocks ()
  	{
  		if (m_IsChoked || !m_Torrent || m_Torrent->IsComplete ()) return false;
-@@ -3007,11 +3171,7 @@ namespace torrents
+@@ -2981,11 +3145,7 @@ namespace torrents
  	std::optional<i2p::data::IdentHash> PeerConnection::GetRemoteIdentHash () const
  	{
  		if (m_Stream)
@@ -423,7 +423,7 @@ index 73957098..0983b4e8 100644
  	}
  
 diff --git a/libi2pd_client/Torrents.h b/libi2pd_client/Torrents.h
-index ba8b8e54..0cb33da2 100644
+index bd45f401..84c4acbc 100644
 --- a/libi2pd_client/Torrents.h
 +++ b/libi2pd_client/Torrents.h
 @@ -28,9 +28,11 @@
@@ -446,7 +446,7 @@ index ba8b8e54..0cb33da2 100644
 +	constexpr size_t SEQUENTIAL_WINDOW_PIECES = 4; // a sequential torrent fetches at most this far past its first missing piece
 +	constexpr int SEQUENTIAL_HEAD_STALL_TIMEOUT = 6; // in seconds; a sequential head piece requested with nothing arriving is freed
  	constexpr int HANDSHAKE_RECEIVE_TIMEOUT = 20; // in seconds
- 	constexpr int BANDWIDTH_RATE_SAMPLING_INTERVAL = 1500; // in milliseconds
+ 	constexpr int BANDWIDTH_RATE_DECAY_TIME = 10000; // in milliseconds
  	constexpr int PEER_INACTIVITY_INTERVAL = 16000; // in milliseconds
 @@ -131,12 +135,22 @@ namespace torrents
  		eMessageTypeExtended = 20
@@ -633,7 +633,7 @@ index ba8b8e54..0cb33da2 100644
  			bool IsRemoteChoked () const  { return m_IsRemoteChoked; }
  			size_t GetDownloaded () const { return m_Downloaded; }
  			size_t GetUploaded () const { return m_Uploaded; }
-@@ -485,6 +549,8 @@ namespace torrents
+@@ -486,6 +550,8 @@ namespace torrents
  			void ResetDownloadStats ();
  			void ResetUploadStats ();
  			void Terminate ();
@@ -642,7 +642,7 @@ index ba8b8e54..0cb33da2 100644
  			void ScheduleHandshakeReceiveTimer ();
  			std::shared_ptr<TorrentsTunnel> GetTorrentsTunnel () const;
  
-@@ -537,7 +603,9 @@ namespace torrents
+@@ -538,7 +604,9 @@ namespace torrents
  
  		private:
  
