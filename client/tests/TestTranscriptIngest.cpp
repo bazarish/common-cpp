@@ -463,6 +463,28 @@ void checkSeedRows(const fs::path& file)
     again.seedJson = seederStateToJson(told).dump();
     CHECK(ingest.takeIn(again));
     CHECK(store.latestMessages(kPeer, kSeedRowsRead).size() == 2);
+
+    const std::string otherHash(kInfoHashHexChars, 'c');
+    const SeedCopy copy
+        = seedCopyFromJson(seedCopyToJson(SeedCopy{otherHash, "other.pdf", "application/pdf", kSeedBytes, true}));
+    CHECK(copy.infoHash == otherHash && copy.name == "other.pdf" && copy.mime == "application/pdf");
+    CHECK(copy.size == kSeedBytes && copy.encrypted);
+    IncomingMessage elsewhere = incoming(kTypeSeed, "seed-2", millisNow());
+    elsewhere.sentByUs = true;
+    elsewhere.refId = copy.infoHash;
+    elsewhere.attachmentName = copy.name;
+    elsewhere.attachmentSize = copy.size;
+    elsewhere.seedState = SeedFileState{otherHash, SeedPhase::eSeeding, kFullPercent, kTwoCandidates};
+    CHECK(ingest.takeIn(elsewhere));
+    const std::int64_t otherRow = store.seedRowId(kPeer, otherHash);
+    CHECK(nlohmann::json::parse(store.messageById(otherRow).text).at("state") == "seeding");
+
+    IncomingMessage removed = incoming(kTypeDelete, "delete-1", millisNow());
+    removed.sentByUs = true;
+    removed.refId = "seed-2";
+    CHECK(ingest.takeIn(removed));
+    CHECK(store.seedRowId(kPeer, otherHash) == 0);
+    CHECK(store.seedRowId(kPeer, infoHash) == row);
 }
 
 void checkMediaRows(const fs::path& file)

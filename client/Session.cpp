@@ -4657,6 +4657,16 @@ void Session::stopSeeding(const std::string& seederFingerprint, const std::strin
         infoHash.empty() ? nlohmann::json{{"all", true}} : nlohmann::json{{"infohash", infoHash}}));
 }
 
+void Session::deleteSeed(
+    const std::string& seederFingerprint, const std::string& infoHash, const std::string& messageId)
+{
+    if (withdrawUndelivered(seederFingerprint, messageId)) {
+        return;
+    }
+    sendContent(seederFingerprint, envelope(kTypeSeedStop, newMessageId(), {{"infohash", infoHash}}), {},
+        /*establishOnFirstReply=*/false, {}, {envelope(kTypeDelete, newMessageId(), {{"ref", messageId}})});
+}
+
 void Session::sendSeederState(const std::string& peerFingerprint, const SeederState& state,
     const std::string& e2eId, const DeliveryWatch& watch)
 {
@@ -4724,9 +4734,12 @@ void Session::handToSeeders(const SharedFile& file, const std::vector<SeedHandOf
     for (const SeedHandOff& handOff : handOffs) {
         const std::string& peer = handOff.seeder;
         const std::string id = newMessageId();
+        const nlohmann::json copy = envelope(kTypeSeed, id,
+            {{"file", seedCopyToJson(SeedCopy{file.ticket.infoHash, name, mime, file.size, !file.ticket.key.empty()})}});
         try {
             sendContent(peer, envelope(kTypeSeed, id,
-                {{"seed", seedRequestToJson(SeedRequest{file.torrentFile, file.ticket.peers, handOff.keys.blob()})}}));
+                {{"seed", seedRequestToJson(SeedRequest{file.torrentFile, file.ticket.peers, handOff.keys.blob()})}}),
+                {}, /*establishOnFirstReply=*/false, {}, {copy});
         } catch (const StorageError&) {
             throw;
         } catch (const std::exception& error) {
@@ -4740,14 +4753,30 @@ void Session::handToSeeders(const SharedFile& file, const std::vector<SeedHandOf
             echo.fromFingerprint = peer;
             echo.sentByUs = true;
             echo.e2eId = id;
-            echo.sentAt = nowMillis();
-            echo.refId = file.ticket.infoHash;
-            echo.attachmentName = name;
-            echo.attachmentMime = mime;
-            echo.attachmentSize = file.size;
-            echo.seedEncrypted = !file.ticket.key.empty();
+            echo.sentAt = copy.at("sentAt").get<std::int64_t>();
+            takeSeedCopy(echo, copy.at("file"));
             localEcho_(echo);
         }
+    }
+}
+
+void Session::takeSeedCopy(IncomingMessage& message, const nlohmann::json& body) const
+{
+    const SeedCopy copy = seedCopyFromJson(body);
+    message.refId = copy.infoHash;
+    message.attachmentName = copy.name;
+    message.attachmentMime = copy.mime;
+    message.attachmentSize = copy.size;
+    message.seedEncrypted = copy.encrypted;
+    const auto seeder = seeders_.find(message.fromFingerprint);
+    if (seeder == seeders_.end()) {
+        return;
+    }
+    const std::vector<SeedFileState>& files = seeder->second.files;
+    const auto held = std::find_if(
+        files.begin(), files.end(), [&](const SeedFileState& file) { return file.infoHash == copy.infoHash; });
+    if (held != files.end()) {
+        message.seedState = *held;
     }
 }
 
@@ -5481,15 +5510,17 @@ nlohmann::json Session::envelope(
 }
 
 void Session::sendContent(const std::string& peerFingerprint, nlohmann::json inner,
-    const DeliveryWatch& watch, const bool establishOnFirstReply, const LetterTerms& terms)
+    const DeliveryWatch& watch, const bool establishOnFirstReply, const LetterTerms& terms,
+    std::vector<nlohmann::json> ownCopies)
 {
     std::vector<nlohmann::json> items;
     items.push_back(std::move(inner));
-    sendContents(peerFingerprint, std::move(items), watch, establishOnFirstReply, terms);
+    sendContents(peerFingerprint, std::move(items), watch, establishOnFirstReply, terms, std::move(ownCopies));
 }
 
 void Session::sendContents(const std::string& peerFingerprint, std::vector<nlohmann::json> items,
-    const DeliveryWatch& watch, const bool establishOnFirstReply, const LetterTerms& terms)
+    const DeliveryWatch& watch, const bool establishOnFirstReply, const LetterTerms& terms,
+    std::vector<nlohmann::json> ownCopies)
 {
     requireSwitchedOn();
     if (items.empty()) {
@@ -5506,7 +5537,6 @@ void Session::sendContents(const std::string& peerFingerprint, std::vector<nlohm
         throw std::runtime_error("this contact is blocked; unblock them to write to them");
     }
     const std::optional<std::int64_t> menuId = botMenus_.idFor(peerFingerprint);
-    std::vector<nlohmann::json> echoPayloads;
     for (nlohmann::json& inner : items) {
         if (groupBlockSource_) {
             nlohmann::json block = groupBlockToJson(groupBlockSource_(peerFingerprint));
@@ -5521,7 +5551,7 @@ void Session::sendContents(const std::string& peerFingerprint, std::vector<nlohm
             inner["menuId"] = *menuId;
         }
         if (echoesToOwnDevices(inner)) {
-            echoPayloads.push_back(inner);
+            ownCopies.push_back(inner);
         }
     }
     const auto found = contacts_.find(peerFingerprint);
@@ -5574,7 +5604,7 @@ void Session::sendContents(const std::string& peerFingerprint, std::vector<nlohm
     if (bootstrapIssued) {
         entry.terms.epochsThrough = cardEpochs().back().n;
     }
-    entry.echoes = std::move(echoPayloads);
+    entry.echoes = std::move(ownCopies);
     noteWire(true, entry.kind + " to " + wireName(peerFingerprint), "sending",
         "id " + entry.deliveryId.substr(0, kShortFingerprintChars) + ", pass "
             + toHex(entry.pass).substr(0, kPassPrefixChars));
@@ -6389,7 +6419,11 @@ std::vector<IncomingMessage> Session::takeIn(
                         }
                     } else if (type == kTypeSeed) {
                         message.contentType = type;
-                        message.seedJson = body.at("seed").dump();
+                        if (message.sentByUs) {
+                            takeSeedCopy(message, body.at("file"));
+                        } else {
+                            message.seedJson = body.at("seed").dump();
+                        }
                     } else if (type == kTypeSeedStop) {
                         message.contentType = type;
                         message.refId = body.value("infohash", std::string());

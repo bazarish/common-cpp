@@ -46,6 +46,14 @@ struct SeedRequest {
     std::optional<std::int64_t> until = std::nullopt;
 };
 
+struct SeedCopy {
+    std::string infoHash;
+    std::string name;
+    std::string mime;
+    std::uint64_t size = 0;
+    bool encrypted = false;
+};
+
 std::string seederServiceName(SeederService service);
 SeederService seederServiceFromName(const std::string& name);
 std::string seedPhaseName(SeedPhase phase);
@@ -55,5 +63,7 @@ nlohmann::json seederStateToJson(const SeederState& state);
 SeederState seederStateFromJson(const nlohmann::json& json);
 nlohmann::json seedRequestToJson(const SeedRequest& request);
 SeedRequest seedRequestFromJson(const nlohmann::json& json);
+nlohmann::json seedCopyToJson(const SeedCopy& copy);
+SeedCopy seedCopyFromJson(const nlohmann::json& json);
 
 }  // namespace bazarish::client

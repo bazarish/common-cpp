@@ -155,4 +155,26 @@ SeedRequest seedRequestFromJson(const nlohmann::json& json)
     return request;
 }
 
+nlohmann::json seedCopyToJson(const SeedCopy& copy)
+{
+    return {
+        {"infohash", copy.infoHash},
+        {"name", copy.name},
+        {"mime", copy.mime},
+        {"size", copy.size},
+        {"encrypted", copy.encrypted},
+    };
+}
+
+SeedCopy seedCopyFromJson(const nlohmann::json& json)
+{
+    SeedCopy copy;
+    copy.infoHash = json.at("infohash").get<std::string>();
+    copy.name = json.at("name").get<std::string>();
+    copy.mime = json.at("mime").get<std::string>();
+    copy.size = json.at("size").get<std::uint64_t>();
+    copy.encrypted = json.at("encrypted").get<bool>();
+    return copy;
+}
+
 }  // namespace bazarish::client

@@ -31,6 +31,13 @@ constexpr int kDelivered = static_cast<int>(DeliveryState::eDelivered);
 constexpr std::size_t kMaxReceiptsAheadPerPeer = 1024;
 constexpr std::size_t kMaxPeersWithReceiptsAhead = 4096;
 
+void putSeedState(nlohmann::json& text, const SeedFileState& file)
+{
+    text["state"] = seedPhaseName(file.phase);
+    text["percent"] = file.percent;
+    text["peers"] = file.peers;
+}
+
 struct Placement {
     std::int64_t displayTs = 0;
     std::int64_t orderKey = 0;
@@ -395,7 +402,11 @@ bool TranscriptIngest::takeIn(const IncomingMessage& message)
     m.keyboard = message.keyboardJson;
     m.partOf = message.partOf;
     if (type == kTypeSeed) {
-        m.text = nlohmann::json{{kSeedEncryptedField, message.seedEncrypted}}.dump();
+        nlohmann::json text{{kSeedEncryptedField, message.seedEncrypted}};
+        if (message.seedState.has_value()) {
+            putSeedState(text, *message.seedState);
+        }
+        m.text = text.dump();
         m.attRef = message.refId;
     }
     if (!m.partOf.empty()) {
@@ -478,9 +489,7 @@ bool TranscriptIngest::applySeederState(const IncomingMessage& message)
         if (!text.is_object()) {
             text = nlohmann::json::object();
         }
-        text["state"] = seedPhaseName(file.phase);
-        text["percent"] = file.percent;
-        text["peers"] = file.peers;
+        putSeedState(text, file);
         if (!store_.setText(id, text.dump())) {
             return false;
         }

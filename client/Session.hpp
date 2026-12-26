@@ -286,6 +286,7 @@ struct IncomingMessage {
     std::string seedJson;
     bool seedStopAll = false;
     bool seedEncrypted = false;
+    std::optional<SeedFileState> seedState;
     bool seederServiceChanged = false;
 };
 
@@ -899,6 +900,7 @@ public:
 
     std::optional<SeederState> seederState(const std::string& peerFingerprint) const;
     void stopSeeding(const std::string& seederFingerprint, const std::string& infoHash);
+    void deleteSeed(const std::string& seederFingerprint, const std::string& infoHash, const std::string& messageId);
     void sendSeederState(const std::string& peerFingerprint, const SeederState& state, const std::string& e2eId,
         const DeliveryWatch& watch);
     void onLocalEcho(std::function<void(const IncomingMessage&)> echo);
@@ -1169,10 +1171,10 @@ private:
 
     void sendContent(const std::string& peerFingerprint, nlohmann::json inner,
         const DeliveryWatch& watch = {}, bool establishOnFirstReply = false,
-        const LetterTerms& terms = {});
+        const LetterTerms& terms = {}, std::vector<nlohmann::json> ownCopies = {});
     void sendContents(const std::string& peerFingerprint, std::vector<nlohmann::json> items,
         const DeliveryWatch& watch = {}, bool establishOnFirstReply = false,
-        const LetterTerms& terms = {});
+        const LetterTerms& terms = {}, std::vector<nlohmann::json> ownCopies = {});
 
     void syncI2pMasterToSelf();
     bool adoptI2pMasterFromOwnMailbox(const std::string& wantedHost = {});
@@ -1352,6 +1354,7 @@ private:
     };
     std::vector<SeedHandOff> seedHandOffs(const SharedFile& file, const std::string& chat) const;
     static TorrentTicket withSeeders(TorrentTicket ticket, const std::vector<SeedHandOff>& handOffs);
+    void takeSeedCopy(IncomingMessage& message, const nlohmann::json& body) const;
     void handToSeeders(const SharedFile& file, const std::vector<SeedHandOff>& handOffs, const std::string& name,
         const std::string& mime);
     void takeSeederState(IncomingMessage& message, const nlohmann::json& body);
