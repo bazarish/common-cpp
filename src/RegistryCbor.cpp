@@ -141,9 +141,9 @@ Bytes canonicalCbor(const nlohmann::json& value)
     return out;
 }
 
-nlohmann::json parseCanonicalCbor(const Bytes& bytes)
+nlohmann::json parseCanonicalCbor(const Bytes& bytes, const std::size_t maxValues)
 {
-    nlohmann::json value = parseCbor(bytes);
+    nlohmann::json value = parseCbor(bytes, maxValues);
     if (canonicalCbor(value) != bytes) {
         throw std::invalid_argument("registry CBOR is not in its canonical form");
     }

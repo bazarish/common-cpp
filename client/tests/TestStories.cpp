@@ -3,6 +3,7 @@
 
 #include "TestUtil.hpp"
 
+#include <bazarish/JsonRead.hpp>
 #include <nlohmann/json.hpp>
 
 #include <cstdint>
@@ -151,6 +152,13 @@ void testBody()
     CHECK(storyBody(story) == body);
     CHECK(storyFromBody({{"expiresAt", kStart}, {"image", nlohmann::json::object()}}, "i", kAnna, kStart).kind
         == StoryKind::eImage);
+    Story filmed = video(kAnna, "filmed", kStart, kMaxStoryVideoBytes);
+    filmed.video["torrent"]["peers"] = nlohmann::json::array({"somewhere.b32.i2p"});
+    StoryBook watched(kOwn);
+    CHECK(watched.take(filmed, kStart).taken);
+    const nlohmann::json row{{"book", watched.toJson()}};
+    CHECK(StoryBook::fromJson(kOwn, bazarish::parseJson(row.dump()).at("book")).toJson() == watched.toJson());
+
     CHECK_THROWS(storyFromBody({{"expiresAt", kStart}}, "x", kAnna, kStart));
     CHECK_THROWS(storyFromBody(
         {{"expiresAt", kStart}, {"image", nlohmann::json::object()}, {"video", body.at("video")}}, "x", kAnna, kStart));

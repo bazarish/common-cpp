@@ -12,8 +12,10 @@
 
 namespace bazarish {
 
-// The protocol's deepest document: body[] > device.message{} > message{} > keyboard[] > row[] > button{}.
-inline constexpr std::size_t kMaxJsonDepth = 6;
+// The deepest document: the stories row{} > book{} > stories[] > story{} > video{} > torrent{} > peers[].
+inline constexpr std::size_t kMaxJsonDepth = 7;
+// One byte of CBOR takes about 180 bytes once parsed.
+inline constexpr std::size_t kMaxCborValues = 256 * 1024;
 
 nlohmann::json parseJson(std::string_view text);
 
@@ -27,7 +29,7 @@ nlohmann::json parseJsonOrDiscarded(std::string_view text);
 
 nlohmann::json parseJsonOrDiscarded(const Bytes& bytes);
 
-nlohmann::json parseCbor(const Bytes& bytes);
+nlohmann::json parseCbor(const Bytes& bytes, std::size_t maxValues = kMaxCborValues);
 
 nlohmann::json parseCbor(std::string_view bytes);
 

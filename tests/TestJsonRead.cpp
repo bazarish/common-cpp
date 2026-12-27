@@ -13,6 +13,9 @@ namespace {
 constexpr std::size_t kHostileDepth = 1 << 20;
 constexpr unsigned char kCborArrayOfOne = 0x81;
 constexpr unsigned char kCborZero = 0x00;
+constexpr unsigned char kCborTextOfOne = 0x61;
+constexpr unsigned char kCborMapOfOne = 0xa1;
+constexpr std::size_t kFewValues = 100;
 
 Bytes nestedCbor(const std::size_t depth)
 {
@@ -59,8 +62,20 @@ try {
     const nlohmann::json echo = nlohmann::json::array({wrapper});
     CHECK(parseCbor(nlohmann::json::to_cbor(echo)) == echo);
     nlohmann::json deeper = echo;
-    deeper[0]["message"]["keyboard"][0][0]["extra"] = nlohmann::json::array();
+    deeper[0]["message"]["keyboard"][0][0]["extra"] = nlohmann::json::array({nlohmann::json::array()});
     CHECK(refusedAsParseError([&deeper] { return parseCbor(nlohmann::json::to_cbor(deeper)); }));
+
+    const Bytes emptyMaps = nlohmann::json::to_cbor(nlohmann::json(std::vector<nlohmann::json>(kFewValues, nlohmann::json::object())));
+    CHECK(parseCbor(emptyMaps, kFewValues + 1).size() == kFewValues);
+    CHECK(refusedAsParseError([&emptyMaps] { return parseCbor(emptyMaps, kFewValues); }));
+
+    for (const Bytes& illegible : {Bytes{kCborTextOfOne, 0xff}, Bytes{kCborMapOfOne, kCborTextOfOne, 0xff, kCborZero},
+             Bytes{kCborArrayOfOne, kCborTextOfOne, 0xc3}}) {
+        CHECK(refusedAsParseError([&illegible] { return parseCbor(illegible); }));
+        CHECK(parseCborOrDiscarded(illegible).is_discarded());
+    }
+    const nlohmann::json legible = {{"имя", "حرف"}};
+    CHECK(parseCbor(nlohmann::json::to_cbor(legible)) == legible);
 
     CHECK(parseJson(nestedJson(kMaxJsonDepth)).is_array());
     CHECK(parseCbor(nestedCbor(kMaxJsonDepth)).is_array());

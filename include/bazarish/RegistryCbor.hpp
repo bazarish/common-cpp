@@ -2,8 +2,11 @@
 #pragma once
 
 #include "bazarish/Bytes.hpp"
+#include "bazarish/JsonRead.hpp"
 
 #include <nlohmann/json.hpp>
+
+#include <cstddef>
 
 namespace bazarish::registry {
 
@@ -11,6 +14,6 @@ namespace bazarish::registry {
 Bytes canonicalCbor(const nlohmann::json& value);
 
 // Refuses any input that canonicalCbor would not have written byte for byte.
-nlohmann::json parseCanonicalCbor(const Bytes& bytes);
+nlohmann::json parseCanonicalCbor(const Bytes& bytes, std::size_t maxValues = kMaxCborValues);
 
 }  // namespace bazarish::registry

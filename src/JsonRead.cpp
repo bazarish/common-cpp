@@ -1,9 +1,12 @@
 // Bazarish project (c) 2026
 #include "bazarish/JsonRead.hpp"
 
+#include "bazarish/PlainText.hpp"
+
 #include <openssl/crypto.h>
 
 #include <iterator>
+#include <limits>
 #include <optional>
 #include <set>
 #include <string>
@@ -20,17 +23,37 @@ constexpr int kParseErrorId = 101;
 
 using Sax = nlohmann::json_sax<nlohmann::json>;
 
+bool isUtf8(std::string_view text)
+{
+    while (!text.empty()) {
+        const std::optional<Utf8CodePoint> codePoint = nextUtf8CodePoint(text);
+        if (!codePoint.has_value()) {
+            return false;
+        }
+        text.remove_prefix(codePoint->length);
+    }
+    return true;
+}
+
 class ShapeGauge final : public Sax {
 public:
-    bool null() override { return true; }
-    bool boolean(bool) override { return true; }
-    bool number_integer(number_integer_t) override { return true; }
-    bool number_unsigned(number_unsigned_t) override { return true; }
-    bool number_float(number_float_t, const string_t&) override { return true; }
-    bool string(string_t&) override { return true; }
-    bool binary(binary_t&) override { return true; }
+    explicit ShapeGauge(const std::size_t maxValues)
+        : maxValues_(maxValues)
+    {
+    }
+
+    bool null() override { return counted(); }
+    bool boolean(bool) override { return counted(); }
+    bool number_integer(number_integer_t) override { return counted(); }
+    bool number_unsigned(number_unsigned_t) override { return counted(); }
+    bool number_float(number_float_t, const string_t&) override { return counted(); }
+    bool string(string_t& text) override { return counted() && legible(text); }
+    bool binary(binary_t&) override { return counted(); }
     bool key(string_t& name) override
     {
+        if (!legible(name)) {
+            return false;
+        }
         if (!keys_.back().has_value() || keys_.back()->insert(name).second) {
             return true;
         }
@@ -49,8 +72,30 @@ public:
     const std::optional<std::string>& refusal() const { return refusal_; }
 
 private:
+    bool counted()
+    {
+        if (++values_ > maxValues_) {
+            refusal_ = "more than " + std::to_string(maxValues_) + " values";
+            return false;
+        }
+        return true;
+    }
+
+    // RFC 8949 3.1: a text string holds valid UTF-8; nlohmann's CBOR reader does not check it.
+    bool legible(const std::string& text)
+    {
+        if (!isUtf8(text)) {
+            refusal_ = "a text string that is not UTF-8";
+            return false;
+        }
+        return true;
+    }
+
     bool enter(std::optional<std::set<std::string>> keys)
     {
+        if (!counted()) {
+            return false;
+        }
         if (keys_.size() >= kMaxJsonDepth) {
             refusal_ = "nesting deeper than " + std::to_string(kMaxJsonDepth) + " levels";
             return false;
@@ -65,6 +110,8 @@ private:
         return true;
     }
 
+    const std::size_t maxValues_;
+    std::size_t values_ = 0;
     std::vector<std::optional<std::set<std::string>>> keys_;
     std::optional<std::string> refusal_;
 };
@@ -77,16 +124,16 @@ private:
 template<typename Input>
 std::optional<std::string> jsonRefusal(Input&& input, const bool comments)
 {
-    ShapeGauge gauge;
+    ShapeGauge gauge(std::numeric_limits<std::size_t>::max());
     nlohmann::json::sax_parse(
         std::forward<Input>(input), &gauge, nlohmann::json::input_format_t::json, true, comments);
     return gauge.refusal();
 }
 
 template<typename Input>
-std::optional<std::string> cborRefusal(Input&& input)
+std::optional<std::string> cborRefusal(Input&& input, const std::size_t maxValues)
 {
-    ShapeGauge gauge;
+    ShapeGauge gauge(maxValues);
     nlohmann::json::sax_parse(
         std::forward<Input>(input), &gauge, nlohmann::json::input_format_t::cbor, true);
     return gauge.refusal();
@@ -140,9 +187,9 @@ nlohmann::json parseJsonOrDiscarded(const Bytes& bytes)
     return nlohmann::json::parse(bytes, nullptr, false);
 }
 
-nlohmann::json parseCbor(const Bytes& bytes)
+nlohmann::json parseCbor(const Bytes& bytes, const std::size_t maxValues)
 {
-    if (const std::optional<std::string> why = cborRefusal(bytes)) {
+    if (const std::optional<std::string> why = cborRefusal(bytes, maxValues)) {
         refuse(*why);
     }
     return nlohmann::json::from_cbor(bytes);
@@ -150,7 +197,7 @@ nlohmann::json parseCbor(const Bytes& bytes)
 
 nlohmann::json parseCbor(const std::string_view bytes)
 {
-    if (const std::optional<std::string> why = cborRefusal(bytes)) {
+    if (const std::optional<std::string> why = cborRefusal(bytes, kMaxCborValues)) {
         refuse(*why);
     }
     return nlohmann::json::from_cbor(bytes);
@@ -158,7 +205,7 @@ nlohmann::json parseCbor(const std::string_view bytes)
 
 nlohmann::json parseCborOrDiscarded(const Bytes& bytes)
 {
-    if (cborRefusal(bytes).has_value()) {
+    if (cborRefusal(bytes, kMaxCborValues).has_value()) {
         return nlohmann::json(nlohmann::json::value_t::discarded);
     }
     return nlohmann::json::from_cbor(bytes, true, false);
