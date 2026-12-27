@@ -251,33 +251,20 @@ public:
 
     void send(std::vector<unsigned char> message) override
     {
-        bool start = false;
-        bool overflowed = false;
-        {
-            // Under the lock ended() takes: a write is never posted to a loop that has stopped.
-            const std::lock_guard<std::mutex> lock(mutex_);
-            if (!open_.load() || finishing_) {
-                return;
-            }
-            overflowed = queued_ + message.size() > kMaxQueuedBytes && open_.exchange(false);
-        }
-        if (overflowed) {
-            bazarish::log::warn("websocket: more than {} bytes wait to be sent; the socket is closed", kMaxQueuedBytes);
-            shutDown();
+        const std::lock_guard<std::mutex> lock(mutex_);
+        if (!open_.load() || finishing_) {
             return;
         }
-        {
-            const std::lock_guard<std::mutex> lock(mutex_);
-            if (!open_.load() || finishing_) {
-                return;
-            }
-            queued_ += message.size();
-            queue_.push_back(std::move(message));
-            start = !writing_;
-            writing_ = true;
+        if (queued_ + message.size() > kMaxQueuedBytes) {
+            bazarish::log::warn("websocket: more than {} bytes wait to be sent; the socket is closed", kMaxQueuedBytes);
+            shutDownLocked();
+            return;
         }
-        if (start) {
-            asio::post(*loop_, [self = this->shared_from_this()]() { self->writeNext(); });
+        queued_ += message.size();
+        queue_.push_back(std::move(message));
+        if (!writing_) {
+            writing_ = true;
+            postLocked([](ClientSocket& self) { self.writeNext(); });
         }
     }
 
@@ -295,46 +282,27 @@ public:
 
     void close() override
     {
-        bool wasOpen = false;
         {
             const std::lock_guard<std::mutex> lock(mutex_);
-            wasOpen = open_.exchange(false);
-        }
-        if (wasOpen) {
-            shutDown();
+            if (open_.load()) {
+                shutDownLocked();
+            }
         }
         awaitLoop();
     }
 
-    void shutDown()
-    {
-        asio::post(*loop_, [self = this->shared_from_this()]() {
-            boost::system::error_code ignored;
-            beast::get_lowest_layer(*self->stream_).socket().shutdown(tcp::socket::shutdown_both, ignored);
-        });
-    }
-
     void closeWhenSent() override
     {
-        bool idle = false;
         {
             const std::lock_guard<std::mutex> lock(mutex_);
             if (open_.load() && !finishing_) {
                 finishing_ = true;
-                idle = !writing_;
+                if (writing_) {
+                    postLocked([](ClientSocket& self) { self.cutAfterFarewell(); });
+                } else {
+                    postLocked([](ClientSocket& self) { self.cutConnection(); });
+                }
             }
-        }
-        if (idle) {
-            asio::post(*loop_, [self = this->shared_from_this()]() { self->cutConnection(); });
-        } else {
-            asio::post(*loop_, [self = this->shared_from_this()]() {
-                self->farewell_.expires_after(kFarewellBound);
-                self->farewell_.async_wait([self](const boost::system::error_code& error) {
-                    if (!error) {
-                        self->cutConnection();
-                    }
-                });
-            });
         }
         awaitLoop();
     }
@@ -343,19 +311,22 @@ public:
 
     void redrawKeepalive() override
     {
-        asio::post(*loop_, [self = this->shared_from_this()]() {
-            self->drawnFor_ = LinkClock::time_point::max();
-            if (self->probe_ && self->open_.load() && !self->probeOut_) {
-                self->armKeepalive();
-            }
-        });
+        const std::lock_guard<std::mutex> lock(mutex_);
+        if (open_.load()) {
+            postLocked([](ClientSocket& self) {
+                self.drawnFor_ = LinkClock::time_point::max();
+                if (self.probe_ && self.open_.load() && !self.probeOut_) {
+                    self.armKeepalive();
+                }
+            });
+        }
     }
 
     void deviceWoke() override
     {
         const std::lock_guard<std::mutex> lock(mutex_);
         if (open_.load()) {
-            asio::post(*loop_, [self = this->shared_from_this()]() { self->keepaliveDue(); });
+            postLocked([](ClientSocket& self) { self.keepaliveDue(); });
         }
     }
 
@@ -364,12 +335,15 @@ public:
         if (!drawSilence_) {
             throw std::logic_error("websocket: a probe without a silence to wait for");
         }
-        asio::post(*loop_, [self = this->shared_from_this(), probe = std::move(probe)]() mutable {
-            if (self->open_.load()) {
-                self->probe_ = std::move(probe);
-                self->armKeepalive();
-            }
-        });
+        const std::lock_guard<std::mutex> lock(mutex_);
+        if (open_.load()) {
+            postLocked([probe = std::move(probe)](ClientSocket& self) mutable {
+                if (self.open_.load()) {
+                    self.probe_ = std::move(probe);
+                    self.armKeepalive();
+                }
+            });
+        }
     }
 
     void run(std::function<void(const SocketPtr&, const std::vector<unsigned char>&)> message,
@@ -389,6 +363,33 @@ public:
     }
 
 private:
+    // Under mutex_, which ended() takes too, and only while open: a loop that has stopped would keep
+    // the work, the work this socket, and the socket its loop.
+    template <class Work>
+    void postLocked(Work work)
+    {
+        asio::post(*loop_, [self = this->shared_from_this(), work = std::move(work)]() mutable { work(*self); });
+    }
+
+    void shutDownLocked()
+    {
+        open_.store(false);
+        postLocked([](ClientSocket& self) {
+            boost::system::error_code ignored;
+            beast::get_lowest_layer(*self.stream_).socket().shutdown(tcp::socket::shutdown_both, ignored);
+        });
+    }
+
+    void cutAfterFarewell()
+    {
+        farewell_.expires_after(kFarewellBound);
+        farewell_.async_wait([self = this->shared_from_this()](const boost::system::error_code& error) {
+            if (!error) {
+                self->cutConnection();
+            }
+        });
+    }
+
     // A socket's own callbacks may close other sockets: waiting there could wait in a circle.
     void awaitLoop()
     {

@@ -10,6 +10,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <functional>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -211,6 +212,40 @@ try {
                 lock, std::chrono::seconds(kPatienceSeconds), [&]() { return echoed; }));
         }
         dialled.socket->close();
+        server.stop();
+    }
+
+    {
+        Server::Options options;
+        options.port = 0;
+        Server server(options);
+        SocketRoutes routes;
+        routes.subprotocol = kProtocol;
+        routes.message = [](const SocketPtr& socket, const std::vector<unsigned char>&) { socket->close(); };
+        server.upgrade(kPath, routes);
+        SocketDial dial = dialTo(server.start());
+        dial.silenceBeforeProbe = []() { return std::chrono::seconds(kPatienceSeconds); };
+        const std::vector<std::function<void(Socket&)>> lateCalls = {
+            [](Socket& socket) { socket.redrawKeepalive(); },
+            [](Socket& socket) { socket.closeWhenSent(); },
+            [](Socket& socket) { socket.setProbe([]() {}); },
+            [](Socket& socket) { socket.deviceWoke(); },
+            [](Socket& socket) { socket.send({'b'}); },
+            [](Socket& socket) { socket.close(); },
+        };
+        for (const std::function<void(Socket&)>& late : lateCalls) {
+            SocketPtr socket = openSocket(
+                dial, [](const SocketPtr&, const std::vector<unsigned char>&) {}, [](const SocketPtr&) {})
+                                   .socket;
+            CHECK(socket != nullptr);
+            socket->send({'a'});
+            CHECK(testutil::waitFor([&]() { return !socket->open(); }));
+            socket->close();
+            late(*socket);
+            const std::weak_ptr<Socket> left = socket;
+            socket.reset();
+            CHECK(left.expired());
+        }
         server.stop();
     }
 
