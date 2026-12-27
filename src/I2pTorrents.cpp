@@ -440,20 +440,34 @@ std::shared_ptr<TorrentHost> makeNetworkTorrentHost(std::shared_ptr<i2pd::torren
     return std::make_shared<NetworkTorrentHost>(std::move(network), config, std::move(ready), std::move(close));
 }
 
+namespace {
+
+// The order matters: the destination goes before the lanes its timers are on.
+struct LaneDestination {
+    std::shared_ptr<const void> lanes;
+    std::shared_ptr<i2pd::client::ClientDestination> dest;
+};
+
+}  // namespace
+
 std::shared_ptr<TorrentHost> makeEmbeddedTorrentHost(std::shared_ptr<i2pd::client::ClientDestination> dest,
     const TorrentHostConfig& config, std::shared_ptr<const void> lanes)
 {
     dest->Start();
+    const std::shared_ptr<i2pd::torrents::TorrentsNetwork> network
+        = i2pd::torrents::CreateDestinationTorrentsNetwork(dest);
+    const auto held = std::make_shared<const LaneDestination>(LaneDestination{std::move(lanes), std::move(dest)});
     // i2pd stops a destination on its own thread; the objects live until that work is done, the lanes only with the host.
-    auto close = [dest, lanes](std::shared_ptr<const void> engine) {
+    auto close = [held](std::shared_ptr<const void> engine) {
+        const std::shared_ptr<i2pd::client::ClientDestination> dest = held->dest;
         boost::asio::post(dest->GetService(), [dest, engine]() {
             const std::shared_ptr<i2pd::stream::StreamingDestination> streaming = dest->GetStreamingDestination();
             dest->Stop();
             boost::asio::post(dest->GetService(), [dest, streaming, engine]() {});
         });
     };
-    return makeNetworkTorrentHost(i2pd::torrents::CreateDestinationTorrentsNetwork(dest), config,
-        [dest]() { return dest->IsReady(); }, std::move(close));
+    return makeNetworkTorrentHost(
+        network, config, [held]() { return held->dest->IsReady(); }, std::move(close));
 }
 
 std::string torrentHashText(const TorrentHash& infoHash)
