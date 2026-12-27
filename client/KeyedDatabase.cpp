@@ -247,7 +247,7 @@ bool Statement::step()
         return true;
     }
     if (outcome != SQLITE_DONE) {
-        throw StorageError(label_ + ": a statement did not complete");
+        throw StorageError(label_ + ": " + sqlite3_errmsg(sqlite3_db_handle(statement_.get())));
     }
     return false;
 }

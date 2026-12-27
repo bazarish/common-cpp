@@ -527,6 +527,7 @@ constexpr int kPublishWaitSeconds = 180;
 constexpr char kTorrentsRow[] = "torrents";
 constexpr char kOfferedFilesRow[] = "offered-files";
 constexpr char kSeedersRow[] = "seeders";
+constexpr char kSeedPlacesRow[] = "seed-places";
 constexpr char kStoriesRow[] = "stories";
 
 std::string guessMime(const fs::path& path)
@@ -3083,6 +3084,9 @@ void Session::removeContact(const std::string& peerFingerprint)
     if (seeders_.erase(peerFingerprint) > 0) {
         persistSeeders();
     }
+    if (seedPlaces_.erase(peerFingerprint) > 0) {
+        persistSeedPlaces();
+    }
     db_->erase("avatar-" + peerFingerprint);
     forgetSentFilesFor(peerFingerprint);
     persistContacts();
@@ -4713,6 +4717,9 @@ std::optional<SeederState> Session::seederState(const std::string& peerFingerpri
 
 void Session::stopSeeding(const std::string& seederFingerprint, const std::string& infoHash)
 {
+    forgetSeedPlaces(seederFingerprint, [&infoHash](const std::string& held, const SeedPlace&) {
+        return infoHash.empty() || held == infoHash;
+    });
     sendContent(seederFingerprint, envelope(kTypeSeedStop, newMessageId(),
         infoHash.empty() ? nlohmann::json{{"all", true}} : nlohmann::json{{"infohash", infoHash}}));
 }
@@ -4720,6 +4727,8 @@ void Session::stopSeeding(const std::string& seederFingerprint, const std::strin
 void Session::deleteSeed(
     const std::string& seederFingerprint, const std::string& infoHash, const std::string& messageId)
 {
+    forgetSeedPlaces(
+        seederFingerprint, [&infoHash](const std::string& held, const SeedPlace&) { return held == infoHash; });
     if (withdrawUndelivered(seederFingerprint, messageId)) {
         return;
     }
@@ -4738,8 +4747,36 @@ void Session::onLocalEcho(std::function<void(const IncomingMessage&)> echo)
     localEcho_ = std::move(echo);
 }
 
+void Session::persistSeedPlaces() const
+{
+    nlohmann::json stored = nlohmann::json::object();
+    for (const auto& [seeder, places] : seedPlaces_) {
+        for (const auto& [infoHash, place] : places) {
+            stored[seeder][infoHash] = {{"host", place.host}, {"message", place.messageId}};
+        }
+    }
+    db_->putDocument(kSeedPlacesRow, stored);
+}
+
+void Session::forgetSeedPlaces(const std::string& seeder,
+    const std::function<bool(const std::string& infoHash, const SeedPlace& place)>& matches)
+{
+    const auto places = seedPlaces_.find(seeder);
+    if (places != seedPlaces_.end()
+        && std::erase_if(places->second, [&](const auto& entry) { return matches(entry.first, entry.second); }) > 0) {
+        persistSeedPlaces();
+    }
+}
+
 void Session::loadSeeders()
 {
+    const nlohmann::json heldPlaces = db_->document(kSeedPlacesRow);
+    for (const auto& [seeder, places] : heldPlaces.items()) {
+        for (const auto& [infoHash, place] : places.items()) {
+            seedPlaces_[seeder][infoHash]
+                = SeedPlace{place.at("host").get<std::string>(), place.at("message").get<std::string>()};
+        }
+    }
     if (!db_->has(kSeedersRow)) {
         return;
     }
@@ -4774,7 +4811,14 @@ std::vector<Session::SeedHandOff> Session::seedHandOffs(const SharedFile& file, 
     }
     for (const auto& [peer, state] : seeders_) {
         if (isActiveSeeder(peer) && file.ticket.peers.size() + handOffs.size() < kMaxSeedPeers) {
-            handOffs.push_back(SeedHandOff{peer, bazarish::i2p::Keys::generate()});
+            const auto places = seedPlaces_.find(peer);
+            if (places != seedPlaces_.end() && places->second.contains(file.ticket.infoHash)) {
+                handOffs.push_back(SeedHandOff{peer, places->second.at(file.ticket.infoHash).host, std::nullopt});
+                continue;
+            }
+            bazarish::i2p::Keys keys = bazarish::i2p::Keys::generate();
+            const std::string host = plainLeaseSetHost(keys.publicBase64());
+            handOffs.push_back(SeedHandOff{peer, host, std::move(keys)});
         }
     }
     return handOffs;
@@ -4783,7 +4827,7 @@ std::vector<Session::SeedHandOff> Session::seedHandOffs(const SharedFile& file, 
 TorrentTicket Session::withSeeders(TorrentTicket ticket, const std::vector<SeedHandOff>& handOffs)
 {
     for (const SeedHandOff& handOff : handOffs) {
-        ticket.peers.push_back(plainLeaseSetHost(handOff.keys.publicBase64()));
+        ticket.peers.push_back(handOff.host);
     }
     return ticket;
 }
@@ -4792,13 +4836,17 @@ void Session::handToSeeders(const SharedFile& file, const std::vector<SeedHandOf
     const std::string& name, const std::string& mime)
 {
     for (const SeedHandOff& handOff : handOffs) {
+        if (!handOff.keys.has_value()) {
+            continue;
+        }
         const std::string& peer = handOff.seeder;
         const std::string id = newMessageId();
         const nlohmann::json copy = envelope(kTypeSeed, id,
-            {{"file", seedCopyToJson(SeedCopy{file.ticket.infoHash, name, mime, file.size, !file.ticket.key.empty()})}});
+            {{"file", seedCopyToJson(SeedCopy{
+                          file.ticket.infoHash, name, mime, file.size, !file.ticket.key.empty(), handOff.host})}});
         try {
             sendContent(peer, envelope(kTypeSeed, id,
-                {{"seed", seedRequestToJson(SeedRequest{file.torrentFile, file.ticket.peers, handOff.keys.blob()})}}),
+                {{"seed", seedRequestToJson(SeedRequest{file.torrentFile, file.ticket.peers, handOff.keys->blob()})}}),
                 {}, /*establishOnFirstReply=*/false, {}, {copy});
         } catch (const StorageError&) {
             throw;
@@ -4807,6 +4855,8 @@ void Session::handToSeeders(const SharedFile& file, const std::vector<SeedHandOf
                 error.what());
             continue;
         }
+        seedPlaces_[peer][file.ticket.infoHash] = SeedPlace{handOff.host, id};
+        persistSeedPlaces();
         if (localEcho_) {
             IncomingMessage echo;
             echo.contentType = kTypeSeed;
@@ -4820,9 +4870,12 @@ void Session::handToSeeders(const SharedFile& file, const std::vector<SeedHandOf
     }
 }
 
-void Session::takeSeedCopy(IncomingMessage& message, const nlohmann::json& body) const
+void Session::takeSeedCopy(IncomingMessage& message, const nlohmann::json& body)
 {
     const SeedCopy copy = seedCopyFromJson(body);
+    if (seedPlaces_[message.fromFingerprint].emplace(copy.infoHash, SeedPlace{copy.host, message.e2eId}).second) {
+        persistSeedPlaces();
+    }
     message.refId = copy.infoHash;
     message.attachmentName = copy.name;
     message.attachmentMime = copy.mime;
@@ -4853,6 +4906,10 @@ void Session::takeSeederState(IncomingMessage& message, const nlohmann::json& bo
         std::erase_if(kept.files, [&](const SeedFileState& held) { return held.infoHash == file.infoHash; });
         if (isSettled(file.phase)) {
             kept.files.push_back(file);
+        }
+        if (isSettled(file.phase) && file.phase != SeedPhase::eSeeding && file.phase != SeedPhase::ePaused) {
+            forgetSeedPlaces(message.fromFingerprint,
+                [&file](const std::string& held, const SeedPlace&) { return held == file.infoHash; });
         }
     }
     if (kept.files.size() > kMaxSeederFiles) {
@@ -6143,6 +6200,12 @@ std::vector<IncomingMessage> Session::takeIn(
                         message.contentType = type;
                         message.refId = body.value("ref", std::string());
                         message.refIncoming = body.value("incoming", false);
+                        if (message.sentByUs) {
+                            forgetSeedPlaces(message.fromFingerprint,
+                                [&message](const std::string&, const SeedPlace& place) {
+                                    return place.messageId == message.refId;
+                                });
+                        }
                     } else if (type == kTypePin) {
                         message.contentType = type;
                         message.refId = body.at("ref").get<std::string>();
@@ -6355,6 +6418,8 @@ std::vector<IncomingMessage> Session::takeIn(
                         if (message.fromFingerprint == fingerprint()) {
                             message.contentType = type;
                             message.refId = body.value("peer", std::string());
+                            forgetSeedPlaces(
+                                message.refId, [](const std::string&, const SeedPlace&) { return true; });
                         }
                     } else if (type == "device.account-name") {
                         if (message.fromFingerprint == fingerprint()) {
@@ -6968,6 +7033,15 @@ void Session::putPoster(const std::string& e2eId, const Bytes& bytes)
 std::optional<Bytes> Session::fileBytes(const std::string& e2eId) const
 {
     return db_->get(kFileKeyPrefix + e2eId);
+}
+
+void Session::dropMedia(const std::string& e2eId)
+{
+    for (const std::string& key : {pictureKey(e2eId), voiceKey(e2eId), kFileKeyPrefix + e2eId, kPosterKeyPrefix + e2eId}) {
+        if (db_->has(key)) {
+            db_->erase(key);
+        }
+    }
 }
 
 void Session::putVoice(const std::string& e2eId, const Bytes& bytes)

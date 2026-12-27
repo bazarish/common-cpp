@@ -591,6 +591,8 @@ public:
     std::optional<Bytes> voice(const std::string& e2eId) const;
     // A file small enough to have travelled inside its message; none for a transferred one.
     std::optional<Bytes> fileBytes(const std::string& e2eId) const;
+    // For a host that keeps no transcript row of the message: nothing else takes its bytes away.
+    void dropMedia(const std::string& e2eId);
 
     // A file of at most kMaxMediaBytes carried inside its message, with no transfer.
     void sendFileBytes(const std::string& peerFingerprint, const std::string& name,
@@ -1356,11 +1358,22 @@ private:
     bool isActiveSeeder(const std::string& peerFingerprint) const;
     struct SeedHandOff {
         std::string seeder;
-        bazarish::i2p::Keys keys;
+        std::string host;
+        // None for a file the seeder holds already.
+        std::optional<bazarish::i2p::Keys> keys;
     };
+    struct SeedPlace {
+        std::string host;
+        std::string messageId;
+    };
+    // By seeder and infohash: a file goes to a seeder once, and every chat it is sent to names one address.
+    std::map<std::string, std::map<std::string, SeedPlace>> seedPlaces_;
+    void persistSeedPlaces() const;
+    void forgetSeedPlaces(const std::string& seeder,
+        const std::function<bool(const std::string& infoHash, const SeedPlace& place)>& matches);
     std::vector<SeedHandOff> seedHandOffs(const SharedFile& file, const std::string& chat) const;
     static TorrentTicket withSeeders(TorrentTicket ticket, const std::vector<SeedHandOff>& handOffs);
-    void takeSeedCopy(IncomingMessage& message, const nlohmann::json& body) const;
+    void takeSeedCopy(IncomingMessage& message, const nlohmann::json& body);
     void handToSeeders(const SharedFile& file, const std::vector<SeedHandOff>& handOffs, const std::string& name,
         const std::string& mime);
     void takeSeederState(IncomingMessage& message, const nlohmann::json& body);

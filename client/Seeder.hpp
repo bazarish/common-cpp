@@ -54,6 +54,8 @@ struct SeedCopy {
     std::string mime;
     std::uint64_t size = 0;
     bool encrypted = false;
+    // The address the seeder serves the file at.
+    std::string host;
 };
 
 std::string seederServiceName(SeederService service);

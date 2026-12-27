@@ -497,9 +497,9 @@ void checkSeedRows(const fs::path& file)
 
     const std::string otherHash(kInfoHashHexChars, 'c');
     const SeedCopy copy
-        = seedCopyFromJson(seedCopyToJson(SeedCopy{otherHash, "other.pdf", "application/pdf", kSeedBytes, true}));
+        = seedCopyFromJson(seedCopyToJson(SeedCopy{otherHash, "other.pdf", "application/pdf", kSeedBytes, true, "a.b32.i2p"}));
     CHECK(copy.infoHash == otherHash && copy.name == "other.pdf" && copy.mime == "application/pdf");
-    CHECK(copy.size == kSeedBytes && copy.encrypted);
+    CHECK(copy.size == kSeedBytes && copy.encrypted && copy.host == "a.b32.i2p");
     IncomingMessage elsewhere = incoming(kTypeSeed, "seed-2", millisNow());
     elsewhere.sentByUs = true;
     elsewhere.refId = copy.infoHash;

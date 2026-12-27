@@ -168,6 +168,7 @@ nlohmann::json seedCopyToJson(const SeedCopy& copy)
         {"mime", copy.mime},
         {"size", copy.size},
         {"encrypted", copy.encrypted},
+        {"host", copy.host},
     };
 }
 
@@ -179,6 +180,7 @@ SeedCopy seedCopyFromJson(const nlohmann::json& json)
     copy.mime = json.at("mime").get<std::string>();
     copy.size = json.at("size").get<std::uint64_t>();
     copy.encrypted = json.at("encrypted").get<bool>();
+    copy.host = json.at("host").get<std::string>();
     return copy;
 }
 
