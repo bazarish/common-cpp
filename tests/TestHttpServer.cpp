@@ -12,6 +12,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <future>
 #include <map>
 #include <string>
 #include <thread>
@@ -30,6 +31,9 @@ constexpr std::size_t kHostilePathBytes = 60000;
 constexpr int kStopRounds = 50;
 constexpr std::chrono::milliseconds kParkPoll{10};
 constexpr std::chrono::seconds kParkWithin{10};
+constexpr std::size_t kUnreadBytes = 64 * 1024 * 1024;
+constexpr std::chrono::milliseconds kSlowAnswer{500};
+constexpr std::chrono::seconds kShortStopGrace{2};
 
 struct Answer {
     int status = 0;
@@ -240,6 +244,36 @@ try {
             CHECK(parked.load());
         }
         kept(http::Response{});
+    }
+
+    {
+        std::atomic<bool> asked{false};
+        http::Server::Options options;
+        options.stopGrace = kShortStopGrace;
+        http::Server served(options);
+        served.get("/big", [&asked](const http::Request&) {
+            asked.store(true);
+            return http::Response{kOk, "text/plain", {}, std::string(kUnreadBytes, 'x')};
+        });
+        served.get("/slow", [&asked](const http::Request&) {
+            asked.store(true);
+            std::this_thread::sleep_for(kSlowAnswer);
+            return http::Response{kOk, "text/plain", {}, "done"};
+        });
+        const int port = served.start();
+        boost::asio::io_context io;
+        boost::asio::ip::tcp::socket deaf(io);
+        deaf.connect(boost::asio::ip::tcp::endpoint(
+            boost::asio::ip::make_address("127.0.0.1"), static_cast<unsigned short>(port)));
+        boost::asio::write(deaf, boost::asio::buffer(std::string("GET /big HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")));
+        CHECK(testutil::waitFor([&asked]() { return asked.exchange(false); }));
+        std::future<int> slow = std::async(
+            std::launch::async, [port]() { return testutil::call(port, "GET", "/slow").status; });
+        CHECK(testutil::waitFor([&asked]() { return asked.load(); }));
+        const auto stopping = std::chrono::steady_clock::now();
+        served.stop();
+        CHECK(std::chrono::steady_clock::now() - stopping < kParkWithin);
+        CHECK(slow.get() == kOk);
     }
     return 0;
 } catch (...) {

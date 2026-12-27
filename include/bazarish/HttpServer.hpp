@@ -71,6 +71,8 @@ public:
         bool denyFraming = false;
         std::size_t maxBodyBytes = kMaxRequestBodyBytes;
         std::chrono::seconds readTimeout{120};
+        // Below the 90 s systemd gives a service to stop.
+        std::chrono::seconds stopGrace{20};
         std::string certificate;
         std::string key;
         std::vector<std::string> clientPins;

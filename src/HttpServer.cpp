@@ -543,7 +543,7 @@ std::string Request::param(const std::string& key) const
 
 namespace {
 
-// The answers a stop lets finish writing: those that exist when it begins.
+// The answers a stop lets finish writing, for as long as Options::stopGrace.
 struct Drain {
     std::mutex mutex;
     std::condition_variable idle;
@@ -1090,7 +1090,8 @@ void Server::stop()
     {
         std::unique_lock<std::mutex> lock(impl_->drain->mutex);
         impl_->drain->closed = true;
-        impl_->drain->idle.wait(lock, [this]() { return impl_->drain->answering == 0; });
+        impl_->drain->idle.wait_for(lock, impl_->options.stopGrace,
+            [this]() { return impl_->drain->answering == 0; });
     }
     impl_->io.stop();
     for (std::thread& worker : impl_->workers) {
