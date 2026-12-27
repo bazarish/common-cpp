@@ -22,6 +22,7 @@ void writeFileAtomic(
 void writePrivateFile(const std::filesystem::path& path, const std::string& text);
 void writePrivateFile(const std::filesystem::path& path, const SecretBytes& bytes);
 
+void syncFile(const std::filesystem::path& path);
 void syncDirectory(const std::filesystem::path& directory);
 
 }  // namespace bazarish

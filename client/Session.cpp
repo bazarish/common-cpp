@@ -6972,6 +6972,7 @@ void Session::forgetPending(const std::string& pendingId)
         return;
     }
     awaitingAck_.erase(pendingId);
+    unrecordedLetters_.erase(pendingId);
 }
 
 void Session::releasePending(const std::vector<std::string>& pendingIds)

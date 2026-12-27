@@ -4515,6 +4515,19 @@ try {
                     return pat->canWriteTo(joeFp) && !joe->contactIsPending(patFp);
                 }));
 
+                sentTo(*pat, *joe, "taken and never kept");
+                for (const bool kept : {false, true}) {
+                    const std::vector<IncomingMessage> read = joe->sync(false);
+                    CHECK(textsOf(read, "taken and never kept") == 1);
+                    for (const IncomingMessage& item : read) {
+                        if (kept) {
+                            joe->ackPending(item.pendingId);
+                        } else {
+                            joe->forgetPending(item.pendingId);
+                        }
+                    }
+                }
+
                 sentTo(*pat, *joe, "read, then the program ended");
                 CHECK(textsOf(joe->sync(false), "read, then the program ended") == 1);
                 reopen(joe, "bz-cut-joe");

@@ -50,25 +50,6 @@ void flushOpened(const fs::path& path, const int flags)
 }
 #endif
 
-#ifdef _WIN32
-void syncFile(const fs::path& path)
-{
-    const int fd = ::_wopen(path.c_str(), _O_WRONLY | _O_BINARY);
-    if (fd < 0) {
-        failedToSync(path, errno);
-    }
-    const int synced = ::_commit(fd);
-    const int syncError = errno;
-    const int closed = ::_close(fd);
-    if (synced != 0) {
-        failedToSync(path, syncError);
-    }
-    if (closed != 0) {
-        failedToSync(path, errno);
-    }
-}
-#endif
-
 constexpr std::size_t kTemporarySuffixBytes = 8;
 constexpr fs::perms kOwnerOnly = fs::perms::owner_read | fs::perms::owner_write;
 constexpr fs::perms kUsual = fs::perms::owner_read | fs::perms::owner_write
@@ -152,6 +133,27 @@ void putInPlace(const fs::path& temporary, const fs::path& path)
 }
 
 }  // namespace
+
+void syncFile(const fs::path& path)
+{
+#ifdef _WIN32
+    const int fd = ::_wopen(path.c_str(), _O_WRONLY | _O_BINARY);
+    if (fd < 0) {
+        failedToSync(path, errno);
+    }
+    const int synced = ::_commit(fd);
+    const int syncError = errno;
+    const int closed = ::_close(fd);
+    if (synced != 0) {
+        failedToSync(path, syncError);
+    }
+    if (closed != 0) {
+        failedToSync(path, errno);
+    }
+#else
+    flushOpened(path, O_RDONLY);
+#endif
+}
 
 void syncDirectory(const fs::path& directory)
 {
