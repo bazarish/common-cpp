@@ -314,13 +314,18 @@ std::string loginReceipt(const Bytes& key, const std::string& answerBody)
 
 bool loginReceiptHolds(const Bytes& key, const std::string& nonce, const std::string& receiptBody)
 {
-    const nlohmann::json outer = nlohmann::json::parse(receiptBody, nullptr, false);
+    const nlohmann::json outer = parseJsonOrDiscarded(receiptBody);
     if (outer.is_discarded() || !outer.is_object() || !outer.contains("receipt")
         || !outer.at("receipt").is_string()) {
         return false;
     }
-    const std::optional<SecretBytes> opened
-        = KeyedSeal(key, kLoginReceiptLabel).open(fromBase64(outer.at("receipt").get<std::string>()));
+    Bytes sealed;
+    try {
+        sealed = fromBase64(outer.at("receipt").get<std::string>());
+    } catch (const std::invalid_argument&) {
+        return false;
+    }
+    const std::optional<SecretBytes> opened = KeyedSeal(key, kLoginReceiptLabel).open(sealed);
     return opened.has_value() && std::string(opened->bytes().begin(), opened->bytes().end()) == nonce;
 }
 

@@ -228,6 +228,20 @@ try {
     }
 
     {
+        auth::Headers padded = auth::signRequest(identity, kNow, "GET", "/healthz", Bytes{});
+        const std::string nonce = padded.at(auth::kHeaderNonce);
+        for (const std::string& other : {nonce + nonce, std::string("AAAA")}) {
+            padded[auth::kHeaderNonce] = other;
+            try {
+                (void)auth::verifyRequest(padded, kNow, "GET", "/healthz", Bytes{});
+                CHECK(false);
+            } catch (const std::runtime_error& refusal) {
+                CHECK(std::string(refusal.what()).find("nonce is not") != std::string::npos);
+            }
+        }
+    }
+
+    {
         const std::string nodeA = Identity::generate().fingerprint();
         const std::string nodeB = Identity::generate().fingerprint();
         auth::ReplayCache cacheA;

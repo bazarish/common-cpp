@@ -216,8 +216,11 @@ struct Presented {
 Presented presented(const Headers& headers, const std::string& audience, const std::int64_t now,
     const std::string& method, const std::string& target, const Bytes& body)
 {
-    return Presented{signatureCanonical(audience, freshTimestamp(headers, now), method, target, body,
-                         requireHeader(headers, kHeaderNonce)),
+    const std::string nonce = requireHeader(headers, kHeaderNonce);
+    if (fromBase64(nonce).size() != kAuthNonceBytes) {
+        throw std::runtime_error("auth nonce is not " + std::to_string(kAuthNonceBytes) + " bytes");
+    }
+    return Presented{signatureCanonical(audience, freshTimestamp(headers, now), method, target, body, nonce),
         fromBase64(requireHeader(headers, kHeaderSignatureClassical)),
         fromBase64(requireHeader(headers, kHeaderSignaturePq))};
 }

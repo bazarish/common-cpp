@@ -208,6 +208,7 @@ void testKeyedLinks()
     CHECK(!service::loginReceiptHolds(key, service::loginAnswerNonce(body), "{}"));
     CHECK(!service::loginReceiptHolds(key, service::loginAnswerNonce(body), R"({"ok": true})"));
     CHECK(!service::loginReceiptHolds(key, service::loginAnswerNonce(body), "not json"));
+    CHECK(!service::loginReceiptHolds(key, service::loginAnswerNonce(body), R"({"receipt": "!"})"));
     CHECK(service::loginAnswerNonce(body)
         == nlohmann::json::parse(service::decodeLoginChallenge(challenge))
                .at("nonce")
