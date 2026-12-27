@@ -19,6 +19,7 @@
 #include <mutex>
 #include <set>
 #include <stdexcept>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -378,12 +379,9 @@ void refuseI2pTransport(std::string reason)
 
 bool applyI2pTransport(const std::function<void()>& set)
 {
-    const std::lock_guard<std::mutex> lifecycle(lifecycleMutex());
-    {
-        const std::lock_guard<std::mutex> lock(routerMutex());
-        if (routerSlot() != nullptr || g_routerRetired) {
-            return false;
-        }
+    const std::lock_guard<std::mutex> lock(routerMutex());
+    if (routerSlot() != nullptr || g_routerRetired) {
+        return false;
     }
     set();
     return true;
@@ -391,11 +389,14 @@ bool applyI2pTransport(const std::function<void()>& set)
 
 void retireI2pRouter()
 {
+    {
+        const std::lock_guard<std::mutex> lock(routerMutex());
+        g_routerRetired = true;
+    }
     const std::lock_guard<std::mutex> lifecycle(lifecycleMutex());
     std::optional<std::reference_wrapper<bazarish::i2p::Router>> router;
     {
         const std::lock_guard<std::mutex> lock(routerMutex());
-        g_routerRetired = true;
         if (routerSlot() == nullptr) {
             return;
         }
@@ -407,23 +408,19 @@ void retireI2pRouter()
 
 bool repointGatewayTransport(const GatewayAddress& address)
 {
-    const std::lock_guard<std::mutex> lifecycle(lifecycleMutex());
-    std::optional<std::reference_wrapper<bazarish::i2p::Router>> running;
+    std::optional<std::reference_wrapper<bazarish::i2p::Router>> held;
     {
         const std::lock_guard<std::mutex> lock(routerMutex());
-        if (g_routerRetired) {
+        if (g_routerRetired || (routerSlot() != nullptr && !usingGatewayTransport())) {
             return false;
         }
+        setGatewayTransport(address);
         if (routerSlot() != nullptr) {
-            running = std::ref(*routerSlot());
+            held = std::ref(*routerSlot());
         }
     }
-    if (running.has_value() && !usingGatewayTransport()) {
-        return false;
-    }
-    setGatewayTransport(address);
-    if (running.has_value()) {
-        running->get().repointGateway(
+    if (held.has_value()) {
+        held->get().repointGateway(
             {address.host, address.port, address.path, address.fingerprint, address.pin, address.tls});
     }
     return true;
@@ -473,20 +470,41 @@ bazarish::i2p::RouterConfig routerConfigFor(const std::filesystem::path& dataDir
     return config;
 }
 
+namespace {
+
+void requireNotRetired()
+{
+    if (g_routerRetired) {
+        throw std::runtime_error("the I2P transport changed: start the application again");
+    }
+}
+
+std::optional<std::reference_wrapper<bazarish::i2p::Router>> heldRouter()
+{
+    const std::lock_guard<std::mutex> lock(routerMutex());
+    requireNotRetired();
+    if (routerSlot() == nullptr) {
+        return std::nullopt;
+    }
+    return std::ref(*routerSlot());
+}
+
+using TransportChoice = std::tuple<std::string, std::string, int, std::string>;
+
+TransportChoice transportChoice()
+{
+    const std::lock_guard<std::mutex> lock(proxyMutex());
+    return {g_gateway.has_value() ? g_gateway->toString() : std::string(), g_samHost, g_samPort, g_transportRefusal};
+}
+
+}  // namespace
+
 bazarish::i2p::Router& sharedI2pRouter(const std::filesystem::path& dataDir)
 {
     const std::lock_guard<std::mutex> lifecycle(lifecycleMutex());
-    std::optional<std::reference_wrapper<bazarish::i2p::Router>> held;
-    {
-        const std::lock_guard<std::mutex> lock(routerMutex());
-        if (g_routerRetired) {
-            throw std::runtime_error("the I2P transport changed: start the application again");
-        }
-        if (routerSlot() != nullptr) {
-            held = std::ref(*routerSlot());
-        }
-    }
-    if (!held.has_value()) {
+    std::optional<std::reference_wrapper<bazarish::i2p::Router>> held = heldRouter();
+    while (!held.has_value()) {
+        const TransportChoice choice = transportChoice();
         const bazarish::i2p::RouterConfig config = routerConfigFor(dataDir);
         if (config.backend == bazarish::i2p::Backend::eEmbedded && !config.socksProxyHost.empty()
             && config.socksProxyPort > 0) {
@@ -494,8 +512,11 @@ bazarish::i2p::Router& sharedI2pRouter(const std::filesystem::path& dataDir)
         }
         auto made = std::make_unique<bazarish::i2p::Router>(config);
         const std::lock_guard<std::mutex> lock(routerMutex());
-        routerSlot() = std::move(made);
-        held = std::ref(*routerSlot());
+        requireNotRetired();
+        if (choice == transportChoice()) {
+            routerSlot() = std::move(made);
+            held = std::ref(*routerSlot());
+        }
     }
     bazarish::i2p::Router& router = held->get();
     if (!router.running()) {

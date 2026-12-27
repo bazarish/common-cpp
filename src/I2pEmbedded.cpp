@@ -1178,8 +1178,8 @@ public:
 
     bool owns = false;
     bool inited = false;
-    mutable std::mutex lifecycleMutex;
-    bool started = false;
+    std::mutex lifecycleMutex;
+    std::atomic<bool> started{false};
     std::string builtInReseedUrls;
     std::shared_ptr<IoService> io;
     std::unique_ptr<engine::EngineRun> run;
@@ -1311,9 +1311,9 @@ void EmbeddedRouter::start()
         });
     networkWatch.emplace([]() { followNetwork(); });
     followNetwork();
+    io = std::make_shared<IoService>(ioContextCount());
     started = true;
     bazarish::log::info("i2p: engine running");
-    io = std::make_shared<IoService>(ioContextCount());
 }
 
 void EmbeddedRouter::setReseedUrls(const std::vector<std::string>& urls)
@@ -1365,17 +1365,15 @@ ProxyState EmbeddedRouter::proxyState() const
 void EmbeddedRouter::stop()
 {
     const std::lock_guard<std::mutex> lock(lifecycleMutex);
-    if (!started) { return; }
+    if (!started.exchange(false)) { return; }
     networkWatch.reset();
     io.reset();
     i2pd::tunnel::tunnels.SetPoolOutboundTunnelCreatedHandler(nullptr);
     run.reset();
-    started = false;
 }
 
 bool EmbeddedRouter::running() const
 {
-    const std::lock_guard<std::mutex> lock(lifecycleMutex);
     return started;
 }
 

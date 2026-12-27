@@ -104,7 +104,7 @@ bool usingSamTransport();
 // No router starts until another choice is made.
 void refuseI2pTransport(std::string reason);
 
-// False, and nothing set, once this process's first router exists.
+// False, and nothing set, once this process's first router exists. Never waits for one being made.
 bool applyI2pTransport(const std::function<void()>& set);
 // For good: the process has to start again.
 void retireI2pRouter();
