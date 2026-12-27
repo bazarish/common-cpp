@@ -140,6 +140,19 @@ public:
     // The next sessions get no answer: the connection closes, as when the router goes down.
     void dropCreates(const int times) { dropped_ = times; }
 
+    void muteOn(const std::string& prefix)
+    {
+        const std::lock_guard<std::mutex> lock(mutex_);
+        muted_ = prefix;
+    }
+
+    void refuseAccepts() { refusingAccepts_ = true; }
+
+    void sayToSession(const std::string& text)
+    {
+        writeAll(control_, text);
+    }
+
     void setStreamStatus(const std::string& line)
     {
         const std::lock_guard<std::mutex> lock(mutex_);
@@ -326,6 +339,9 @@ private:
             {
                 const std::lock_guard<std::mutex> lock(mutex_);
                 commands_.push_back(line);
+                if (!muted_.empty() && line.starts_with(muted_)) {
+                    continue;
+                }
             }
             if (line.starts_with("HELLO VERSION")) {
                 writeAll(fd, "HELLO REPLY RESULT=OK VERSION=3.3\n");
@@ -348,8 +364,14 @@ private:
                     break;
                 }
                 writeAll(fd, "SESSION STATUS RESULT=OK DESTINATION=" + kPrivateKeys + "\n");
+            } else if (line.starts_with("PONG")) {
+                continue;
             } else if (line.starts_with("NAMING LOOKUP")) {
+                control_ = fd;
                 writeAll(fd, "NAMING REPLY RESULT=OK NAME=ME VALUE=" + kDestination + "\n");
+            } else if (line.starts_with("STREAM ACCEPT") && refusingAccepts_.load()) {
+                writeAll(fd, "STREAM STATUS RESULT=I2P_ERROR\n");
+                break;
             } else if (line.starts_with("STREAM ACCEPT")) {
                 writeAll(fd, "STREAM STATUS RESULT=OK\n");
                 const std::lock_guard<std::mutex> lock(mutex_);
@@ -416,6 +438,8 @@ private:
     std::atomic<int> dropped_{0};
     std::atomic<bool> refusing_{false};
     std::atomic<bool> keeping_{false};
+    std::atomic<bool> refusingAccepts_{false};
+    std::atomic<int> control_{-1};
     std::thread acceptor_;
     mutable std::mutex mutex_;
     std::vector<std::thread> workers_;
@@ -424,6 +448,7 @@ private:
     std::vector<int> kept_;
     std::deque<std::optional<std::string>> pending_;
     std::vector<std::string> commands_;
+    std::string muted_;
     std::string streamStatus_ = "STREAM STATUS RESULT=OK\n";
 };
 
@@ -444,6 +469,10 @@ constexpr std::chrono::milliseconds kAcceptWait{5000};
 constexpr std::size_t kHeldReadBytes = 64;
 constexpr std::chrono::milliseconds kStillHeld{500};
 constexpr std::chrono::milliseconds kWokenWithin{2000};
+constexpr std::chrono::milliseconds kAtOnce{500};
+constexpr std::chrono::milliseconds kRefusingSpan{1000};
+constexpr std::size_t kMostRefusedAccepts = 15;
+constexpr std::chrono::seconds kProbeStale{6};
 
 std::optional<sam::ProbeFailure> probeFailure(const sam::RouterAddress& router)
 {
@@ -902,6 +931,100 @@ void testStopWakesAHeldRead()
     CHECK(held.get());
 }
 
+std::chrono::steady_clock::duration timeOf(const std::function<void()>& work)
+{
+    const auto started = std::chrono::steady_clock::now();
+    work();
+    return std::chrono::steady_clock::now() - started;
+}
+
+void testADestinationStillBuildingGoesAtOnce()
+{
+    FakeRouter router;
+    router.muteOn("SESSION CREATE");
+    i2p::Router over(samAt(router));
+    i2p::EndpointConfig wanted;
+    wanted.keys = i2p::Keys::generate();
+    std::shared_ptr<i2p::Endpoint> endpoint = over.createEndpoint(wanted);
+    CHECK(router.waitForCommand("SESSION CREATE") != "");
+    CHECK(timeOf([&endpoint]() { endpoint.reset(); }) < kAtOnce);
+}
+
+void testASessionGoesAtOnce()
+{
+    FakeRouter router;
+    for (int again = 0; again < 3; ++again) {
+        std::optional<sam::Session> session;
+        session.emplace(router.address(), streamConfig(), kReady);
+        CHECK(timeOf([&session]() { session.reset(); }) < kAtOnce);
+    }
+}
+
+void testStopEndsADial()
+{
+    FakeRouter router;
+    router.muteOn("STREAM CONNECT");
+    i2p::Router over(samAt(router));
+    i2p::EndpointConfig wanted;
+    wanted.keys = i2p::Keys::generate();
+    const std::shared_ptr<i2p::Endpoint> endpoint = over.createEndpoint(wanted);
+    std::future<bool> dialed = std::async(std::launch::async, [&endpoint]() {
+        return endpoint->connect(kB33, std::chrono::duration_cast<std::chrono::seconds>(kDial)) == nullptr;
+    });
+    CHECK(router.waitForCommand("STREAM CONNECT") != "");
+    endpoint->stop();
+    CHECK(dialed.wait_for(kAtOnce) == std::future_status::ready);
+    CHECK(dialed.get());
+}
+
+void testReadyNeverWaitsForAMuteRouter()
+{
+    FakeRouter router;
+    i2p::Router over(samAt(router));
+    CHECK(over.ready());
+    router.muteOn("HELLO VERSION");
+    std::this_thread::sleep_for(kProbeStale);
+    CHECK(timeOf([&over]() { CHECK(over.ready()); }) < kAtOnce);
+    CHECK(router.waitForCommand("HELLO VERSION", 2) != "");
+    CHECK(timeOf([&over]() { over.stop(); }) < kAtOnce);
+}
+
+void testReadyFollowsTheRouter()
+{
+    std::unique_ptr<FakeRouter> router = std::make_unique<FakeRouter>();
+    const std::uint16_t control = router->address().controlPort;
+    i2p::Router over(samAt(*router));
+    router.reset();
+    CHECK(waitUntil([&over]() { return !over.ready(); }));
+    router = std::make_unique<FakeRouter>(control, 0);
+    std::this_thread::sleep_for(kProbeStale);
+    CHECK(over.waitReady(kDial));
+}
+
+void testSessionAnswersAPing()
+{
+    FakeRouter router;
+    const sam::Session session(router.address(), streamConfig(), kReady);
+    router.sayToSession("NOTHING ASKED FOR\nPING 1735300000\n");
+    CHECK(router.waitForCommand("PONG") == "PONG 1735300000");
+    CHECK(session.alive());
+}
+
+void testRefusedAcceptsArePaced()
+{
+    FakeRouter router;
+    router.refuseAccepts();
+    i2p::Router over(samAt(router));
+    i2p::EndpointConfig wanted;
+    wanted.keys = i2p::Keys::generate();
+    const std::shared_ptr<i2p::Endpoint> endpoint = over.createEndpoint(wanted);
+    CHECK(waitUntil([&endpoint]() { return endpoint->ready(); }));
+    const Taker taker(*endpoint);
+    std::this_thread::sleep_for(kRefusingSpan);
+    CHECK(countCommands(router, "STREAM ACCEPT") <= kMostRefusedAccepts);
+    CHECK(!taker.threw.load());
+}
+
 void testStopWakesAHeldAccept()
 {
     FakeRouter router;
@@ -1113,6 +1236,13 @@ try {
     testEndpointTellsADestinationThatNeverCameUp();
     testStopWakesAHeldRead();
     testStopWakesAHeldAccept();
+    testADestinationStillBuildingGoesAtOnce();
+    testASessionGoesAtOnce();
+    testStopEndsADial();
+    testReadyNeverWaitsForAMuteRouter();
+    testReadyFollowsTheRouter();
+    testSessionAnswersAPing();
+    testRefusedAcceptsArePaced();
     testCloseWakesAHeldRead();
     testWaitsForAHeldDestination();
     testDatagramsWaitForAHeldDestination();

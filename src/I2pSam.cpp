@@ -5,6 +5,7 @@
 #include "bazarish/I2pAddress.hpp"
 #include "bazarish/Log.hpp"
 #include "bazarish/Sam.hpp"
+#include "bazarish/StopWake.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -27,6 +28,7 @@ constexpr auto kRouterRetry = std::chrono::seconds(5);
 constexpr auto kSessionWatch = std::chrono::seconds(5);
 
 constexpr auto kProbeInterval = std::chrono::seconds(5);
+constexpr auto kAcceptPause = std::chrono::milliseconds(100);
 
 [[noreturn]] void notWithAnExternalRouter(const std::string& what)
 {
@@ -150,6 +152,7 @@ public:
             }
             open_.clear();
         }
+        (void)stopping_.request_stop();
         for (const std::shared_ptr<sam::Stream>& stream : open) {
             stream->interrupt();
         }
@@ -218,12 +221,16 @@ public:
             stream = session->accept(
                 peerBase64, std::chrono::duration_cast<std::chrono::milliseconds>(timeout));
         } catch (const sam::Error& error) {
+            std::unique_lock<std::mutex> lock(mutex_);
+            if (stopped_) {
+                return nullptr;
+            }
             if (session->alive()) {
                 bazarish::log::info("i2p: destination {} lost an incoming stream: {}",
                     tag_.named(), error.what());
+                (void)ready_.wait_for(lock, kAcceptPause, [this] { return stopped_.load(); });
                 return nullptr;
             }
-            std::unique_lock<std::mutex> lock(mutex_);
             ready_.wait_for(lock, timeout, [this, &session] {
                 return session_ != session || stopped_.load() || !failure_.empty();
             });
@@ -292,11 +299,14 @@ private:
                 try {
                     auto session = std::make_shared<sam::Session>(router_,
                         sessionConfigFor(config_, style), kDestinationReadyTimeout,
-                        [signal = stateSignal]() { signal->changed(); });
+                        [signal = stateSignal]() { signal->changed(); }, stopping_.get_token());
                     const std::lock_guard<std::mutex> lock(mutex_);
                     session_ = std::move(session);
                     break;
                 } catch (const sam::Error& error) {
+                    if (stopped_) {
+                        return false;
+                    }
                     if (error.result() == sam::Result::eDuplicatedDest) {
                         if (!toldHeld) {
                             bazarish::log::info("i2p: destination {} is still held by the router; "
@@ -373,6 +383,7 @@ private:
     const std::string hostAddress_;
 
     std::atomic<bool> stopped_{false};
+    std::stop_source stopping_;
 
     mutable std::mutex mutex_;
     std::condition_variable ready_;
@@ -404,6 +415,7 @@ public:
     explicit SamRouter(const RouterConfig& config) : address_(addressOf(config))
     {
         start();
+        prober_ = std::jthread([this](const std::stop_token& stop) { probeLoop(stop); });
     }
 
     Capabilities capabilities() const override
@@ -434,9 +446,15 @@ public:
 
     // Nothing tells when a SAM bridge starts answering: a probe answers now or the wait fails.
     bool waitReady(
-        std::chrono::steady_clock::time_point, const std::stop_token&) override
+        const std::chrono::steady_clock::time_point deadline, const std::stop_token& stop) override
     {
-        return ready();
+        if (!running_) {
+            return false;
+        }
+        const StopWake wake(stop, probeMutex_, probeMoved_);
+        std::unique_lock<std::mutex> lock(probeMutex_);
+        askProbeLocked();
+        return probeMoved_.wait_until(lock, stop, deadline, [this]() { return !probeAsked_; }) && reachable_;
     }
 
     bool ready() const override
@@ -444,27 +462,9 @@ public:
         if (!running_) {
             return false;
         }
-        const auto now = std::chrono::steady_clock::now();
-        {
-            const std::lock_guard<std::mutex> lock(probeMutex_);
-            if (probing_ || now - probedAt_ < kProbeInterval) {
-                return reachable_;
-            }
-            probing_ = true;
-            probedAt_ = now;
-        }
-        bool answered = true;
-        try {
-            (void)sam::probe(address_);
-        } catch (const std::exception& error) {
-            bazarish::log::warn("i2p: the router at {}:{} did not answer: {}", address_.host,
-                address_.controlPort, error.what());
-            answered = false;
-        }
         const std::lock_guard<std::mutex> lock(probeMutex_);
-        reachable_ = answered;
-        probing_ = false;
-        return answered;
+        askProbeLocked();
+        return reachable_;
     }
 
     int knownRouters() const override { notWithAnExternalRouter("the netDb count"); }
@@ -590,16 +590,56 @@ public:
     }
 
 private:
+    void askProbeLocked() const
+    {
+        if (!probeAsked_ && std::chrono::steady_clock::now() - probedAt_ >= kProbeInterval) {
+            probeAsked_ = true;
+            probeMoved_.notify_all();
+        }
+    }
+
+    void probeLoop(const std::stop_token& stop)
+    {
+        const StopWake wake(stop, probeMutex_, probeMoved_);
+        std::unique_lock<std::mutex> lock(probeMutex_);
+        while (probeMoved_.wait(lock, stop, [this]() { return probeAsked_; })) {
+            lock.unlock();
+            bool answered = true;
+            try {
+                (void)sam::probe(address_, stop);
+            } catch (const std::exception& error) {
+                if (stop.stop_requested()) {
+                    return;
+                }
+                bazarish::log::warn("i2p: the router at {}:{} did not answer: {}", address_.host,
+                    address_.controlPort, error.what());
+                answered = false;
+            }
+            lock.lock();
+            const bool moved = reachable_.exchange(answered) != answered;
+            probedAt_ = std::chrono::steady_clock::now();
+            probeAsked_ = false;
+            probeMoved_.notify_all();
+            if (moved) {
+                lock.unlock();
+                stateSignal->changed();
+                lock.lock();
+            }
+        }
+    }
+
     const sam::RouterAddress address_;
     std::atomic<bool> running_{false};
-    mutable std::atomic<bool> reachable_{false};
     mutable std::mutex probeMutex_;
+    mutable std::condition_variable_any probeMoved_;
+    mutable std::atomic<bool> reachable_{false};
     mutable std::chrono::steady_clock::time_point probedAt_{};
-    mutable bool probing_ = false;
+    mutable bool probeAsked_ = false;
 
     mutable std::mutex mutex_;
     std::vector<std::weak_ptr<SamEndpoint>> endpoints_;
     std::shared_ptr<SamTorrentLane> torrentLane_;
+    std::jthread prober_;
 };
 
 }  // namespace

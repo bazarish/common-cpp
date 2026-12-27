@@ -26,7 +26,9 @@
 #include <map>
 #include <mutex>
 #include <sstream>
+#include <stop_token>
 #include <string>
+#include <string_view>
 #include <thread>
 
 namespace bazarish::sam {
@@ -47,11 +49,13 @@ constexpr char kHelloCommand[] = "HELLO VERSION MIN=3.1 MAX=3.3\n";
 constexpr char kHelloReply[] = "HELLO REPLY";
 
 constexpr int kControlIoTimeoutSeconds = 240;
+constexpr int kProbeIoTimeoutSeconds = 20;
+
+constexpr std::string_view kPing = "PING";
+constexpr std::string_view kPong = "PONG";
 
 // i2pd drops anything larger rather than fragmenting it.
 constexpr std::size_t kMaxDatagramBytes = 32768;
-
-constexpr int kWatchPollMs = 1000;
 
 constexpr int kMillisecondsPerSecond = 1000;
 
@@ -229,12 +233,6 @@ NativeSocket native(const Socket socket)
     return static_cast<NativeSocket>(socket);
 }
 
-std::ptrdiff_t peekByte(const Socket socket)
-{
-    char probe = 0;
-    return ::recv(native(socket), &probe, 1, MSG_PEEK);
-}
-
 class Held {
 public:
     explicit Held(const Socket socket = kInvalidSocket)
@@ -263,6 +261,22 @@ public:
 
 private:
     Socket socket_;
+};
+
+class Interruption {
+public:
+    Interruption(const std::stop_token& stop, const Socket socket)
+        : interrupt_(stop, Interrupt{socket})
+    {
+    }
+
+private:
+    struct Interrupt {
+        Socket socket;
+        void operator()() const { interruptSocket(socket); }
+    };
+
+    const std::stop_callback<Interrupt> interrupt_;
 };
 
 void setSocketTimeouts(const Socket socket, const int seconds)
@@ -585,7 +599,7 @@ ProbeFailure ProbeFailed::failure() const
     return failure_;
 }
 
-std::string probe(const RouterAddress& router)
+std::string probe(const RouterAddress& router, const std::stop_token& stop)
 {
     try {
         (void)loopbackAddress(router.host, router.controlPort);
@@ -598,8 +612,10 @@ std::string probe(const RouterAddress& router)
     } catch (const Error& error) {
         throw ProbeFailed(ProbeFailure::eNoRouter, error.what());
     }
+    const Interruption cut(stop, control.get());
     std::string reply;
     try {
+        setSocketTimeouts(control.get(), kProbeIoTimeoutSeconds);
         writeAllSocket(control.get(), viewOf(kHelloCommand));
         reply = readLineSocket(control.get());
     } catch (const ReplyTooLong& error) {
@@ -719,6 +735,7 @@ struct Session::Impl {
     RouterAddress router;
     SessionConfig config;
     std::chrono::seconds readyTimeout{0};
+    std::stop_token stop;
     std::string id;
     std::string publicDestination;
     std::string privateKeys;
@@ -743,6 +760,7 @@ struct Session::Impl {
     void create()
     {
         Held control(openControlSocket(router.host, router.controlPort));
+        const Interruption cut(stop, control.get());
         (void)handshake(control.get());
         setSocketTimeouts(control.get(), static_cast<int>(readyTimeout.count()));
         const std::map<std::string, std::string> created = commandSocket(control.get(),
@@ -758,6 +776,7 @@ struct Session::Impl {
         if (value == naming.end()) {
             throw Error(Result::eUnknown, "SAM: NAMING REPLY carried no destination");
         }
+        setSocketTimeouts(control.get(), 0);
         const std::lock_guard<std::mutex> lock(mutex);
         privateKeys = keys->second;
         publicDestination = value->second;
@@ -768,6 +787,7 @@ struct Session::Impl {
     Socket armAcceptor() const
     {
         Held armed(openControlSocket(router.host, router.controlPort));
+        const Interruption cut(stop, armed.get());
         (void)handshake(armed.get());
         (void)commandSocket(armed.get(), "STREAM ACCEPT ID=" + id + " SILENT=false\n", "STREAM STATUS");
         return armed.release();
@@ -796,43 +816,36 @@ struct Session::Impl {
 
     void watchLoop()
     {
-        while (!stopping) {
-            Socket fd = kInvalidSocket;
-            {
-                const std::lock_guard<std::mutex> lock(mutex);
-                fd = control.get();
+        try {
+            while (true) {
+                const std::string line = readLineSocket(control.get());
+                if (line.starts_with(kPing)) {
+                    const std::string answer = std::string(kPong) + line.substr(kPing.size()) + "\n";
+                    writeAllSocket(control.get(), viewOf(answer));
+                }
             }
-            if (fd < 0) {
-                break;
-            }
-            if (!waitReadable(fd, kWatchPollMs)) {
-                continue;
-            }
-            const std::ptrdiff_t got = peekByte(fd);
-            if (got > 0) {
-                continue;
-            }
+        } catch (const Error& error) {
             if (stopping) {
-                break;
+                return;
             }
             alive = false;
-            bazarish::log::warn("i2p: the router dropped SAM session {}", id);
+            bazarish::log::warn("i2p: the router dropped SAM session {}: {}", id, error.what());
             if (dropped) {
                 dropped();
             }
-            break;
         }
     }
 };
 
 Session::Session(RouterAddress router, SessionConfig config,
-    const std::chrono::seconds readyTimeout, std::function<void()> dropped)
+    const std::chrono::seconds readyTimeout, std::function<void()> dropped, std::stop_token stop)
     : impl_(std::make_unique<Impl>())
 {
     impl_->router = std::move(router);
     impl_->config = std::move(config);
     impl_->readyTimeout = readyTimeout;
     impl_->dropped = std::move(dropped);
+    impl_->stop = std::move(stop);
     impl_->id = "bazarish-" + toHex(randomBytes(8));
     if (impl_->config.style != Style::eStream) {
         impl_->datagrams.reset(openLocalUdpSocket(impl_->datagramPort,
@@ -845,6 +858,7 @@ Session::Session(RouterAddress router, SessionConfig config,
 Session::~Session()
 {
     impl_->stopping = true;
+    interruptSocket(impl_->control.get());
     if (impl_->watch.joinable()) {
         impl_->watch.join();
     }
@@ -884,6 +898,7 @@ std::unique_ptr<Stream> Session::connect(
         throw Error(Result::eInvalidId, "SAM: the session is down");
     }
     Held stream(openControlSocket(impl_->router.host, impl_->router.controlPort));
+    const Interruption cut(impl_->stop, stream.get());
     (void)handshake(stream.get());
     setSocketTimeouts(stream.get(), static_cast<int>(timeout.count()));
     (void)commandSocket(stream.get(), streamConnectLine(impl_->id, destination), "STREAM STATUS");

@@ -10,6 +10,7 @@
 #include <memory>
 #include <mutex>
 #include <stdexcept>
+#include <stop_token>
 #include <string>
 #include <vector>
 
@@ -79,7 +80,7 @@ private:
     ProbeFailure failure_;
 };
 
-std::string probe(const RouterAddress& router);
+std::string probe(const RouterAddress& router, const std::stop_token& stop = {});
 
 // For a client that speaks to the bridge on a socket of its own.
 std::string helloLine();
@@ -117,7 +118,7 @@ class Session {
 public:
     // dropped runs on the session's own thread once the router drops it.
     Session(RouterAddress router, SessionConfig config, std::chrono::seconds readyTimeout,
-        std::function<void()> dropped = {});
+        std::function<void()> dropped = {}, std::stop_token stop = {});
     ~Session();
 
     Session(const Session&) = delete;
