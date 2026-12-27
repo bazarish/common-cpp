@@ -30,9 +30,14 @@ struct CatalogHit {
     std::uint64_t age = 0;
 };
 
-// Every listing checked, removals and older listings of one account dropped, in shown order with the median age.
+// The words of a text, case and diacritics folded away as the nodes' index does.
+using WordsOf = std::function<std::vector<std::string>(const std::string& text)>;
+
+// Every listing checked, those that do not answer the query, removals and older listings of one account dropped, in
+// shown order with the median age.
 std::vector<CatalogHit> rankHits(const std::vector<catalog::SearchAnswer>& answers,
-    const registry::OwnerKey& registryRoot, std::uint64_t now);
+    const std::vector<std::string>& queryTerms, const WordsOf& wordsOf, const registry::OwnerKey& registryRoot,
+    std::uint64_t now);
 
 // Heard addresses join at the end; a node that failed kNodeFailures times in a row leaves.
 std::vector<KnownNode> keepKnown(std::vector<KnownNode> known, const std::vector<std::string>& heard);
@@ -51,6 +56,7 @@ struct CatalogWatch {
 };
 
 CatalogSearch searchCatalogOverI2p(i2p::Router& router, i2p::Privacy privacy, const std::string& accountLabel,
-    const std::string& query, std::vector<KnownNode> known, const CatalogWatch& watch, const std::stop_token& stop);
+    const std::string& query, const WordsOf& wordsOf, std::vector<KnownNode> known, const CatalogWatch& watch,
+    const std::stop_token& stop);
 
 }  // namespace bazarish::client

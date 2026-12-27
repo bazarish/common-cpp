@@ -192,9 +192,36 @@ std::vector<KnownNode> knownNodesFrom(const nlohmann::json& value)
     return nodes;
 }
 
-std::vector<CatalogHit> rankHits(
-    const std::vector<catalog::SearchAnswer>& answers, const registry::OwnerKey& registryRoot, const std::uint64_t now)
+namespace {
+
+// FTS5: a query term is a phrase of words, the last of them a prefix.
+bool holdsPhrase(const std::vector<std::string>& words, const std::vector<std::string>& phrase)
 {
+    return std::search(words.begin(), words.end(), phrase.begin(), phrase.end(),
+               [&phrase](const std::string& word, const std::string& wanted) {
+                   return &wanted == &phrase.back() ? word.starts_with(wanted) : word == wanted;
+               })
+        != words.end();
+}
+
+bool answersQuery(const std::vector<std::string>& name, const std::vector<std::string>& about,
+    const std::vector<std::vector<std::string>>& phrases)
+{
+    return std::all_of(phrases.begin(), phrases.end(), [&](const std::vector<std::string>& phrase) {
+        return phrase.empty() || holdsPhrase(name, phrase) || holdsPhrase(about, phrase);
+    });
+}
+
+}  // namespace
+
+std::vector<CatalogHit> rankHits(const std::vector<catalog::SearchAnswer>& answers,
+    const std::vector<std::string>& queryTerms, const WordsOf& wordsOf, const registry::OwnerKey& registryRoot,
+    const std::uint64_t now)
+{
+    std::vector<std::vector<std::string>> phrases;
+    for (const std::string& term : queryTerms) {
+        phrases.push_back(wordsOf(term));
+    }
     std::map<std::string, catalog::CheckedListing> newest;
     std::map<std::string, std::vector<std::uint64_t>> ages;
     for (const catalog::SearchAnswer& answer : answers) {
@@ -223,7 +250,7 @@ std::vector<CatalogHit> rankHits(
     }
     std::vector<CatalogHit> hits;
     for (auto& [fingerprint, listing] : newest) {
-        if (!listing.body.removed) {
+        if (!listing.body.removed && answersQuery(wordsOf(listing.body.name), wordsOf(listing.body.about), phrases)) {
             hits.push_back(CatalogHit{std::move(listing), medianOf(ages[fingerprint])});
         }
     }
@@ -268,10 +295,11 @@ std::vector<KnownNode> keepKnown(std::vector<KnownNode> known, const std::vector
 }
 
 CatalogSearch searchCatalogOverI2p(i2p::Router& router, const i2p::Privacy privacy, const std::string& accountLabel,
-    const std::string& query, std::vector<KnownNode> known, const CatalogWatch& watch, const std::stop_token& stop)
+    const std::string& query, const WordsOf& wordsOf, std::vector<KnownNode> known, const CatalogWatch& watch,
+    const std::stop_token& stop)
 {
     const catalog::SearchRequest request{query, catalog::kSearchResults};
-    static_cast<void>(catalog::queryTerms(request.query));
+    const std::vector<std::string> terms = catalog::queryTerms(request.query);
     const std::shared_ptr<i2p::Endpoint> endpoint = searchEndpoint(router, privacy, accountLabel);
     const std::stop_callback onStop(stop, [&endpoint] { endpoint->stop(); });
     const peer::RawAsk raw = catalog::rawAskOver(endpoint, watch.step);
@@ -288,8 +316,8 @@ CatalogSearch searchCatalogOverI2p(i2p::Router& router, const i2p::Privacy priva
     shuffleSecurely(order);
     order.erase(order.begin() + static_cast<std::ptrdiff_t>(std::min(order.size(), catalog::kSearchNodes)), order.end());
 
-    const auto rank = [](const std::vector<catalog::SearchAnswer>& answers) {
-        return rankHits(answers, registry::builtInRoot(), static_cast<std::uint64_t>(systemUtcSeconds()));
+    const auto rank = [&terms, &wordsOf](const std::vector<catalog::SearchAnswer>& answers) {
+        return rankHits(answers, terms, wordsOf, registry::builtInRoot(), static_cast<std::uint64_t>(systemUtcSeconds()));
     };
     peer::Client client(router.backend() == i2p::Backend::eGateway ? peer::Padding::eBuckets : peer::Padding::eNone);
     std::mutex mutex;

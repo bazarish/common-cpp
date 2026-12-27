@@ -4,6 +4,9 @@
 #include "CatalogFixture.hpp"
 #include "TestUtil.hpp"
 
+#include <algorithm>
+#include <cctype>
+
 using namespace catalogtest;
 using bazarish::client::CatalogHit;
 using bazarish::client::KnownNode;
@@ -20,6 +23,20 @@ Bytes listingOf(const Account& account, const std::string& name, const std::uint
     ListingParts parts = account.parts(seq, issuedAt);
     parts.body.name = name;
     return issueListing(account.root, parts);
+}
+
+std::vector<std::string> lowerWords(const std::string& text)
+{
+    std::vector<std::string> words(1);
+    for (const char c : text) {
+        if (std::isalnum(static_cast<unsigned char>(c)) != 0) {
+            words.back().push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
+        } else if (!words.back().empty()) {
+            words.emplace_back();
+        }
+    }
+    std::erase(words, std::string());
+    return words;
 }
 
 void checkRanking()
@@ -49,13 +66,23 @@ void checkRanking()
     SearchAnswer three;
     three.results = {{listingOf(first, "First"), kOlder}};
 
-    const std::vector<CatalogHit> hits = client::rankHits({one, two, three}, registry.root(), kNow);
+    const std::vector<CatalogHit> hits
+        = client::rankHits({one, two, three}, {}, lowerWords, registry.root(), kNow);
     CHECK(hits.size() == 3);
     CHECK(hits[0].listing.fingerprint == aliased.root.fingerprint());
     CHECK(hits[1].listing.fingerprint == first.root.fingerprint());
     CHECK(hits[1].age == kOlder);
     CHECK(hits[1].listing.body.name == "First renamed");
     CHECK(hits[2].listing.fingerprint == second.root.fingerprint());
+
+    const auto found = [&](const std::vector<std::string>& terms) {
+        return client::rankHits({one, two, three}, terms, lowerWords, registry.root(), kNow).size();
+    };
+    CHECK(found({"REN", "first"}) == 1);
+    CHECK(found({"first-ren"}) == 1);
+    CHECK(found({"fir-renamed"}) == 0);
+    CHECK(found({"named"}) == 0);
+    CHECK(found({"first", "second"}) == 0);
 }
 
 constexpr std::size_t kB32Label = 52;
