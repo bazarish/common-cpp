@@ -579,8 +579,9 @@ private:
     void abandon();
 
     RouterConfig config_;
-    // Guards the gateway half of config_ and the generation that counts its changes.
+    // Guards the gateway half of config_, the generation that counts its changes and dials_.
     mutable std::mutex targetMutex_;
+    std::stop_source dials_;
     std::uint64_t targetGeneration_ = 0;
     std::shared_ptr<Link> link_;
     const std::shared_ptr<CoverState> traffic_;
@@ -1009,6 +1010,7 @@ http::SocketDial GatewayRouter::dialLocked() const
     };
     dial.probeTimeout = gateway::kProbeTimeout;
     dial.unacknowledgedLimit = gateway::kUnacknowledgedLimit;
+    dial.stop = dials_.get_token();
     return dial;
 }
 
@@ -1101,6 +1103,10 @@ void GatewayRouter::start()
         const std::lock_guard<std::mutex> lock(pauseMutex_);
         stopping_.store(false);
     }
+    {
+        const std::lock_guard<std::mutex> lock(targetMutex_);
+        dials_ = std::stop_source();
+    }
     openControl();
     live_.store(true);
     loss_ = std::make_unique<LossWatch>([this]() { networkLost(); });
@@ -1126,6 +1132,12 @@ void GatewayRouter::stop()
         stopping_.store(true);
     }
     pauseWake_.notify_all();
+    std::stop_source dials;
+    {
+        const std::lock_guard<std::mutex> lock(targetMutex_);
+        dials = dials_;
+    }
+    (void)dials.request_stop();
     if (live_.exchange(false) && cover_.joinable()) {
         link_->wake();
         link_->abandonCalls();

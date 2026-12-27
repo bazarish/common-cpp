@@ -28,6 +28,7 @@
 #include <mutex>
 #include <span>
 #include <stdexcept>
+#include <stop_token>
 #include <string_view>
 #include <thread>
 
@@ -363,8 +364,7 @@ public:
     }
 
 private:
-    // Under mutex_, which ended() takes too, and only while open: a loop that has stopped would keep
-    // the work, the work this socket, and the socket its loop.
+    // Under mutex_ and only while open: work a stopped loop keeps would hold this socket for good.
     template <class Work>
     void postLocked(Work work)
     {
@@ -611,7 +611,8 @@ struct Connected {
 
 // Beast's timeouts apply to asynchronous operations only.
 template <class Start>
-boost::system::error_code awaited(asio::io_context& loop, Start&& start)
+boost::system::error_code awaited(
+    asio::io_context& loop, beast::tcp_stream& link, const std::stop_token& stop, Start&& start)
 {
     boost::system::error_code result;
     bool done = false;
@@ -620,9 +621,18 @@ boost::system::error_code awaited(asio::io_context& loop, Start&& start)
         done = true;
     });
     loop.restart();
+    const std::shared_ptr<bool> waiting = std::make_shared<bool>(true);
+    const std::stop_callback cut(stop, [&loop, &link, waiting]() {
+        asio::post(loop, [&link, waiting]() {
+            if (*waiting) {
+                link.close();
+            }
+        });
+    });
     // Beast leaves the handshake timer armed after a refusal: run() would sit it out.
     while (!done && loop.run_one() != 0) {
     }
+    *waiting = false;
     return result;
 }
 
@@ -679,7 +689,7 @@ Connected connect(const SocketDial& dial, [[maybe_unused]] const TlsProfile prof
         }
         out.plain = std::make_unique<beast::tcp_stream>(*out.loop);
         out.plain->expires_after(dial.connectTimeout);
-        error = awaited(*out.loop, [&out, &found](auto&& handler) {
+        error = awaited(*out.loop, *out.plain, dial.stop, [&out, &found](auto&& handler) {
             out.plain->async_connect(found, std::move(handler));
         });
         if (error) {
@@ -714,7 +724,7 @@ Connected connect(const SocketDial& dial, [[maybe_unused]] const TlsProfile prof
     out.secure = std::make_unique<TlsStream>(*out.loop,
         std::make_unique<TlsEngine>(serverName, sessionKey, profile, std::move(leafCheck)));
     beast::get_lowest_layer(*out.secure).expires_after(dial.connectTimeout);
-    error = awaited(*out.loop, [&out, &found](auto&& handler) {
+    error = awaited(*out.loop, beast::get_lowest_layer(*out.secure), dial.stop, [&out, &found](auto&& handler) {
         beast::get_lowest_layer(*out.secure).async_connect(found, std::move(handler));
     });
     if (error) {
@@ -722,7 +732,7 @@ Connected connect(const SocketDial& dial, [[maybe_unused]] const TlsProfile prof
         return out;
     }
     beast::get_lowest_layer(*out.secure).expires_after(dial.connectTimeout);
-    error = awaited(*out.loop,
+    error = awaited(*out.loop, beast::get_lowest_layer(*out.secure), dial.stop,
         [&out](auto&& handler) { out.secure->async_handshake(std::move(handler)); });
     if (*wrongCertificate) {
         out.wrongCertificate = true;
@@ -772,7 +782,7 @@ std::string upgrade(
             const std::string key(request[bhttp::field::sec_websocket_key]);
             replaceFields(request, upgradeHeaders(dial, key));
         }));
-    const boost::system::error_code error = awaited(loop, [&stream, &dial](auto&& handler) {
+    const boost::system::error_code error = awaited(loop, beast::get_lowest_layer(stream), dial.stop, [&stream, &dial](auto&& handler) {
         stream.async_handshake(hostHeader(dial.host), dial.path, std::move(handler));
     });
     if (error) {
@@ -835,7 +845,7 @@ KeptAnswer exchange(asio::io_context& loop, Stream& stream, const SocketDial& di
     replaceFields(out, fetchHeaders(dial, kind, headers));
 
     beast::get_lowest_layer(stream).expires_after(dial.connectTimeout);
-    boost::system::error_code error = awaited(loop, [&stream, &out](auto&& handler) {
+    boost::system::error_code error = awaited(loop, beast::get_lowest_layer(stream), dial.stop, [&stream, &out](auto&& handler) {
         bhttp::async_write(stream, out, std::move(handler));
     });
     if (error) {
@@ -846,7 +856,7 @@ KeptAnswer exchange(asio::io_context& loop, Stream& stream, const SocketDial& di
     bhttp::response_parser<bhttp::string_body> in;
     in.body_limit(kKeptAnswerMaxBytes);
     beast::get_lowest_layer(stream).expires_after(dial.connectTimeout);
-    error = awaited(loop, [&stream, &buffer, &in](auto&& handler) {
+    error = awaited(loop, beast::get_lowest_layer(stream), dial.stop, [&stream, &buffer, &in](auto&& handler) {
         bhttp::async_read(stream, buffer, in, std::move(handler));
     });
     beast::get_lowest_layer(stream).expires_never();

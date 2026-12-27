@@ -13,6 +13,7 @@
 #include <condition_variable>
 #include <deque>
 #include <limits>
+#include <stop_token>
 
 namespace bazarish::gateway {
 
@@ -867,6 +868,13 @@ ChannelOpened openChannel(const http::SocketDial& dial, const std::string& finge
                 opening->onClosed(channel);
             }
         });
+    const std::stop_callback cut(dial.stop, [opening]() {
+        {
+            const std::lock_guard<std::mutex> lock(opening->mutex);
+            opening->closed = true;
+        }
+        opening->arrived.notify_all();
+    });
     ChannelOpened result;
     if (dialled.socket == nullptr) {
         result.error = dialled.error;

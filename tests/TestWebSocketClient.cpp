@@ -12,6 +12,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <stop_token>
 #include <string>
 #include <thread>
 #include <utility>
@@ -115,6 +116,29 @@ try {
         CHECK(dialled.socket == nullptr);
         CHECK(!dialled.error.empty());
         CHECK(dialTook < kPatienceSeconds);
+
+        std::stop_source stop;
+        SocketDial patient = dialTo(mute.port());
+        patient.connectTimeout = std::chrono::seconds(kPatienceSeconds);
+        patient.stop = stop.get_token();
+        KeptConnection cut(patient);
+        CHECK(cut.connected());
+        std::thread stopper([&stop]() {
+            std::this_thread::sleep_for(std::chrono::seconds(kDeadlineSeconds));
+            CHECK(stop.request_stop());
+        });
+        std::thread other([&patient]() {
+            const SocketDialResult stopped = openSocket(
+                patient, [](const SocketPtr&, const std::vector<unsigned char>&) {}, [](const SocketPtr&) {});
+            CHECK(stopped.socket == nullptr);
+        });
+        const int cutTook = secondsTaken([&]() {
+            CHECK(!cut.get(kAnswerPath, Fetch::eDocument, {}).reached);
+            other.join();
+            CHECK(!KeptConnection(patient).connected());
+        });
+        stopper.join();
+        CHECK(cutTook < kPromptSeconds);
     }
 
     {

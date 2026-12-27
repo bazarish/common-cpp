@@ -4,6 +4,9 @@
 #include "FakeGateway.hpp"
 #include "TestUtil.hpp"
 
+#include <boost/asio/io_context.hpp>
+#include <boost/asio/ip/tcp.hpp>
+
 #include <chrono>
 #include <cstdio>
 #include <memory>
@@ -57,6 +60,19 @@ try {
     CHECK(std::chrono::steady_clock::now() - started < kEndsWithin);
 
     router.stop();
+    CHECK(!router.running());
+
+    router.start();
+    boost::asio::io_context loop;
+    boost::asio::ip::tcp::acceptor mute(
+        loop, boost::asio::ip::tcp::endpoint(boost::asio::ip::make_address("127.0.0.1"), 0));
+    router.repointGateway({config.gatewayHost, mute.local_endpoint().port(), config.gatewayPath,
+        config.gatewayFingerprint, {}, false});
+    const boost::asio::ip::tcp::socket taken = mute.accept();
+    const auto stopping = std::chrono::steady_clock::now();
+    router.stop();
+    CHECK(std::chrono::steady_clock::now() - stopping < kEndsWithin);
+
     server.stop();
     std::printf("TestGatewayDialStop ok\n");
     return 0;

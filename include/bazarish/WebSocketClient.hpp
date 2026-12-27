@@ -8,6 +8,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <stop_token>
 #include <string>
 #include <vector>
 
@@ -30,6 +31,7 @@ struct SocketDial {
     std::string pin;
     // Nonzero: the system drops the connection once sent bytes stay unacknowledged this long.
     std::chrono::seconds unacknowledgedLimit{0};
+    std::stop_token stop;
 };
 
 struct SocketDialResult {
