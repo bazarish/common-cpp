@@ -17,6 +17,7 @@
 #include "TorrentShelf.hpp"
 #include "TransferEvents.hpp"
 #include "KeptMail.hpp"
+#include "LetterKey.hpp"
 #include "OutboundLeases.hpp"
 #include "Presence.hpp"
 #include "PresenceSeed.hpp"
@@ -1054,6 +1055,7 @@ public:
     std::size_t awaitingAcks() const { return awaitingAck_.size(); }
 
     void ackPending(const std::string& pendingId);
+    void releaseItem(const std::string& pendingId);
     void forgetPending(const std::string& pendingId);
     void releasePending(const std::vector<std::string>& pendingIds);
 
@@ -1088,7 +1090,8 @@ public:
 
 private:
 
-    bool storeCard(const PublishResult& result);
+    bool adoptOwnCard(const Bytes& cardDer);
+    void readOwnCard(const Bytes& cardDer);
     // True when contacts must be told.
     bool delegateRouting();
     void redelegate();
@@ -1109,6 +1112,7 @@ private:
         const DeliveryWatch& watch = {});
     void saveToSelf(nlohmann::json message, const DeliveryWatch& watch = {});
     bool newerState(const std::string& slot, std::int64_t sentAt);
+    void noteState(const std::string& slot, std::int64_t sentAt);
     void persistBlocked();
     void persistPendingRevokes();
     void retryPendingRevokes();
@@ -1276,6 +1280,8 @@ private:
         std::vector<nlohmann::json> echoes;
         // A removed seeder's address, kept until what was sent to it is out.
         std::optional<LetterAddress> departed;
+        // Not stored: a letter read back from the database may have left before the program ended.
+        bool mayHaveLeft = false;
     };
     static LetterAddress letterAddressOf(const Contact& contact);
     void keepAddressOfDeparted(const std::string& peerFingerprint, const LetterAddress& address);
@@ -1288,9 +1294,9 @@ private:
     void buildCourierLocked();
     void stopCourier();
     void loadOutbox();
-    void persistOutboxIndex() const;
     void eraseOutboxEntry(std::uint64_t seq);
     void applySettled(std::uint64_t seq, const DeliveryOutcome& outcome);
+    void applyOutcome(const OutboxEntry& entry, const DeliveryOutcome& outcome);
     void settleDeliveries();
     std::optional<std::uint64_t> queuedLetter(const std::string& peerFingerprint,
         const std::function<bool(const OutboxEntry&)>& matches) const;
@@ -1557,9 +1563,12 @@ private:
     // Taken in without an ack sink; acked together at the end of the pass.
     std::vector<std::string> owedAcks_;
     void flushOwedAcks();
-    void releaseItem(const std::string& pendingId);
+    std::map<std::string, std::set<LetterKey>> unrecordedLetters_;
+    bool letterTaken(const LetterKey& letter) const;
+    void recordLetters(const std::string& pendingId);
 
-    enum class KeptCause { eEpochKey, eContactDevice };
+    enum class KeptCause { eEpochKey, eContactDevice, eAgreement };
+    static std::string keptUntil(KeptCause cause);
     struct KeptItem {
         MailboxItem item;
         KeptCause cause = KeptCause::eEpochKey;
@@ -1575,7 +1584,12 @@ private:
     bool awaitsOwnEpochKey(const Bytes& kid) const;
     // False when the bound on kept items is reached.
     bool keepItem(const MailboxItem& item, KeptCause cause, const std::string& waitsOn);
+    static constexpr std::ptrdiff_t kMaxKeptForAgreement = 8;
+    bool mayKeepForAgreement() const;
+    bool keptIsReady(const KeptItem& kept, bool ownKeys, const std::set<std::string>& devicesFor) const;
     bool appendReadyKept(std::vector<MailboxItem>& items);
+    std::optional<PresenceDay> epochKeysAskedDay_;
+    void askForMissingEpochKeys();
     void dropUnreadable(const std::string& pendingId, const std::string& why);
     Bytes deliverySecret_;
     std::shared_ptr<const FileVault> fileVault_;

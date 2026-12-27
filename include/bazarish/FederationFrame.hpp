@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <stdexcept>
 #include <array>
+#include <chrono>
 #include <algorithm>
 #include <string>
 
@@ -13,6 +14,13 @@ namespace bazarish {
 
 constexpr std::size_t kMaxFederationHeaderLineBytes = 64 * 1024;
 constexpr std::size_t kFrameReadChunkBytes = 8 * 1024;
+
+inline constexpr std::size_t kSlowestDeliveryBytesPerSecond = 8 * 1024;
+
+constexpr std::chrono::seconds deliveryCarryTime(const std::size_t bytes)
+{
+    return std::chrono::seconds(bytes / kSlowestDeliveryBytesPerSecond);
+}
 
 struct FederationDeliverResult {
     bool delivered = false;

@@ -79,6 +79,7 @@ constexpr std::size_t kTwoCandidates = 2;
 constexpr std::size_t kInfoHashHexChars = 40;
 constexpr std::uint64_t kSeedBytes = 4096;
 constexpr int kSeedRowsRead = 10;
+constexpr int kManyReactionsAhead = 70;
 constexpr std::size_t kKeyHexChars = 64;
 constexpr std::size_t kDeliverySecretBytes = 32;
 
@@ -423,6 +424,36 @@ void checkGroupIngest(const fs::path& file)
 
 }  // namespace
 
+void checkReactionAhead(const fs::path& file)
+{
+    const AccountDb account(file, "secret");
+    TranscriptStore store;
+    CHECK(store.open(file, "secret"));
+    const Notes notes;
+    IngestListener listener;
+    TranscriptIngest ingest(store, []() { return std::string(kOwn); }, notes, listener);
+
+    const auto react = [&](const std::string& target) {
+        IncomingMessage reaction = incoming(kTypeReaction, "about-" + target, millisNow());
+        reaction.refId = target;
+        reaction.text = "+";
+        CHECK(ingest.takeIn(reaction));
+    };
+    react("sent-elsewhere");
+    IncomingMessage echo = incoming(kTypeText, "sent-elsewhere", millisNow());
+    echo.sentByUs = true;
+    echo.text = "from the phone";
+    CHECK(ingest.takeIn(echo));
+    CHECK(store.reactionsFor(kPeer, "sent-elsewhere").size() == 1);
+
+    for (int i = 0; i < kManyReactionsAhead; ++i) {
+        react("never-" + std::to_string(i));
+    }
+    CHECK(store.reactionsFor(kPeer, "never-0").empty());
+    CHECK(store.reactionsFor(kPeer, "never-" + std::to_string(kManyReactionsAhead - 1)).size() == 1);
+    CHECK(store.reactionsFor(kPeer, "sent-elsewhere").size() == 1);
+}
+
 void checkSeedRows(const fs::path& file)
 {
     const AccountDb account(file, "secret");
@@ -720,6 +751,7 @@ try {
     checkMentionRules();
     checkLetterBounds();
     checkGroupIngest(file);
+    checkReactionAhead(root / "ahead.db");
     checkSeedRows(root / "seed.db");
     checkMediaRows(root / "media.db");
     std::fprintf(stderr, "TestTranscriptIngest passed\n");

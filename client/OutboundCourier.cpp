@@ -23,6 +23,7 @@ namespace {
 constexpr std::chrono::seconds kWatchdogTick{1};
 constexpr std::size_t kTracedWriteBytes = 16 * 1024;
 constexpr std::size_t kLineEndBytes = 1;
+constexpr int kBrokenStreamRetries = 2;
 
 using Clock = device::SleepProofClock;
 
@@ -349,18 +350,23 @@ void OutboundCourier::withdraw(const std::string& mailbox)
     cv_.notify_all();
 }
 
-bool OutboundCourier::withdrawLetter(const std::uint64_t seq)
+Withdrawal OutboundCourier::withdrawLetter(const std::uint64_t seq)
 {
+    Withdrawal answer = Withdrawal::eUnsent;
     {
         const std::lock_guard<std::mutex> lock(mutex_);
         const auto held = letters_.find(seq);
         if (held == letters_.end()) {
             const auto settled = settledOutcomes_.find(seq);
-            return settled == settledOutcomes_.end() || !settled->second.stored;
+            return settled == settledOutcomes_.end() || !settled->second.stored ? Withdrawal::eUnsent
+                                                                                : Withdrawal::eInFlight;
         }
         if (held->second.inFlight) {
             held->second.withdrawn = true;
-            return false;
+            return Withdrawal::eInFlight;
+        }
+        if (held->second.letter.mayHaveLeft) {
+            answer = Withdrawal::eMayHaveArrived;
         }
         held->second.watches.clear();
         Outcome withdrawn;
@@ -369,7 +375,26 @@ bool OutboundCourier::withdrawLetter(const std::uint64_t seq)
         withdrawn_.push_back(settleLocked(held, withdrawn));
     }
     cv_.notify_all();
+    return answer;
+}
+
+bool OutboundCourier::rewriteUnsent(Letter letter, DeliveryWatch watch)
+{
+    const std::lock_guard<std::mutex> lock(mutex_);
+    const auto held = letters_.find(letter.seq);
+    if (held == letters_.end() || held->second.inFlight || held->second.letter.mayHaveLeft) {
+        return false;
+    }
+    held->second.letter = std::move(letter);
+    held->second.watches = {std::move(watch)};
     return true;
+}
+
+bool OutboundCourier::mayHaveLeft(const std::uint64_t seq) const
+{
+    const std::lock_guard<std::mutex> lock(mutex_);
+    const auto held = letters_.find(seq);
+    return held == letters_.end() || held->second.letter.mayHaveLeft;
 }
 
 void OutboundCourier::carryReturned()
@@ -660,7 +685,7 @@ void OutboundCourier::runAttempt(const Job& job)
                     routeName(job.route, job.letter.peer),
                     answer == Answer::eUnprepared ? "has no address with tunnels to send from"
                                                   : "lost its own link");
-            } else if (answer == Answer::eBroken) {
+            } else if (answer == Answer::eBroken && ++held->second.broken <= kBrokenStreamRetries) {
                 bazarish::log::info("{} answered and the stream broke: sending again",
                     routeName(job.route, job.letter.peer));
             } else if (held->second.letter.route == job.route) {
@@ -804,10 +829,15 @@ OutboundCourier::Answer OutboundCourier::attemptFederation(const Letter& letter,
     if (!stream) {
         return Answer::eUnanswered;
     }
+    {
+        const std::lock_guard<std::mutex> lock(mutex_);
+        if (const auto held = letters_.find(letter.seq); held != letters_.end()) {
+            held->second.letter.mayHaveLeft = true;
+        }
+    }
     phase(letter.seq, kPhaseSending);
-    const std::chrono::seconds carrying(static_cast<std::int64_t>(
-        (sealed.size() + letter.payload.size()) / kSlowestDeliveryBytesPerSecond));
-    watch(stream, device::SleepProofClock::now() + timings_.reply + carrying);
+    watch(stream,
+        device::SleepProofClock::now() + timings_.reply + deliveryCarryTime(sealed.size() + letter.payload.size()));
     const device::SleepProofClock::time_point wroteAt = device::SleepProofClock::now();
     FederationDeliverResult reply;
     TracedStream traced(*stream);

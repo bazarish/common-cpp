@@ -30,6 +30,7 @@ constexpr int kAtRecipientServer = static_cast<int>(DeliveryState::eAtRecipientS
 constexpr int kDelivered = static_cast<int>(DeliveryState::eDelivered);
 constexpr std::size_t kMaxReceiptsAheadPerPeer = 1024;
 constexpr std::size_t kMaxPeersWithReceiptsAhead = 4096;
+constexpr std::int64_t kMaxReactionsAheadPerPeer = 64;
 
 void putSeedState(nlohmann::json& text, const SeedFileState& file)
 {
@@ -266,13 +267,17 @@ bool TranscriptIngest::takeIn(const IncomingMessage& message)
         return markOutgoingRead(peer, localId);
     }
     if (type == kTypeReaction) {
-        if (!knowsMessage(peer, message.refId)) {
-            log::info("a reaction from {} to a message not held is dropped", log::redact(peer));
+        if (message.refId.empty() || message.refId.size() > kMaxMessageIdBytes) {
+            log::info("a reaction from {} that names no message is dropped", log::redact(peer));
             return true;
         }
         const std::string reactor = message.sentByUs ? own_() : peer;
         if (!store_.setReaction(peer, message.refId, reactor, message.text)) {
             return false;
+        }
+        if (!knowsMessage(peer, message.refId)) {
+            log::info("a reaction from {} waits for its message", log::redact(peer));
+            return store_.trimReactionsAhead(peer, kMaxReactionsAheadPerPeer);
         }
         listener_.reactionSet(peer, message.refId, reactor, message.text);
         return true;

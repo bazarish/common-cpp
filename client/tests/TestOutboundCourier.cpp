@@ -493,6 +493,22 @@ try {
     }
 
     {
+        Record record;
+        std::atomic<int> dials{0};
+        OutboundCourier courier(
+            dialling([&](const std::string&) -> std::shared_ptr<DeliveryStream> {
+            ++dials;
+            return std::make_shared<BrokenStream>();
+        }),
+            {}, quick(kFarRecheck));
+        courier.submit(letterTo(keys, dest, 1), record.watchFor(1));
+        CHECK(waits(record, 1));
+        CHECK(staysUnsettled(record, 1));
+        CHECK(dials.load() == 3);
+        std::printf("TestOutboundCourier: a letter every stream loses waits instead of going round\n");
+    }
+
+    {
         std::vector<std::string> told;
         std::mutex toldMutex;
         log::setTap([&](log::Level, std::string_view, const std::string_view message) {

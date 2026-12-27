@@ -265,6 +265,7 @@ public:
     [[nodiscard]] bool setMessagePinned(const std::string& peer, std::int64_t id, bool pinned);
     [[nodiscard]] bool setChatTimer(const std::string& peer, std::int64_t seconds);
     [[nodiscard]] bool setBotMenu(const std::string& peer, const std::string& itemsJson);
+    [[nodiscard]] bool trimReactionsAhead(const std::string& peer, std::int64_t keep);
     [[nodiscard]] bool setReaction(const std::string& peer, const std::string& target,
         const std::string& reactor, const std::string& emoji);
     [[nodiscard]] bool setGroupState(const std::string& peer, const GroupState& state);

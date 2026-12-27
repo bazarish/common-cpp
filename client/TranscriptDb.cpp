@@ -1825,6 +1825,17 @@ bool TranscriptStore::setReaction(const std::string& peer, const std::string& ta
     return query.exec() || failed();
 }
 
+bool TranscriptStore::trimReactionsAhead(const std::string& peer, const std::int64_t keep)
+{
+    Query query(db_);
+    query.prepare("DELETE FROM reactions WHERE rowid IN (SELECT rowid FROM reactions WHERE peer = ? AND target NOT IN ("
+                  "SELECT e2eId FROM messages WHERE peer = ? AND e2eId != '') ORDER BY rowid DESC LIMIT -1 OFFSET ?)");
+    query.bind(peer);
+    query.bind(peer);
+    query.bind(keep);
+    return query.exec() || failed();
+}
+
 std::vector<Reaction> TranscriptReader::reactionsFor(
     const std::string& peer, const std::string& target) const
 {

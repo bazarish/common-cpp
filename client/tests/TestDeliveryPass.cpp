@@ -219,6 +219,9 @@ struct Mock {
     std::string refuseWith;
     bool refusePassRegistration = false;
     int failAcks = 0;
+    int failSelf = 0;
+    int failDevices = 0;
+    int failCards = 0;
     // Stored, then the stream ends before the reply: what a sender sees of a lost ack.
     std::string loseReplyTo;
     std::map<std::string, int> offers;
@@ -337,6 +340,29 @@ private:
     std::size_t sent_ = 0;
 };
 
+class LostAnswerStream final : public DeliveryStream {
+public:
+    explicit LostAnswerStream(std::shared_ptr<DeliveryStream> server)
+        : server_(std::move(server))
+    {
+    }
+
+    void writeAll(const ByteView data) override { server_->writeAll(data); }
+
+    std::size_t readSome(const ByteBuffer buffer) override
+    {
+        (void)server_->readSome(buffer);
+        throw std::runtime_error("the answer was lost");
+    }
+
+    bool answered() const override { return false; }
+
+    void close() override {}
+
+private:
+    const std::shared_ptr<DeliveryStream> server_;
+};
+
 // A stream into a lease set whose tunnels are gone: takes everything, answers nothing.
 class SilentServerStream final : public DeliveryStream {
 public:
@@ -440,6 +466,11 @@ try {
               CHECK(bazarish::isB32I2pHost(card.dest));
               {
                   std::lock_guard<std::mutex> lock(m.mu);
+                  if (m.failCards > 0) {
+                      --m.failCards;
+                      response.status = kServiceUnavailable;
+                      return;
+                  }
                   if (m.signedUp.count(caller) == 0) {
                       response.status = 404;
                       respondJson(response,
@@ -532,6 +563,11 @@ try {
             const std::string caller = requireCaller(request);
             const nlohmann::json body = nlohmann::json::parse(request.body);
             std::lock_guard<std::mutex> lock(m.mu);
+            if (m.failSelf > 0) {
+                --m.failSelf;
+                response.status = kServiceUnavailable;
+                return;
+            }
             const std::string to = body.value("to", std::string());
             Mock::Item item{body.at("deliveryId").get<std::string>(), "device",
                 fromBase64(body.at("payload").get<std::string>()), to};
@@ -611,6 +647,11 @@ try {
         stub([&](const http::Request& request, http::Response& response) {
             const std::string caller = requireCaller(request);
             std::lock_guard<std::mutex> lock(m.mu);
+            if (m.failDevices > 0) {
+                --m.failDevices;
+                response.status = kServiceUnavailable;
+                return;
+            }
             nlohmann::json devices = nlohmann::json::array();
             for (const auto& [device, entry] : m.listed[caller]) {
                 devices.push_back({{"cert", toBase64(entry.cert)}, {"sealing", toBase64(entry.sealing)},
@@ -3004,6 +3045,7 @@ try {
                     epochsJson({{epochAt(nowSeconds()), kFirstEpochGeneration, sneak.device(), Key::generateSealing().publicDer()}})},
                 {"dest", std::string(56, 'q') + ".b32.i2p"},
                 {"servingKey", toBase64(Key::generateSealing().publicDer())},
+                {"cardKey", linkKeyText(newLinkKey())},
                 {"pass", toBase64(randomBytes(kSneakPassBytes))}};
             nlohmann::json request = {{"v", 1}, {"type", "contact.request"}, {"id", "sneak-request"},
                 {"from", sneak.account()}, {"sentAt", 1}, {"text", "hello"}, {"dn", "Sneak"},
@@ -4435,6 +4477,347 @@ try {
                 CHECK(formerServerRetry(kFormerServerSpan).pace == FormerServerPace::eLapsed);
                 std::printf("TestDeliveryPass: a primary moved to another server, took its address "
                             "offline on the former one and its other device followed\n");
+            }
+
+            {
+                std::unique_ptr<Session> pat = accountNamed(
+                    "bz-cut-pat", "ylkbeyqjykssca6o7qlbwgq4fr2hry7kw2ursn2sh3lt3acox6gqaaaa.b32.i2p");
+                std::unique_ptr<Session> joe = accountNamed(
+                    "bz-cut-joe", "zlkbeyqjykssca6o7qlbwgq4fr2hry7kw2ursn2sh3lt3acox6gqaaaa.b32.i2p");
+                const std::string patFp = pat->fingerprint();
+                const std::string joeFp = joe->fingerprint();
+                const auto reopen = [&](std::unique_ptr<Session>& session, const std::string& name) {
+                    session.reset();
+                    session = opened(name);
+                };
+                const auto textsOf = [](const std::vector<IncomingMessage>& items, const std::string& text) {
+                    return std::count_if(items.begin(), items.end(),
+                        [&](const IncomingMessage& item) { return item.text == text; });
+                };
+                const auto waitingAt = [&](const std::string& account) {
+                    const std::lock_guard<std::mutex> lock(m.mu);
+                    return m.mailbox[account].size();
+                };
+                const auto sentTo = [&](Session& from, Session& to, const std::string& text) {
+                    const std::size_t before = waitingAt(to.fingerprint());
+                    from.sendMessage(to.fingerprint(), text);
+                    CHECK(testutil::waitFor([&]() { return waitingAt(to.fingerprint()) > before; }));
+                };
+                addByInvite(*pat, joe->inviteUri(), "pat");
+                CHECK(testutil::waitFor([&]() {
+                    joe->sync();
+                    return joe->contactIsPending(patFp);
+                }));
+                joe->acceptContactRequest(patFp);
+                CHECK(testutil::waitFor([&]() {
+                    pat->sync();
+                    joe->flushPendingEchoes();
+                    return pat->canWriteTo(joeFp) && !joe->contactIsPending(patFp);
+                }));
+
+                sentTo(*pat, *joe, "read, then the program ended");
+                CHECK(textsOf(joe->sync(false), "read, then the program ended") == 1);
+                reopen(joe, "bz-cut-joe");
+                const std::vector<IncomingMessage> again = joe->sync(false);
+                CHECK(textsOf(again, "read, then the program ended") == 1);
+                Mock::Item replayed = [&]() {
+                    const std::lock_guard<std::mutex> lock(m.mu);
+                    return m.mailbox[joeFp].back();
+                }();
+                for (const IncomingMessage& item : again) {
+                    joe->ackPending(item.pendingId);
+                }
+                CHECK(waitingAt(joeFp) == 0);
+                reopen(joe, "bz-cut-joe");
+                {
+                    const std::lock_guard<std::mutex> lock(m.mu);
+                    replayed.id = "replayed";
+                    replayed.ackedBy.clear();
+                    m.mailbox[joeFp].push_back(replayed);
+                }
+                CHECK(textsOf(joe->sync(false), "read, then the program ended") == 0);
+                CHECK(waitingAt(joeFp) == 0);
+                std::printf("TestDeliveryPass: a letter not yet kept when the program ended came again, "
+                            "and once kept its replay was dropped\n");
+
+                const devicetest::Account malloryAccount;
+                const DeviceCredential& mallory = malloryAccount.device;
+                const auto asks = [&](const std::function<void(nlohmann::json&)>& spoil) {
+                    nlohmann::json request = {{"v", 1}, {"type", "contact.request"},
+                        {"id", toHex(randomBytes(kMessageIdBytes))}, {"from", mallory.account()},
+                        {"sentAt", nowMillis()}, {"text", "hello"}, {"dn", "Mallory"},
+                        {"bootstrap",
+                            {{"kind", "user"},
+                                {"epochs",
+                                    epochsJson({{epochAt(nowSeconds()), kFirstEpochGeneration, mallory.device(),
+                                        Key::generateSealing().publicDer()}})},
+                                {"dest", std::string(56, 'q') + ".b32.i2p"},
+                                {"servingKey", toBase64(Key::generateSealing().publicDer())},
+                                {"cardKey", linkKeyText(newLinkKey())},
+                                {"pass", toBase64(randomBytes(kSneakPassBytes))}}}};
+                    spoil(request);
+                    signAuthorship(request, mallory, /*withCert=*/true, joeFp);
+                    sealedTo(joeFp, request, joe->ownEpochs().front());
+                };
+                const std::vector<std::function<void(nlohmann::json&)>> spoiled{
+                    [](nlohmann::json& request) { request["dn"] = "\xff"; },
+                    [](nlohmann::json& request) { request.erase("bootstrap"); },
+                    [](nlohmann::json& request) { request["bootstrap"].erase("kind"); },
+                    [](nlohmann::json& request) { request["bootstrap"].erase("pass"); },
+                    [](nlohmann::json& request) { request["bootstrap"]["servingKey"] = "a"; },
+                    [](nlohmann::json& request) { request["bootstrap"]["servingKey"] = "AAAA"; },
+                    [](nlohmann::json& request) { request["bootstrap"]["dest"] = "elsewhere.i2p"; },
+                };
+                for (std::size_t i = 0; i < spoiled.size(); ++i) {
+                    asks(spoiled[i]);
+                    const std::string honest = "honest mail " + std::to_string(i);
+                    sentTo(*pat, *joe, honest);
+                    const std::vector<IncomingMessage> read = joe->sync();
+                    CHECK(textsOf(read, honest) == 1);
+                    CHECK(std::none_of(read.begin(), read.end(), [&](const IncomingMessage& item) {
+                        return item.fromFingerprint == mallory.account();
+                    }));
+                    CHECK(!joe->hasContact(mallory.account()));
+                    CHECK(waitingAt(joeFp) == 0);
+                }
+                asks([](nlohmann::json&) {});
+                joe->sync();
+                CHECK(joe->contactIsPending(mallory.account()));
+                joe->removeContact(mallory.account());
+                std::printf("TestDeliveryPass: a contact request with anything amiss was dropped whole, and the "
+                            "mail behind it was read\n");
+
+                OutboundCourier::Links losing = courierFor();
+                losing.openStream = [&](const std::string&, std::chrono::seconds) -> std::shared_ptr<DeliveryStream> {
+                    return std::make_shared<LostAnswerStream>(std::make_shared<MockServerStream>(m, ackSigning));
+                };
+                const auto storedWithoutAnswer = [&](const std::string& id, const std::string& text) {
+                    CHECK(testutil::waitFor([&]() {
+                        pat->flushPendingEchoes();
+                        return AccountDb(scratch / "bz-cut-pat", std::string{}).namesFrom("outbox:").empty();
+                    }));
+                    pat->setOutboundLinks(losing);
+                    const std::size_t before = waitingAt(joeFp);
+                    pat->sendMessage(joeFp, text, id);
+                    CHECK(testutil::waitFor([&]() { return waitingAt(joeFp) > before; }));
+                    CHECK(!testutil::waitFor([]() { return false; }, std::chrono::milliseconds(300)));
+                };
+                const auto readUntil = [&](const std::function<bool(const std::vector<IncomingMessage>&)>& enough) {
+                    std::vector<IncomingMessage> read;
+                    CHECK(testutil::waitFor([&]() {
+                        pat->flushPendingEchoes();
+                        for (IncomingMessage& item : joe->sync()) {
+                            read.push_back(std::move(item));
+                        }
+                        return enough(read);
+                    }));
+                    return read;
+                };
+                const auto refersTo = [](const std::string& type, const std::string& id) {
+                    return [type, id](const std::vector<IncomingMessage>& read) {
+                        return std::any_of(read.begin(), read.end(), [&](const IncomingMessage& item) {
+                            return item.contentType == type && item.refId == id;
+                        });
+                    };
+                };
+                for (const bool restarted : {false, true}) {
+                    const std::string suffix = restarted ? "-restarted" : "-running";
+                    storedWithoutAnswer("deleted" + suffix, "to be deleted");
+                    if (restarted) {
+                        reopen(pat, "bz-cut-pat");
+                    } else {
+                        pat->setOutboundLinks(courierFor());
+                    }
+                    pat->sendDelete(joeFp, "deleted" + suffix);
+                    (void)readUntil(refersTo("delete", "deleted" + suffix));
+
+                    storedWithoutAnswer("edited" + suffix, "first words");
+                    if (restarted) {
+                        reopen(pat, "bz-cut-pat");
+                    } else {
+                        pat->setOutboundLinks(courierFor());
+                    }
+                    pat->sendEdit(joeFp, "edited" + suffix, "last words");
+                    (void)readUntil(refersTo("edit", "edited" + suffix));
+                }
+                pat->setOutboundLinks(losing);
+                pat->sendMessage(joeFp, "kept when an edit does not fit", "too-large-edit");
+                CHECK_THROWS(pat->sendEdit(joeFp, "too-large-edit", std::string(kMaxMessagePayloadBytes, 'x')));
+                CHECK(pat->watchDelivery(joeFp, "too-large-edit", DeliveryWatch{}));
+                pat->setOutboundLinks(courierFor());
+                (void)readUntil([&](const std::vector<IncomingMessage>& read) {
+                    return textsOf(read, "kept when an edit does not fit") == 1;
+                });
+                std::printf("TestDeliveryPass: a delete and an edit followed a letter whose answer was lost\n");
+
+                const Bytes padBundle = pat->exportAccountBytes("pw", DeviceRole::eSecondary);
+                fs::remove(scratch / "bz-cut-pad");
+                Session::importAccountBytes(padBundle, scratch / "bz-cut-pad", "pw");
+                std::unique_ptr<Session> pad = opened("bz-cut-pad");
+                pad->registerAccount();
+                const auto exchange = [&]() {
+                    pat->flushPendingEchoes();
+                    pad->flushPendingEchoes();
+                    (void)pat->sync();
+                    (void)pad->sync();
+                };
+                CHECK(testutil::waitFor([&]() {
+                    exchange();
+                    return pat->ownDevices().size() == 2;
+                }));
+
+                {
+                    const std::lock_guard<std::mutex> lock(m.mu);
+                    m.failSelf = 1;
+                }
+                pat->renameContact(joeFp, "Joe through a failing server");
+                CHECK(testutil::waitFor([&]() {
+                    exchange();
+                    return pad->contactDisplayName(joeFp) == "Joe through a failing server";
+                }));
+
+                {
+                    const std::lock_guard<std::mutex> lock(m.mu);
+                    m.failSelf = 1;
+                }
+                pat->renameContact(joeFp, "named first");
+                CHECK(testutil::waitFor([&]() {
+                    const std::lock_guard<std::mutex> lock(m.mu);
+                    return m.failSelf == 0;
+                }));
+                CHECK(!testutil::waitFor([]() { return false; }, std::chrono::milliseconds(20)));
+                pad->renameContact(joeFp, "named last");
+                CHECK(testutil::waitFor([&]() {
+                    exchange();
+                    return pat->contactDisplayName(joeFp) == "named last";
+                }));
+                CHECK(!testutil::waitFor([&]() {
+                    exchange();
+                    return pad->contactDisplayName(joeFp) != "named last" || pat->contactDisplayName(joeFp) != "named last";
+                }, std::chrono::milliseconds(1000)));
+                std::printf("TestDeliveryPass: a self letter outlived a failing server, and of two names given on "
+                            "two devices the later stood on both\n");
+
+                {
+                    const std::lock_guard<std::mutex> lock(m.mu);
+                    ++m.devicesVersion[patFp];
+                }
+                sentTo(*joe, *pat, "while the device list fails");
+                {
+                    const Session::ContactFetchContext watched = pat->contactFetchContext();
+                    const std::unique_ptr<Client> waiter = Session::makeEventClient(watched);
+                    (void)Session::waitForMail(
+                        *waiter, Client::MailWait::eAtOnce, *watched.keptMail, *watched.devices);
+                    CHECK(watched.devices->moved());
+                    const std::lock_guard<std::mutex> lock(m.mu);
+                    m.failDevices = 1000;
+                }
+                CHECK(textsOf(pat->sync(), "while the device list fails") == 1);
+                CHECK(pat->contactFetchContext().devices->moved());
+                {
+                    const std::lock_guard<std::mutex> lock(m.mu);
+                    m.failDevices = 0;
+                }
+                pat->flushPendingEchoes();
+                CHECK(!pat->contactFetchContext().devices->moved());
+                std::printf("TestDeliveryPass: mail was read while the device list could not be\n");
+
+                const std::unique_ptr<Session> ned = accountNamed(
+                    "bz-cut-ned", "2lkbeyqjykssca6o7qlbwgq4fr2hry7kw2ursn2sh3lt3acox6gqaaaa.b32.i2p");
+                addByInvite(*ned, pat->inviteUri(), "ned");
+                CHECK(testutil::waitFor([&]() {
+                    exchange();
+                    return pat->contactIsPending(ned->fingerprint()) && pad->contactIsPending(ned->fingerprint());
+                }));
+                {
+                    const std::lock_guard<std::mutex> lock(m.mu);
+                    m.failSelf = 1000;
+                }
+                pat->acceptContactRequest(ned->fingerprint());
+                CHECK(testutil::waitFor([&]() {
+                    pat->flushPendingEchoes();
+                    ned->sync();
+                    return ned->canWriteTo(pat->fingerprint());
+                }));
+                sentTo(*ned, *pat, "written before the tablet heard of the agreement");
+                CHECK(textsOf(pad->sync(), "written before the tablet heard of the agreement") == 0);
+                {
+                    const std::lock_guard<std::mutex> lock(m.mu);
+                    m.failSelf = 0;
+                }
+                bool heardOnPad = false;
+                CHECK(testutil::waitFor([&]() {
+                    pat->flushPendingEchoes();
+                    (void)pat->sync();
+                    heardOnPad = heardOnPad
+                        || textsOf(pad->sync(), "written before the tablet heard of the agreement") == 1;
+                    return heardOnPad;
+                }));
+                std::printf("TestDeliveryPass: a letter that outran the word of an agreement waited for it\n");
+
+                waitPastPublished(patFp);
+                pat->setRoutingFanoutSink([](const std::string&, const bool delivered) {
+                    if (delivered) {
+                        throw std::runtime_error("cut short by the test");
+                    }
+                });
+                pat->replaceOwnAddress();
+                CHECK(testutil::waitFor([&]() {
+                    try {
+                        pat->flushPendingEchoes();
+                    } catch (const std::runtime_error&) {
+                        return true;
+                    }
+                    return false;
+                }));
+                CHECK(!AccountDb(scratch / "bz-cut-pat", std::string{}).namesFrom("outbox:").empty());
+                reopen(pat, "bz-cut-pat");
+                CHECK(testutil::waitFor([&]() {
+                    exchange();
+                    const std::string served = [&]() {
+                        const std::lock_guard<std::mutex> lock(m.mu);
+                        return m.destFor[patFp];
+                    }();
+                    return pad->inviteUri().find(served) != std::string::npos
+                        && AccountDb(scratch / "bz-cut-pat", std::string{}).namesFrom("outbox:").empty();
+                }));
+                std::printf("TestDeliveryPass: a letter outlived a cut while its consequences were applied, and the "
+                            "other device took the new address without a restart\n");
+
+                CHECK(!postedToSelf(scratch / "bz-cut-pat", patFp, "device.contacts-request"));
+                {
+                    const std::int64_t away = systemUtcSeconds() + 75 * kSecondsPerDay;
+                    pad->setEpochClock([away]() { return away; });
+                    (void)pad->sync();
+                    CHECK(testutil::waitFor([&]() {
+                        pad->flushPendingEchoes();
+                        return postedToSelf(scratch / "bz-cut-pat", patFp, "device.contacts-request");
+                    }));
+                    const std::unique_ptr<Session> guest = accountNamed(
+                        "bz-cut-guest", "3lkbeyqjykssca6o7qlbwgq4fr2hry7kw2ursn2sh3lt3acox6gqaaaa.b32.i2p");
+                    CHECK_THROWS(addByInvite(*pad, guest->inviteUri(), "without a key of our own"));
+                    reopen(pad, "bz-cut-pad");
+                    std::printf("TestDeliveryPass: a device without a current epoch key asked the others for it\n");
+                }
+
+                waitPastPublished(patFp);
+                {
+                    const std::lock_guard<std::mutex> lock(m.mu);
+                    m.failCards = 1;
+                }
+                pat->revokeDevice(pad->deviceId());
+                std::atomic<std::int64_t> patUtc{systemUtcSeconds() + kSecondsPerHour};
+                pat->setEpochClock([&patUtc]() { return patUtc.load(); });
+                CHECK(testutil::waitFor([&]() {
+                    pat->flushPendingEchoes();
+                    (void)pat->sync();
+                    joe->sync();
+                    const std::vector<ContactDevice> devices = joe->contactDevices(patFp);
+                    return std::any_of(devices.begin(), devices.end(), [&](const ContactDevice& device) {
+                        return device.id == pad->deviceId() && device.revoked;
+                    });
+                }));
+                std::printf("TestDeliveryPass: a revocation whose card was not taken went out later\n");
             }
         }
     }

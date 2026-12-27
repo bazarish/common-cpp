@@ -220,8 +220,8 @@ constexpr const char* kChosenNamesKey = "chosen-contact-names";
 
 constexpr std::size_t kDeliveryIdSeedBytes = 32;
 
-constexpr char kOutboxIndexKey[] = "outbox";
 const std::string kOutboxEntryPrefix = "outbox:";
+constexpr int kFirstServerErrorStatus = 500;
 
 namespace fs = std::filesystem;
 
@@ -248,6 +248,13 @@ void tellServerAnswered(Told& told)
     }
 }
 
+// Errors.md: no answer or a 5xx is a server failing for now; a device it has dropped registers again.
+bool ownServerMayTakeLater(const ApiError& error, const Letter& letter)
+{
+    return error.httpStatus == 0 || error.httpStatus >= kFirstServerErrorStatus
+        || (error.code == ErrorCode::eClientUnregistered && letter.toDevice.empty());
+}
+
 // A client of its own: the courier's threads never touch the session's.
 std::function<std::optional<DeliveryOutcome>(const Letter&)> ownMailboxLink(
     Session::ContactFetchContext context, std::shared_ptr<WireLog> log)
@@ -265,7 +272,7 @@ std::function<std::optional<DeliveryOutcome>(const Letter&)> ownMailboxLink(
             held->client->submitSelf(letter.deliveryId, letter.payload, letter.kind, letter.toDevice);
             outcome.stored = true;
         } catch (const ApiError& error) {
-            if (error.httpStatus == 0) {
+            if (ownServerMayTakeLater(error, letter)) {
                 bazarish::log::warn("our server did not take a {}: {}", letter.kind, error.what());
                 return std::nullopt;
             }
@@ -421,33 +428,44 @@ nlohmann::json readBundle(const Bytes& plain)
     return bundle;
 }
 
-void applyBootstrap(
-    Contact& contact, const nlohmann::json& bootstrap, const bool byPrimary, const std::int64_t utc)
+struct Bootstrap {
+    AccountKind kind = AccountKind::eUser;
+    std::vector<EpochPublic> epochs;
+    std::string dest;
+    std::string servingSealingB64;
+    Bytes cardKey;
+    std::string pass;
+};
+
+Bootstrap bootstrapFrom(const nlohmann::json& stated)
 {
-    contact.kind = accountKindFromName(bootstrap.at("kind").get<std::string>());
-    const std::vector<EpochPublic> offeredEpochs = epochsFromJson(bootstrap.at("epochs"));
+    Bootstrap bootstrap{accountKindFromName(stated.at("kind").get<std::string>()), epochsFromJson(stated.at("epochs")),
+        stated.at("dest").get<std::string>(), stated.at("servingKey").get<std::string>(),
+        linkKeyFromText(stated.at("cardKey").get<std::string>()), stated.at("pass").get<std::string>()};
+    validateB33I2pHost(bootstrap.dest);
+    if (!hybrid::isSealingKey(Key::fromPublicDer(fromBase64(bootstrap.servingSealingB64)))) {
+        throw std::runtime_error("a bootstrap names a serving key that does not seal");
+    }
+    if (fromBase64(bootstrap.pass).size() != kDeliveryPassSize) {
+        throw std::runtime_error("a bootstrap carries something other than a delivery pass");
+    }
+    return bootstrap;
+}
+
+void applyBootstrap(Contact& contact, Bootstrap offered, const bool byPrimary, const std::int64_t utc)
+{
+    contact.kind = offered.kind;
     if (byPrimary) {
         contact.epochs
-            = mergedEpochs(contact.epochs, admittedEpochs(offeredEpochs, std::nullopt, utc), utc);
+            = mergedEpochs(contact.epochs, admittedEpochs(offered.epochs, std::nullopt, utc), utc);
     }
-    if (bootstrap.contains("dest")) {
-        contact.dest = bootstrap.at("dest").get<std::string>();
-        validateB33I2pHost(contact.dest);
-    }
-    if (bootstrap.contains("servingKey")) {
-        contact.servingSealingB64 = bootstrap.at("servingKey").get<std::string>();
-    }
-    if (bootstrap.contains("cardKey")) {
-        contact.cardKey = linkKeyFromText(bootstrap.at("cardKey").get<std::string>());
-    }
-    if (!bootstrap.contains("pass")) {
+    contact.dest = std::move(offered.dest);
+    contact.servingSealingB64 = std::move(offered.servingSealingB64);
+    contact.cardKey = std::move(offered.cardKey);
+    if (offered.pass == contact.sendPass) {
         return;
     }
-    const std::string offered = bootstrap.at("pass").get<std::string>();
-    if (offered.empty() || offered == contact.sendPass) {
-        return;
-    }
-    contact.sendPass = offered;
+    contact.sendPass = std::move(offered.pass);
     bazarish::log::info(
         "delivery pass for {} accepted", bazarish::log::redact(contact.dest));
 }
@@ -635,6 +653,29 @@ Bytes encodedBatch(const std::vector<nlohmann::json>& items)
 Bytes encodedBody(const nlohmann::json& inner)
 {
     return encodedBatch({inner});
+}
+
+// DeviceSync.md: of two changes to one thing made on two devices the later stands on both.
+std::optional<std::string> stateSlotOf(const nlohmann::json& body)
+{
+    static const std::set<std::string> kOfAccount{"device.delegation-term", "device.status", "device.avatar",
+        "device.account-name", "device.account-prefs", kTypeDeviceAccountServer, kTypeDeviceServers};
+    static const std::set<std::string> kOfPeer{
+        "device.contact-name", "device.chat-pin", "device.contact-block", "device.contact-prefs"};
+    const std::string type = body.value("type", std::string());
+    if (kOfAccount.contains(type)) {
+        return type;
+    }
+    if (kOfPeer.contains(type)) {
+        return type + ":" + body.value("peer", std::string());
+    }
+    if (type == "device.contact-remove") {
+        return "contact:" + body.value("peer", std::string());
+    }
+    if (type == "device.contact" && body.contains("contact")) {
+        return "contact:" + body.at("contact").value("peer", std::string());
+    }
+    return std::nullopt;
 }
 
 nlohmann::json envelopeFrom(const std::string& from, const std::string& type,
@@ -1165,7 +1206,6 @@ void Session::leaveServer()
 void Session::announceServer()
 {
     requirePrimary("tell the account's devices its server");
-    static_cast<void>(newerState(kTypeDeviceAccountServer, nowMillis()));
     sendSelf({
         {"type", kTypeDeviceAccountServer},
         {"server", endpointJson(client_->endpoint())},
@@ -1451,11 +1491,7 @@ std::unique_ptr<Session> Session::open(
         session->presenceSeed_.emplace(std::move(*seed));
     }
     if (!session->cardB64_.empty()) {
-        const ContactCard card = ContactCard::verify(fromBase64(session->cardB64_));
-        session->myDest_ = card.dest;
-        if (!card.servingSealingKeyDer.empty()) {
-            session->myServingKeyB64_ = toBase64(card.servingSealingKeyDer);
-        }
+        session->readOwnCard(fromBase64(session->cardB64_));
     }
     session->encrypted_ = encrypted;
     session->passphrase_ = passphrase;
@@ -1872,9 +1908,13 @@ ContactCard Session::cardToPublish()
 
 nlohmann::json Session::bootstrapBlock(const std::string& pass) const
 {
+    const std::vector<EpochPublic> epochs = cardEpochs();
+    if (epochs.empty()) {
+        throw std::runtime_error("this device holds no current epoch key to give a contact");
+    }
     return {
         {"kind", std::string(accountKindName(kind_))},
-        {"epochs", epochsJson(cardEpochs())},
+        {"epochs", epochsJson(epochs)},
         {"dest", myDest_},
         {"servingKey", myServingKeyB64_},
         {"cardKey", linkKeyText(cardKey_)},
@@ -2023,7 +2063,7 @@ void Session::registerAccount()
         client_->registerHere();
         result = client_->publishCard(cardToPublish(), *root_, cardKey_, serving, currentCardIssuedAt());
     }
-    const bool movedOnCard = storeCard(result);
+    const bool movedOnCard = adoptOwnCard(result.cardDer);
     approval_ = {result.approvalPending, result.approvalPending && result.held, false,
         result.registrationMessage};
     if (approval_.pending) {
@@ -2092,7 +2132,7 @@ void Session::registerSelfHosted(const std::string& servedDest)
         client_->registerHere();
         result = client_->publishCard(cardToPublish(), *root_, cardKey_, serving, currentCardIssuedAt());
     }
-    storeCard(result);
+    adoptOwnCard(result.cardDer);
     enrollHere();
 }
 
@@ -2126,8 +2166,7 @@ void Session::takeDeviceList()
         }
         revocation = card.revocation;
         if (card.issuedAt > currentCardIssuedAt()) {
-            cardB64_ = toBase64(list.card);
-            persistMeta();
+            adoptOwnCard(list.card);
         }
     }
     DeviceBook book;
@@ -2153,7 +2192,12 @@ void Session::takeDeviceList()
         revocation.has_value() && revocation->number > held.number ? *revocation : held);
     std::erase_if(sealing, [&book](const auto& entry) { return !book.active(entry.first).has_value(); });
     ownBook_ = std::move(book);
-    ownSealing_ = std::move(sealing);
+    const std::map<std::string, Bytes> sealedBefore = std::exchange(ownSealing_, std::move(sealing));
+    for (const auto& [device, der] : sealedBefore) {
+        if (!ownSealing_.contains(device)) {
+            withdrawSelfDeliveriesTo(device);
+        }
+    }
     ownListing_ = std::move(listing);
     devicesVersion_ = list.version;
     devicesWatch_->hold(list.version);
@@ -2172,8 +2216,15 @@ void Session::takeDeviceList()
 
 void Session::takeDeviceListIfMoved()
 {
-    if (devicesWatch_->moved() && !switchedOff_) {
+    if (!devicesWatch_->moved() || switchedOff_) {
+        return;
+    }
+    try {
         takeDeviceList();
+    } catch (const StorageError&) {
+        throw;
+    } catch (const std::exception& error) {
+        bazarish::log::warn("this account's device list did not come, the one held stands: {}", error.what());
     }
 }
 
@@ -2199,7 +2250,7 @@ bool Session::delegateRouting()
         = client_->sendI2pTransient(i2pTransient_, expires, addressKeys());
     serving.servingSealingKeyDer = servingSealingDer();
     reportConnectProgress(fingerprint(), ConnectMilestone::ePublishingCard);
-    const bool moved = storeCard(client_->publishCard(cardToPublish(), *root_, cardKey_, serving, currentCardIssuedAt()));
+    const bool moved = adoptOwnCard(client_->publishCard(cardToPublish(), *root_, cardKey_, serving, currentCardIssuedAt()).cardDer);
     reportConnectProgress(fingerprint(), ConnectMilestone::eSyncingDevices);
     try {
         syncI2pMasterToSelf();
@@ -2210,18 +2261,23 @@ bool Session::delegateRouting()
     return moved;
 }
 
-bool Session::storeCard(const PublishResult& result)
+bool Session::adoptOwnCard(const Bytes& cardDer)
 {
-    const std::string servingKey
-        = result.servingSealingKeyDer.empty() ? std::string() : toBase64(result.servingSealingKeyDer);
-    const bool held = !myDest_.empty() && !myServingKeyB64_.empty();
-    const bool moved = held && (result.dest != myDest_ || servingKey != myServingKeyB64_);
-    cardB64_ = toBase64(result.cardDer);
-    myDest_ = result.dest;
-    myServingKeyB64_ = servingKey;
+    const std::string heldDest = myDest_;
+    const std::string heldServingKey = myServingKeyB64_;
+    readOwnCard(cardDer);
     persistMeta();
     buildRoutingCarrier();
-    return moved;
+    return !heldDest.empty() && !heldServingKey.empty()
+        && (heldDest != myDest_ || heldServingKey != myServingKeyB64_);
+}
+
+void Session::readOwnCard(const Bytes& cardDer)
+{
+    const ContactCard card = ContactCard::verify(cardDer);
+    cardB64_ = toBase64(cardDer);
+    myDest_ = card.dest;
+    myServingKeyB64_ = card.servingSealingKeyDer.empty() ? std::string() : toBase64(card.servingSealingKeyDer);
 }
 
 AddressKeys Session::addressKeys()
@@ -2400,8 +2456,14 @@ bool Session::adoptI2pMasterFromOwnMailbox(const std::string& wantedHost)
             begin = end;
         }
         for (const MailboxItem& item : held) {
-            std::vector<nlohmann::json> bodies = decodedBody(openItem(item.blob).bytes());
+            std::vector<nlohmann::json> bodies;
             const JsonWipe wipedBodies(bodies);
+            try {
+                bodies = decodedBody(openItem(item.blob).bytes());
+            } catch (const std::exception& error) {
+                log::info("item {} says nothing of this account's address: {}", item.entry.id, error.what());
+                continue;
+            }
             for (const nlohmann::json& body : bodies) {
                 if (body.value("type", std::string()) != "device.i2p-master"
                     || body.value("from", std::string()) != fingerprint()) {
@@ -2726,9 +2788,15 @@ bool Session::newerState(const std::string& slot, const std::int64_t sentAt)
         bazarish::log::info("sync: an older state message than the one applied, ignored");
         return false;
     }
+    // A device whose clock runs ahead does not close the slot to the others until that time comes.
+    noteState(slot, std::min(sentAt, nowMillis()));
+    return true;
+}
+
+void Session::noteState(const std::string& slot, const std::int64_t sentAt)
+{
     stateClock_[slot] = sentAt;
     db_->putText(kStateClockKey, nlohmann::json(stateClock_).dump());
-    return true;
 }
 
 void Session::persistBlocked()
@@ -3191,6 +3259,9 @@ void Session::submitSignedToDevices(const std::vector<std::string>& devices, nlo
     if (!deviceSync_) {
         return;
     }
+    if (const std::optional<std::string> slot = stateSlotOf(wiped.value)) {
+        noteState(*slot, wiped.value.at("sentAt").get<std::int64_t>());
+    }
     signAuthorship(wiped.value, client_->credential(), withCert, fingerprint());
     const SecretBytes plain(encodedBody(wiped.value));
     const std::vector<DeliveryWatch> watches = splitWatch(watch, devices.size());
@@ -3388,7 +3459,6 @@ std::uint64_t Session::deliver(OutboxEntry entry, const DeliveryWatch& watch)
     const std::uint64_t seq = ++outboxNext_;
     db_->put(kOutboxEntryPrefix + std::to_string(seq), outboxEntryBytes(entry));
     const auto [held, added] = outbox_.emplace(seq, std::move(entry));
-    persistOutboxIndex();
     {
         const std::lock_guard<std::mutex> lock(outbound_->mutex);
         if (outbound_->courier) {
@@ -3438,6 +3508,7 @@ Letter Session::letterFor(const std::uint64_t seq, const OutboxEntry& entry) con
     letter.plain = entry.plain;
     letter.kind = entry.kind;
     letter.notAfterMs = entry.terms.notAfterMs;
+    letter.mayHaveLeft = entry.mayHaveLeft;
     if (entry.own) {
         letter.route = kOwnMailboxRoute;
         letter.toDevice = entry.toDevice;
@@ -3555,6 +3626,12 @@ void Session::stopCourier()
     if (outbound_->leases) {
         outbound_->leases->stop();
     }
+    if (outbound_->courier) {
+        outbound_->courier->stop();
+        for (auto& [seq, entry] : outbox_) {
+            entry.mayHaveLeft = outbound_->courier->mayHaveLeft(seq);
+        }
+    }
     outbound_->courier.reset();
     outbound_->leases.reset();
 }
@@ -3569,57 +3646,29 @@ void Session::tellCourier(const std::function<void(OutboundCourier&)>& tell)
 
 void Session::loadOutbox()
 {
-    if (!db_->has(kOutboxIndexKey)) {
-        return;
-    }
-    const nlohmann::json index = db_->document(kOutboxIndexKey);
-    outboxNext_ = index.at("next").get<std::uint64_t>();
-    bool dropped = false;
-    for (const nlohmann::json& queued : index.at("queued")) {
-        const std::uint64_t seq = queued.get<std::uint64_t>();
-        const std::string key = kOutboxEntryPrefix + std::to_string(seq);
-        const std::optional<Bytes> stored = db_->get(key);
-        if (!stored.has_value()) {
-            throw std::runtime_error("the outbox names a letter this profile does not hold");
-        }
-        OutboxEntry entry = outboxEntryFrom(*stored);
+    for (const std::string& row : db_->namesFrom(kOutboxEntryPrefix)) {
+        const std::uint64_t seq = std::stoull(row.substr(kOutboxEntryPrefix.size()));
+        outboxNext_ = std::max(outboxNext_, seq);
+        OutboxEntry entry = outboxEntryFrom(db_->get(row).value());
+        entry.mayHaveLeft = true;
         if (!entry.own && contacts_.count(entry.peer) == 0 && !entry.departed.has_value()) {
             bazarish::log::warn("a {} to a removed contact was withdrawn", entry.kind);
-            db_->erase(key);
-            dropped = true;
+            db_->erase(row);
             continue;
         }
         if (entry.own && !entry.toDevice.empty() && !ownSealing_.contains(entry.toDevice)) {
             bazarish::log::warn("a {} to a revoked device was withdrawn", entry.kind);
-            db_->erase(key);
-            dropped = true;
+            db_->erase(row);
             continue;
         }
         outbox_.emplace(seq, std::move(entry));
     }
-    if (dropped) {
-        persistOutboxIndex();
-    }
-}
-
-void Session::persistOutboxIndex() const
-{
-    if (outbox_.empty()) {
-        db_->erase(kOutboxIndexKey);
-        return;
-    }
-    nlohmann::json queued = nlohmann::json::array();
-    for (const auto& [seq, entry] : outbox_) {
-        queued.push_back(seq);
-    }
-    db_->putDocument(kOutboxIndexKey, {{"next", outboxNext_}, {"queued", queued}});
 }
 
 void Session::eraseOutboxEntry(const std::uint64_t seq)
 {
     outbox_.erase(seq);
     db_->erase(kOutboxEntryPrefix + std::to_string(seq));
-    persistOutboxIndex();
 }
 
 std::optional<std::uint64_t> Session::queuedLetter(const std::string& peerFingerprint,
@@ -3711,17 +3760,15 @@ bool Session::withdrawUndelivered(const std::string& peerFingerprint, const std:
     }
     bool unreachable = true;
     for (const std::uint64_t seq : carrying) {
-        // A letter packed with other messages still has to go.
-        if (outbox_.at(seq).ids.size() != 1) {
+        // A letter packed with other messages, or with our agreement to the contact, still has to go.
+        if (outbox_.at(seq).ids.size() != 1 || outbox_.at(seq).establishes) {
             unreachable = false;
             continue;
         }
-        bool withdrawn = true;
-        tellCourier([seq, &withdrawn](OutboundCourier& courier) {
-            withdrawn = courier.withdrawLetter(seq);
-        });
-        if (!withdrawn) {
-            unreachable = false;
+        Withdrawal withdrawn = outbox_.at(seq).mayHaveLeft ? Withdrawal::eMayHaveArrived : Withdrawal::eUnsent;
+        tellCourier([seq, &withdrawn](OutboundCourier& courier) { withdrawn = courier.withdrawLetter(seq); });
+        unreachable = unreachable && withdrawn == Withdrawal::eUnsent;
+        if (withdrawn == Withdrawal::eInFlight) {
             continue;
         }
         heldWatches_.erase(seq);
@@ -3756,17 +3803,6 @@ bool Session::rewriteUndelivered(const std::string& peerFingerprint, const std::
         || inner.value("id", std::string()) != messageId) {
         return false;
     }
-    const std::uint64_t seq = *carrying;
-    bool withdrawn = true;
-    tellCourier([seq, &withdrawn](OutboundCourier& courier) {
-        withdrawn = courier.withdrawLetter(seq);
-    });
-    if (!withdrawn) {
-        return false;
-    }
-    OutboxEntry entry = std::move(outbox_.at(seq));
-    heldWatches_.erase(seq);
-    eraseOutboxEntry(seq);
     const auto rewrite = [&text, &keyboard](nlohmann::json& message) {
         if (message.value("type", std::string()) != kTypeText) {
             if (text.empty()) {
@@ -3781,6 +3817,9 @@ bool Session::rewriteUndelivered(const std::string& peerFingerprint, const std::
             message["keyboard"] = keyboardToJson(keyboard);
         }
     };
+    const std::uint64_t seq = *carrying;
+    OutboxEntry& held = outbox_.at(seq);
+    OutboxEntry entry = held;
     rewrite(inner);
     inner.erase(kAuthorshipField);
     signForContact(inner, entry.peer);
@@ -3794,7 +3833,21 @@ bool Session::rewriteUndelivered(const std::string& peerFingerprint, const std::
     if (entry.plain.size() + kHybridSealOverheadBytes > kMaxMessagePayloadBytes) {
         throw std::runtime_error("the edited message is too large to send - send it as a file");
     }
-    deliver(std::move(entry), watch);
+    bool unsent = !held.mayHaveLeft;
+    bool carried = false;
+    tellCourier([&](OutboundCourier& courier) {
+        carried = true;
+        unsent = courier.rewriteUnsent(letterFor(seq, entry), loggedWatch(entry, watch));
+    });
+    if (!unsent) {
+        return false;
+    }
+    if (!carried) {
+        heldWatches_[seq] = {watch};
+    }
+    db_->put(kOutboxEntryPrefix + std::to_string(seq), outboxEntryBytes(entry));
+    OPENSSL_cleanse(held.plain.data(), held.plain.size());
+    held = std::move(entry);
     db_->dropOverwritten();
     return true;
 }
@@ -3849,8 +3902,15 @@ void Session::applySettled(const std::uint64_t seq, const DeliveryOutcome& outco
         return;
     }
     const OutboxEntry entry = std::move(found->second);
-    eraseOutboxEntry(seq);
+    outbox_.erase(found);
     heldWatches_.erase(seq);
+    applyOutcome(entry, outcome);
+    // Last: a letter whose consequences were cut short is delivered again, and its recipient's server knows it.
+    db_->erase(kOutboxEntryPrefix + std::to_string(seq));
+}
+
+void Session::applyOutcome(const OutboxEntry& entry, const DeliveryOutcome& outcome)
+{
     if (!outcome.stored) {
         const std::string reason
             = outcome.errorCode.empty() ? outcome.errorMessage : outcome.errorCode;
@@ -4786,12 +4846,12 @@ void Session::takeSeederState(IncomingMessage& message, const nlohmann::json& bo
     const auto known = seeders_.find(message.fromFingerprint);
     message.seederServiceChanged = known == seeders_.end() || known->second.service != state.service;
     message.seedJson = body.dump();
-    // A state tells only the files that changed; the ones kept are those it seeds.
+    // A state tells only the files that changed; the ones kept are those it has said its last word on.
     SeederState kept = state;
     kept.files = known == seeders_.end() ? std::vector<SeedFileState>() : known->second.files;
     for (const SeedFileState& file : state.files) {
         std::erase_if(kept.files, [&](const SeedFileState& held) { return held.infoHash == file.infoHash; });
-        if (file.phase == SeedPhase::eSeeding) {
+        if (isSettled(file.phase)) {
             kept.files.push_back(file);
         }
     }
@@ -5118,7 +5178,7 @@ void Session::replaceOwnAddress()
     DestinationInfo serving
         = client_->sendI2pTransient(i2pTransient_, expires, addressKeys());
     serving.servingSealingKeyDer = servingSealingDer();
-    const bool moved = storeCard(client_->publishCard(cardToPublish(), *root_, cardKey_, serving, currentCardIssuedAt()));
+    const bool moved = adoptOwnCard(client_->publishCard(cardToPublish(), *root_, cardKey_, serving, currentCardIssuedAt()).cardDer);
     try {
         syncI2pMasterToSelf();
     } catch (const std::exception& error) {
@@ -5624,9 +5684,10 @@ namespace {
 // What the caller never received is read again: its items must not stay marked as awaiting an ack.
 class SurfacedUnlessReturned {
 public:
-    SurfacedUnlessReturned(
-        std::set<std::string>& awaitingAck, const std::vector<IncomingMessage>& surfaced)
+    SurfacedUnlessReturned(std::set<std::string>& awaitingAck,
+        std::map<std::string, std::set<LetterKey>>& unrecorded, const std::vector<IncomingMessage>& surfaced)
         : awaitingAck_(awaitingAck)
+        , unrecorded_(unrecorded)
         , surfaced_(surfaced)
         , unwinding_(std::uncaught_exceptions())
     {
@@ -5641,10 +5702,12 @@ public:
         for (const IncomingMessage& message : surfaced_) {
             awaitingAck_.erase(message.pendingId);
         }
+        std::erase_if(unrecorded_, [this](const auto& item) { return !awaitingAck_.contains(item.first); });
     }
 
 private:
     std::set<std::string>& awaitingAck_;
+    std::map<std::string, std::set<LetterKey>>& unrecorded_;
     const std::vector<IncomingMessage>& surfaced_;
     const int unwinding_;
 };
@@ -5681,7 +5744,7 @@ std::vector<IncomingMessage> Session::sync(bool autoAckSurfaced, const std::size
         return taken;
     }
     std::vector<IncomingMessage> result;
-    const SurfacedUnlessReturned unreturned(awaitingAck_, result);
+    const SurfacedUnlessReturned unreturned(awaitingAck_, unrecordedLetters_, result);
     for (std::size_t begin = 0; begin < taking.size();) {
         const std::size_t end = fetchBatchEnd(taking, begin);
         std::vector<MailboxItem> fetched;
@@ -5722,14 +5785,13 @@ std::vector<IncomingMessage> Session::takeIn(
     std::vector<MailboxItem> items, const bool autoAckSurfaced)
 {
     std::vector<IncomingMessage> result;
-    const SurfacedUnlessReturned unreturned(awaitingAck_, result);
+    const SurfacedUnlessReturned unreturned(awaitingAck_, unrecordedLetters_, result);
     std::set<std::string> establishedPeers;
     std::set<std::string> reaskedPeers;
     std::set<std::string> heardFrom;
     std::set<std::string> wroteToUs;
     std::set<std::string> movedPeers;
     std::set<std::string> askedToKnow;
-    std::set<LetterKey> lettersTaken;
     bool ownListTaken = false;
     const log::Slow timedItems(
         "taking in " + std::to_string(items.size()) + " mailbox item(s)", kSlowStretch);
@@ -5761,6 +5823,7 @@ std::vector<IncomingMessage> Session::takeIn(
             std::vector<IncomingMessage> surfaced;
             std::set<std::string> unreadFrom;
             std::string keepFor;
+            KeptCause keptCause = KeptCause::eContactDevice;
             for (nlohmann::json& body : bodies) {
                 std::string verifiedFrom;
                 try {
@@ -5822,11 +5885,12 @@ std::vector<IncomingMessage> Session::takeIn(
                             continue;
                         }
                         const LetterKey letter{claimed, author.device, body.value("id", std::string())};
-                        if (db_->letterTaken(letter) || !lettersTaken.insert(letter).second) {
+                        if (letterTaken(letter)) {
                             bazarish::log::info("sync: a letter taken before came again, dropped");
                             noteWire(false, "letter taken before", "dropped", {});
                             continue;
                         }
+                        unrecordedLetters_[entry.id].insert(letter);
                         authorDevice = author.device;
                         byPrimary = author.role == DeviceRole::ePrimary;
                         verifiedFrom = claimed;
@@ -5901,19 +5965,25 @@ std::vector<IncomingMessage> Session::takeIn(
                     if (!fromOurselves && !message.sentByUs && known && !asking
                         && !sender->second.issuedToThem
                         && !bootstrapQueued(message.fromFingerprint)) {
+                        if (&body == &bodies.front() && mayKeepForAgreement()) {
+                            keepFor = message.fromFingerprint;
+                            keptCause = KeptCause::eAgreement;
+                            break;
+                        }
                         bazarish::log::info("sync: {} from {}, whose request is not agreed to, dropped",
                             type, bazarish::log::redact(message.fromFingerprint));
                         noteWire(false, type + " from an unanswered request", "dropped", {});
                         continue;
                     }
 
-                    if (body.contains("bootstrap")) {
+                    if (asking || body.contains("bootstrap")) {
+                        Bootstrap offeredRouting = bootstrapFrom(body.at("bootstrap"));
                         Contact& peer = contacts_[message.fromFingerprint];
                         if (newerState(kRoutingSlotPrefix + message.fromFingerprint, message.sentAt)) {
                             if (!introducedCert.empty()) {
                                 peer.devices.take({introducedCert}, std::nullopt);
                             }
-                            applyBootstrap(peer, body.at("bootstrap"), byPrimary, epochClock_());
+                            applyBootstrap(peer, std::move(offeredRouting), byPrimary, epochClock_());
                             tellCourier([&](OutboundCourier& courier) {
                                 courier.rekey(message.fromFingerprint, peer.epochs);
                             });
@@ -6142,7 +6212,7 @@ std::vector<IncomingMessage> Session::takeIn(
                         }
                     } else if (type == "device.contacts") {
                         message.contentType = type;
-                        if (body.contains("contacts") && newerState(type, message.sentAt)) {
+                        if (body.contains("contacts") && newerState(type + ":" + message.fromDevice, message.sentAt)) {
                             applyContactBook(body.at("contacts"));
                         }
                     } else if (type == "device.i2p-master-request") {
@@ -6197,6 +6267,7 @@ std::vector<IncomingMessage> Session::takeIn(
                                         replaceI2pMaster(master, sealingPem);
                                         noteI2pMasterAt(sentAt);
                                         log::info("this account's address is now {}", offered);
+                                        takeDeviceList();
                                     } else {
                                         log::info("ignoring an address another device sent: the "
                                                   "server does not serve it");
@@ -6232,14 +6303,16 @@ std::vector<IncomingMessage> Session::takeIn(
                         if (message.fromFingerprint == fingerprint()) {
                             const std::string text = body.value("status", std::string());
                             if (acceptableStatus(text)) {
-                                storeOwnStatus(text);
+                                if (newerState(type, message.sentAt)) {
+                                    storeOwnStatus(text);
+                                }
                             } else {
                                 bazarish::log::warn("own status from another device ignored");
                             }
                         }
                     } else if (type == "device.avatar") {
-                        message.contentType = type;
-                        if (message.fromFingerprint == fingerprint()) {
+                        if (message.fromFingerprint == fingerprint() && newerState(type, message.sentAt)) {
+                            message.contentType = type;
                             try {
                                 const nlohmann::json& av = body.at("avatar");
                                 const nlohmann::json::binary_t& raw = av.at("data").get_binary();
@@ -6257,15 +6330,18 @@ std::vector<IncomingMessage> Session::takeIn(
                         message.contentType = type;
                         if (message.fromFingerprint == fingerprint()) {
                             const auto named = contacts_.find(body.value("peer", std::string()));
-                            if (named != contacts_.end()) {
+                            if (named != contacts_.end()
+                                && newerState(type + ":" + named->first, message.sentAt)) {
                                 named->second.displayName
                                     = safeContactName(body.value("name", std::string()));
                             }
                         }
                     } else if (type == "device.chat-pin") {
-                        message.contentType = type;
-                        if (message.fromFingerprint == fingerprint()) {
-                            message.refId = body.value("peer", std::string());
+                        const std::string pinned = body.value("peer", std::string());
+                        if (message.fromFingerprint == fingerprint()
+                            && newerState(type + ":" + pinned, message.sentAt)) {
+                            message.contentType = type;
+                            message.refId = pinned;
                             message.text
                                 = body.value("pinned", false) ? std::string("1") : std::string("0");
                         }
@@ -6284,7 +6360,8 @@ std::vector<IncomingMessage> Session::takeIn(
                         if (message.fromFingerprint == fingerprint()) {
                             message.contentType = type;
                             const std::string name = body.value("name", std::string());
-                            if (!name.empty() && name.size() <= kMaxAccountNameBytes && name != name_) {
+                            if (!name.empty() && name.size() <= kMaxAccountNameBytes && name != name_
+                                && newerState(type, message.sentAt)) {
                                 name_ = name;
                                 client_->setAccountLabel(accountLabel());
                                 persistMeta();
@@ -6350,7 +6427,6 @@ std::vector<IncomingMessage> Session::takeIn(
                             message.contentType = type;
                             message.refId = body.value("peer", std::string());
                             const bool blocked = body.value("blocked", false);
-                            message.text = blocked ? std::string("1") : std::string("0");
                             if (!message.refId.empty()
                                 && newerState(type + ":" + message.refId, message.sentAt)) {
                                 if (blocked) {
@@ -6360,6 +6436,7 @@ std::vector<IncomingMessage> Session::takeIn(
                                 }
                                 persistBlocked();
                             }
+                            message.text = isBlocked(message.refId) ? std::string("1") : std::string("0");
                         }
                     } else if (type == "device.contact-accepted") {
                         if (message.fromFingerprint == fingerprint()) {
@@ -6520,7 +6597,8 @@ std::vector<IncomingMessage> Session::takeIn(
                 }
             }
             if (!keepFor.empty()) {
-                if (keepItem({entry, blob}, KeptCause::eContactDevice, keepFor)) {
+                if (keepItem({entry, blob}, keptCause, keepFor)) {
+                    unrecordedLetters_.erase(entry.id);
                     continue;
                 }
                 unreadFrom.insert(keepFor);
@@ -6547,9 +6625,7 @@ std::vector<IncomingMessage> Session::takeIn(
         }
     }
     persistContacts();
-    const std::int64_t takenAt = nowMillis();
-    db_->keepLetters(lettersTaken, takenAt);
-    db_->forgetLettersBefore(takenAt - kLetterMemoryMs);
+    db_->forgetLettersBefore(nowMillis() - kLetterMemoryMs);
 
     for (const std::string& peer : reaskedPeers) {
         try {
@@ -6596,6 +6672,7 @@ std::vector<IncomingMessage> Session::takeIn(
     }
 
     retryPendingRevokes();
+    askForMissingEpochKeys();
     if (std::find(contactsAskedBy_.begin(), contactsAskedBy_.end(), deviceId())
         == contactsAskedBy_.end()) {
         contactsAskedBy_.push_back(deviceId());
@@ -6619,10 +6696,46 @@ std::vector<IncomingMessage> Session::takeIn(
     return result;
 }
 
+bool Session::letterTaken(const LetterKey& letter) const
+{
+    return std::any_of(unrecordedLetters_.begin(), unrecordedLetters_.end(),
+               [&letter](const auto& item) { return item.second.contains(letter); })
+        || db_->letterTaken(letter);
+}
+
+void Session::recordLetters(const std::string& pendingId)
+{
+    const auto taken = unrecordedLetters_.find(pendingId);
+    if (taken == unrecordedLetters_.end()) {
+        return;
+    }
+    db_->keepLetters(taken->second, nowMillis());
+    unrecordedLetters_.erase(taken);
+}
+
 void Session::ackPending(const std::string& pendingId)
 {
+    recordLetters(pendingId);
     forgetPending(pendingId);
     releasePending({pendingId});
+}
+
+void Session::askForMissingEpochKeys()
+{
+    const bool waitsForKey = std::any_of(kept_.begin(), kept_.end(),
+        [](const auto& item) { return item.second.cause == KeptCause::eEpochKey; });
+    const PresenceDay today = presenceDayOf(epochClock_());
+    if ((!waitsForKey && (createsEpochs() || ring_->holds(currentEpoch()))) || epochKeysAskedDay_ == today) {
+        return;
+    }
+    epochKeysAskedDay_ = today;
+    try {
+        askDevicesForContacts();
+    } catch (const StorageError&) {
+        throw;
+    } catch (const std::exception& error) {
+        bazarish::log::warn("sync: could not ask for the epoch keys this device misses: {}", error.what());
+    }
 }
 
 void Session::onServerAnswered(std::function<void()> tell)
@@ -6684,10 +6797,42 @@ bool Session::keepItem(const MailboxItem& item, const KeptCause cause, const std
     if (!keptMail_->keep(item.entry.id)) {
         return false;
     }
-    bazarish::log::info("sync: item {} is kept until {} arrives", item.entry.id,
-        cause == KeptCause::eEpochKey ? "its epoch key" : "its author's device");
+    bazarish::log::info("sync: item {} is kept until {} arrives", item.entry.id, keptUntil(cause));
     kept_.insert_or_assign(item.entry.id, KeptItem{item, cause, waitsOn});
     return true;
+}
+
+bool Session::mayKeepForAgreement() const
+{
+    return !siblingDevices().empty()
+        && std::count_if(kept_.begin(), kept_.end(),
+               [](const auto& item) { return item.second.cause == KeptCause::eAgreement; })
+        < kMaxKeptForAgreement;
+}
+
+std::string Session::keptUntil(const KeptCause cause)
+{
+    switch (cause) {
+    case KeptCause::eEpochKey:
+        return "its epoch key";
+    case KeptCause::eContactDevice:
+        return "its author's device";
+    case KeptCause::eAgreement:
+        return "word that its author's request was agreed to";
+    }
+    throw std::logic_error("a cause to keep an item without a name");
+}
+
+bool Session::keptIsReady(const KeptItem& kept, const bool ownKeys, const std::set<std::string>& devicesFor) const
+{
+    if (kept.cause == KeptCause::eEpochKey) {
+        return ownKeys && !awaitsOwnEpochKey(fromHex(kept.waitsOn));
+    }
+    if (kept.cause == KeptCause::eContactDevice) {
+        return devicesFor.contains(kept.waitsOn);
+    }
+    const auto author = contacts_.find(kept.waitsOn);
+    return author == contacts_.end() || author->second.issuedToThem || bootstrapQueued(kept.waitsOn);
 }
 
 bool Session::appendReadyKept(std::vector<MailboxItem>& items)
@@ -6697,10 +6842,7 @@ bool Session::appendReadyKept(std::vector<MailboxItem>& items)
     bool added = false;
     for (auto held = kept_.begin(); held != kept_.end();) {
         const KeptItem& kept = held->second;
-        const bool ready = kept.cause == KeptCause::eEpochKey
-            ? ownKeys && !awaitsOwnEpochKey(fromHex(kept.waitsOn))
-            : devicesFor.contains(kept.waitsOn);
-        if (!ready) {
+        if (!keptIsReady(kept, ownKeys, devicesFor)) {
             ++held;
             continue;
         }
@@ -6717,6 +6859,7 @@ void Session::releaseItem(const std::string& pendingId)
     if (pendingId.empty()) {
         return;
     }
+    recordLetters(pendingId);
     awaitingAck_.insert(pendingId);
     if (!ackSink_) {
         owedAcks_.push_back(pendingId);
@@ -7036,6 +7179,9 @@ nlohmann::json Session::contactBookEntry(
         entry["avatarMime"] = contact.avatarMime;
     }
     entry["status"] = contact.status;
+    if (const auto seeder = seeders_.find(peerFingerprint); seeder != seeders_.end()) {
+        entry["seeder"] = seederStateToJson(seeder->second);
+    }
     return entry;
 }
 
@@ -7141,6 +7287,10 @@ void Session::applyContactBook(const nlohmann::json& entries)
             if (entry.value("blocked", false)) {
                 blocked_.insert(peerFingerprint);
             }
+        }
+        if (entry.contains("seeder") && !seeders_.contains(peerFingerprint)) {
+            seeders_[peerFingerprint] = seederStateFromJson(entry.at("seeder"));
+            persistSeeders();
         }
         if (contact.status.empty()) {
             if (const std::string status = entry.value("status", std::string());
@@ -7579,7 +7729,12 @@ bool Session::republishCardIfStale()
     try {
         refreshOwnCard();
         bazarish::log::info("the card names this account's current keys and revocation now");
+        if (held.revocation != ownBook_.revocation()) {
+            announceNewRouting();
+        }
         return true;
+    } catch (const StorageError&) {
+        throw;
     } catch (const std::exception& error) {
         bazarish::log::warn("the card was not republished: {}", error.what());
         cardRetryAt_ = epochClock_() + kCardRepublishRetrySeconds;
@@ -7935,8 +8090,7 @@ void Session::revokeDevices(const std::vector<std::string>& devices)
         number, current);
     sendRingToDevices(made, siblingDevices());
     if (!cardB64_.empty()) {
-        refreshOwnCard();
-        announceNewRouting();
+        cardMayBeStale_ = !republishCardIfStale();
     }
 }
 
@@ -8123,7 +8277,6 @@ void Session::syncServers(const nlohmann::json& servers)
 {
     requirePrimary("manage an own server");
     checkServers(servers);
-    static_cast<void>(newerState(kTypeDeviceServers, nowMillis()));
     sendSelf({
         {"type", kTypeDeviceServers},
         {"servers", servers},
@@ -8478,8 +8631,9 @@ bool Session::refreshOwnCard()
     if (cardB64_.empty()) {
         throw std::runtime_error("not registered: nothing to refresh");
     }
-    return storeCard(
-        client_->publishCard(cardToPublish(), *root_, cardKey_, servedOrOwnDestination(), currentCardIssuedAt()));
+    return adoptOwnCard(
+        client_->publishCard(cardToPublish(), *root_, cardKey_, servedOrOwnDestination(), currentCardIssuedAt())
+            .cardDer);
 }
 
 DestinationInfo Session::servedOrOwnDestination()

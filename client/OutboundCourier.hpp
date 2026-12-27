@@ -39,8 +39,6 @@ public:
 
 inline constexpr int kDeliveryDialSeconds = 15;
 inline constexpr int kReplyGraceSeconds = 30;
-// The slowest a delivery stream is still expected to move; a big payload gets this much longer.
-inline constexpr std::size_t kSlowestDeliveryBytesPerSecond = 8 * 1024;
 inline constexpr std::chrono::seconds kClosedRouteRecheck{30};
 
 inline constexpr char kPhasePreparing[] = "preparing";
@@ -66,6 +64,8 @@ struct CourierTimings {
     // The epoch a letter is sealed to is the one current by this clock at each attempt.
     UtcClock utcNow = systemUtcSeconds;
 };
+
+enum class Withdrawal { eUnsent, eMayHaveArrived, eInFlight };
 
 enum class NotStored { eRefused, eWithdrawn, eExpired, eNotSealed };
 
@@ -106,6 +106,7 @@ struct Letter {
     std::string kind;
     // UTC milliseconds; zero for a letter that stays current.
     std::int64_t notAfterMs = 0;
+    bool mayHaveLeft = false;
 };
 
 class OutboundCourier {
@@ -150,8 +151,9 @@ public:
     void rekey(const std::string& mailbox, const std::vector<EpochPublic>& epochs);
     void exchanged(const std::string& mailbox, std::int64_t utcSeconds);
     void withdraw(const std::string& mailbox);
-    // False when the letter has left and may arrive; a withdrawn one tells its watches nothing.
-    bool withdrawLetter(std::uint64_t seq);
+    Withdrawal withdrawLetter(std::uint64_t seq);
+    bool rewriteUnsent(Letter letter, DeliveryWatch watch);
+    bool mayHaveLeft(std::uint64_t seq) const;
     // What is still on its way is not reported: the outbox keeps it.
     void stop();
 
@@ -164,6 +166,7 @@ private:
         bool inFlight = false;
         bool withdrawn = false;
         bool keyless = false;
+        int broken = 0;
     };
 
     struct Gate {
@@ -227,7 +230,7 @@ private:
     const Links links_;
     const SettledFn settled_;
     const CourierTimings timings_;
-    std::mutex mutex_;
+    mutable std::mutex mutex_;
     std::condition_variable cv_;
     std::map<std::uint64_t, Held> letters_;
     std::map<std::uint64_t, Outcome> settledOutcomes_;

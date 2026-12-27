@@ -34,7 +34,6 @@ constexpr std::uint16_t kAnnouncedPort = 6881;
 constexpr std::chrono::seconds kDialTimeout{90};
 constexpr std::chrono::seconds kReadTimeout{120};
 constexpr std::size_t kMaxAnswerBytes = 16 * 1024 * 1024;
-// The map and its list, then a list of account, seq and hash for each record.
 constexpr std::size_t kMaxIdsValues = 2 + 4 * kCatalogMaxRecords;
 constexpr std::size_t kMaxTrackerAnswerBytes = 64 * 1024;
 constexpr int kStatusOk = 200;

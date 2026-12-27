@@ -22,6 +22,8 @@ enum class SeederService { ePending, eActive, eSuspended };
 
 enum class SeedPhase { eConnecting, eFetching, eSeeding, ePaused, eTooLarge, eRefused, eEvicted, eNoRoom };
 
+bool isSettled(SeedPhase phase);
+
 struct SeedFileState {
     std::string infoHash;
     SeedPhase phase = SeedPhase::eConnecting;

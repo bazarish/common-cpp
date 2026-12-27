@@ -2,6 +2,7 @@
 #pragma once
 
 #include "KeyedDatabase.hpp"
+#include "LetterKey.hpp"
 
 #include <bazarish/Bytes.hpp>
 
@@ -12,12 +13,9 @@
 #include <optional>
 #include <set>
 #include <string>
-#include <tuple>
+#include <vector>
 
 namespace bazarish::client {
-
-// A signed letter as its author named it: account, device, id.
-using LetterKey = std::tuple<std::string, std::string, std::string>;
 
 class AccountDb {
 public:
@@ -32,6 +30,7 @@ public:
     void putDocument(const std::string& name, const nlohmann::json& value);
     void erase(const std::string& name);
     bool has(const std::string& name) const;
+    std::vector<std::string> namesFrom(const std::string& prefix) const;
     // Old versions of overwritten rows wait in the write-ahead log until it is emptied.
     void dropOverwritten();
 

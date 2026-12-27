@@ -96,6 +96,18 @@ bool AccountDb::has(const std::string& name) const
     return get(name).has_value();
 }
 
+std::vector<std::string> AccountDb::namesFrom(const std::string& prefix) const
+{
+    Statement statement(db_, "SELECT name FROM state WHERE substr(name, 1, ?) = ?");
+    statement.bind(1, static_cast<std::int64_t>(prefix.size()));
+    statement.bind(2, prefix);
+    std::vector<std::string> names;
+    while (statement.step()) {
+        names.push_back(statement.text(0));
+    }
+    return names;
+}
+
 bool AccountDb::letterTaken(const LetterKey& letter) const
 {
     Statement statement(db_, "SELECT 1 FROM letters WHERE account = ? AND device = ? AND id = ?");

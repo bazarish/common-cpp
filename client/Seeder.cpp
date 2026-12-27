@@ -155,6 +155,11 @@ SeedRequest seedRequestFromJson(const nlohmann::json& json)
     return request;
 }
 
+bool isSettled(const SeedPhase phase)
+{
+    return phase != SeedPhase::eConnecting && phase != SeedPhase::eFetching;
+}
+
 nlohmann::json seedCopyToJson(const SeedCopy& copy)
 {
     return {
