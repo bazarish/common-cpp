@@ -2,6 +2,7 @@
 #include "AudioCodec.hpp"
 #include "AudioDoubles.hpp"
 #include "CallMedia.hpp"
+#include "FakeGateway.hpp"
 
 #include <bazarish/Bytes.hpp>
 #include <bazarish/Crypto.hpp>
@@ -227,11 +228,43 @@ std::vector<std::uint8_t> callPacket(
 constexpr int kWaitMs = 10000;
 constexpr int kPollMs = 10;
 
+void testMediaBreaksWithItsDestination()
+{
+    http::Server server(http::Server::Options{});
+    test::FakeGateway fake;
+    i2p::RouterConfig config;
+    config.backend = i2p::Backend::eGateway;
+    config.gatewayHost = "127.0.0.1";
+    config.gatewayPort = fake.start(server);
+    config.gatewayPath = test::kFakeGatewayPath;
+    config.gatewayFingerprint = fake.fingerprint();
+    config.gatewayTls = false;
+    i2p::Router router(config);
+    router.start();
+    i2p::EndpointConfig shape;
+    shape.traffic = i2p::Traffic::eRaw;
+    shape.realtime = true;
+    const std::shared_ptr<i2p::Endpoint> endpoint = router.createEndpoint(shape);
+    I2pCallTransport transport(*endpoint, test::kFakeGatewayHost);
+    CallMedia media(transport, std::make_unique<SineAudioSource>(), std::make_unique<CapturingAudioSink>(),
+        Bytes(kAeadKeyBytes, 0x5c), CallRole::eCaller);
+    media.start();
+    CHECK(!media.broken());
+
+    fake.dropSockets();
+    CHECK(testutil::waitFor([&endpoint]() { return endpoint->lost(); }));
+    CHECK(testutil::waitFor([&media]() { return media.broken(); }, std::chrono::milliseconds(kWaitMs)));
+    media.stop();
+    router.stop();
+    server.stop();
+}
+
 }  // namespace
 
 int main()
 try {
     testVoiceNormalization();
+    testMediaBreaksWithItsDestination();
     {
         SineAudioSource source(440.0);
         source.start();

@@ -76,7 +76,11 @@ void I2pCallTransport::sendDatagram(const ByteView data)
 
 std::vector<std::uint8_t> I2pCallTransport::receiveDatagram(const int timeoutMs)
 {
-    return endpoint_.receiveRawDatagram(std::chrono::milliseconds(timeoutMs));
+    std::vector<std::uint8_t> packet = endpoint_.receiveRawDatagram(std::chrono::milliseconds(timeoutMs));
+    if (packet.empty() && endpoint_.lost()) {
+        throw std::runtime_error("the call's destination is gone");
+    }
+    return packet;
 }
 
 CallMedia::CallMedia(CallTransport& transport, std::unique_ptr<AudioSource> audioSource,
