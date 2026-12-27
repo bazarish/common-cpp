@@ -131,3 +131,9 @@ file here.
   netdb accepted. Upstream also counts those it rejected as expired or unusable, so an
   archive older than 27 hours ends the reseed with no router known and the other servers
   are never asked. Drop this patch if/when upstream counts them so.
+- `0013-libi2pd-pending-transport-weak.patch` - `Transports::SendMessages` gives a future of a
+  weak pointer to the session it took. A tunnel that sent once keeps that future until it sends
+  again, and with a strong pointer in it the session too: past `Transports::Stop`, which deletes
+  the SSU2 and NTCP2 servers the session's timers and sockets belong to, so the tunnel's end was
+  a use-after-free (ASan, 2026-12-27, at process exit). Drop this patch if/when upstream holds
+  it weakly.
