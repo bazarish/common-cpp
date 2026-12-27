@@ -111,6 +111,23 @@ public:
         }
     }
 
+    void repeatBuilding()
+    {
+        std::shared_ptr<gateway::ChannelSocket> control;
+        std::vector<std::uint32_t> held;
+        {
+            const std::lock_guard<std::mutex> lock(mutex_);
+            control = control_.lock();
+            held = building_;
+        }
+        if (control == nullptr) {
+            throw std::logic_error("no control socket to repeat the status on");
+        }
+        for (const std::uint32_t ref : held) {
+            control->send(endpointStatus(ref, false));
+        }
+    }
+
     std::size_t socketsOpened()
     {
         const std::lock_guard<std::mutex> lock(mutex_);
@@ -443,6 +460,11 @@ private:
             socket->send(refusing ? gateway::encodeJson(FrameType::eError, frame.ref,
                                         {{"message", "no lease set found"}})
                                   : gateway::encode(FrameType::eStreamOpened, frame.ref));
+            return;
+        }
+        if (frame.type == FrameType::eEndpointStop) {
+            const std::lock_guard<std::mutex> lock(mutex_);
+            std::erase(building_, frame.ref);
             return;
         }
         if (frame.type == FrameType::eStreamData) {

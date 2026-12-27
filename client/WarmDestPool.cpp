@@ -32,6 +32,7 @@ void WarmDestPool::stop()
 std::shared_ptr<bazarish::i2p::Endpoint> WarmDestPool::acquire(const bazarish::i2p::Privacy privacy)
 {
     std::shared_ptr<bazarish::i2p::Endpoint> dest;
+    std::vector<Warm> unfit;
     {
         const std::lock_guard<std::mutex> lock(mutex_);
         while (!ready_.empty()) {
@@ -41,6 +42,7 @@ std::shared_ptr<bazarish::i2p::Endpoint> WarmDestPool::acquire(const bazarish::i
                 dest = std::move(warm.endpoint);
                 break;
             }
+            unfit.push_back(std::move(warm));
         }
         refillWanted_ = true;
     }
@@ -50,9 +52,10 @@ std::shared_ptr<bazarish::i2p::Endpoint> WarmDestPool::acquire(const bazarish::i
 
 void WarmDestPool::flush()
 {
+    std::deque<Warm> flushed;
     {
         const std::lock_guard<std::mutex> lock(mutex_);
-        ready_.clear();
+        flushed.swap(ready_);
         ++generation_;
         refillWanted_ = true;
     }
@@ -145,14 +148,18 @@ void WarmDestPool::warmerLoop(const std::stop_token& stop)
             return item.generation != generation;
         });
         unwanted.clear();
+        // Dropped with the lock released: a watch waits out its listener, which takes the lock.
+        std::vector<Building> surplus;
         {
             const std::lock_guard<std::mutex> lock(mutex_);
             while (!building.empty() && ready_.size() + building.size() > size_) {
+                surplus.push_back(std::move(building.back()));
                 building.pop_back();
             }
             const std::size_t have = ready_.size() + building.size();
             toCreate = wanted_ && !failure_.has_value() && size_ > have ? size_ - have : 0;
         }
+        surplus.clear();
 
         for (std::size_t i = 0; i < toCreate && !stop.stop_requested(); ++i) {
             try {
