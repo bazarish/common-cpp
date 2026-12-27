@@ -9,11 +9,16 @@
 #include "bazarish/PlainText.hpp"
 #include "bazarish/RegistryCbor.hpp"
 #include "bazarish/RegistryCodec.hpp"
+#include "bazarish/StopWake.hpp"
 #include "bazarish/Trackers.hpp"
 
 #include <algorithm>
 #include <bitset>
+#include <condition_variable>
+#include <mutex>
 #include <stdexcept>
+#include <stop_token>
+#include <thread>
 
 namespace bazarish::catalog {
 
@@ -501,6 +506,26 @@ std::vector<Tracker> trackers()
 
 namespace {
 
+class ExchangeDeadline {
+public:
+    ExchangeDeadline(i2p::Stream& stream, const std::chrono::seconds limit)
+        : watch_([&stream, limit](const std::stop_token& stop) {
+            std::mutex mutex;
+            std::condition_variable_any done;
+            const StopWake wake(stop, mutex, done);
+            std::unique_lock<std::mutex> lock(mutex);
+            if (!done.wait_for(lock, stop, limit, [&stop]() { return stop.stop_requested(); })) {
+                log::info("catalog: an exchange took longer than {} s and was ended", limit.count());
+                stream.close();
+            }
+        })
+    {
+    }
+
+private:
+    std::jthread watch_;
+};
+
 std::vector<std::string> askTracker(i2p::Endpoint& endpoint, const Tracker& tracker, const std::string_view event,
     const Bytes& peerId, const std::string_view ownBase64)
 {
@@ -509,6 +534,7 @@ std::vector<std::string> askTracker(i2p::Endpoint& endpoint, const Tracker& trac
         throw std::runtime_error("the tracker's lease set was not found");
     }
     stream->setReadTimeout(kReadTimeout);
+    const ExchangeDeadline deadline(*stream, kExchangeTimeout);
     const std::string request = buildI2pHttpRequest(
         "GET", tracker.host, announceTarget(tracker.path, catalogHash(), peerId, event, ownBase64), {}, 0);
     stream->writeAll(viewOf(request));
@@ -532,9 +558,10 @@ std::vector<std::string> peekTracker(i2p::Endpoint& endpoint, const Tracker& tra
     return askTracker(endpoint, tracker, "", randomBytes(kInfoHashBytes), {});
 }
 
-peer::RawAsk rawAskOver(std::shared_ptr<i2p::Endpoint> endpoint, AskWatch watch)
+peer::RawAsk rawAskOver(
+    std::shared_ptr<i2p::Endpoint> endpoint, AskWatch watch, const std::chrono::seconds exchangeTimeout)
 {
-    return [endpoint = std::move(endpoint), watch = std::move(watch)](const std::string& host, const std::string& method, const std::string& path,
+    return [endpoint = std::move(endpoint), watch = std::move(watch), exchangeTimeout](const std::string& host, const std::string& method, const std::string& path,
                const Bytes& body) -> std::optional<Bytes> {
         const auto tell = [&watch, &host](const AskStep step) {
             if (watch) {
@@ -549,6 +576,7 @@ peer::RawAsk rawAskOver(std::shared_ptr<i2p::Endpoint> endpoint, AskWatch watch)
                 return std::nullopt;
             }
             stream->setReadTimeout(kReadTimeout);
+            const ExchangeDeadline deadline(*stream, exchangeTimeout);
             const std::string head = buildI2pHttpRequest(method, host, path, {}, body.size());
             stream->writeAll(viewOf(head));
             if (!body.empty()) {

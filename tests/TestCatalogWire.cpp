@@ -5,9 +5,12 @@
 #include "bazarish/I2pAddress.hpp"
 #include "bazarish/Trackers.hpp"
 
+#include "FakeGateway.hpp"
 #include "TestUtil.hpp"
 
+#include <chrono>
 #include <string>
+#include <thread>
 
 using namespace bazarish;
 using namespace bazarish::catalog;
@@ -16,6 +19,9 @@ namespace {
 
 constexpr std::size_t kHashBytes = 32;
 constexpr std::uint64_t kSeq = 4;
+constexpr std::chrono::seconds kShortExchange{2};
+constexpr std::chrono::seconds kEndedWithin{3};
+constexpr std::chrono::milliseconds kDripEvery{100};
 constexpr std::uint64_t kAge = 1'900'000'000;
 
 std::string text(const Bytes& bytes)
@@ -136,6 +142,38 @@ void checkQueryTerms()
     CHECK(queryTerms("aa bb cc dd ee ff gg hh").size() == kQueryMaxTerms);
 }
 
+void checkSlowAnswer()
+{
+    http::Server server(http::Server::Options{});
+    test::FakeGateway fake;
+    fake.answerStreams();
+    i2p::RouterConfig config;
+    config.backend = i2p::Backend::eGateway;
+    config.gatewayHost = "127.0.0.1";
+    config.gatewayPort = fake.start(server);
+    config.gatewayPath = test::kFakeGatewayPath;
+    config.gatewayFingerprint = fake.fingerprint();
+    config.gatewayTls = false;
+    i2p::Router router(config);
+    router.start();
+    i2p::EndpointConfig asking;
+    asking.published = false;
+    const peer::RawAsk ask = rawAskOver(router.createEndpoint(asking), {}, kShortExchange);
+    {
+        const std::jthread drip([&fake](const std::stop_token& stop) {
+            while (!stop.stop_requested()) {
+                fake.sayToStreams(bytes("H"));
+                std::this_thread::sleep_for(kDripEvery);
+            }
+        });
+        const auto asked = std::chrono::steady_clock::now();
+        CHECK(!ask(test::kFakeGatewayHost, "GET", kSummaryPath, {}).has_value());
+        CHECK(std::chrono::steady_clock::now() - asked < kShortExchange + kEndedWithin);
+    }
+    router.stop();
+    server.stop();
+}
+
 }  // namespace
 
 int main()
@@ -145,6 +183,7 @@ try {
     checkAnnounceTarget();
     checkRoundTrips();
     checkQueryTerms();
+    checkSlowAnswer();
     return 0;
 } catch (...) {
     return testutil::failed();

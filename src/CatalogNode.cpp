@@ -208,6 +208,7 @@ void CatalogNode::stop()
     if (worker_.joinable()) {
         worker_.request_stop();
         wake_.notify_all();
+        endpoint_->stop();
         worker_.join();
     }
     if (front_.has_value()) {

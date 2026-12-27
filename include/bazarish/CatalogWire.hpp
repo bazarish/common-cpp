@@ -141,6 +141,9 @@ std::vector<std::string> peekTracker(i2p::Endpoint& endpoint, const Tracker& tra
 enum class AskStep { eConnecting, eWaiting };
 using AskWatch = std::function<void(AskStep step, const std::string& host)>;
 
-peer::RawAsk rawAskOver(std::shared_ptr<i2p::Endpoint> endpoint, AskWatch watch = {});
+inline constexpr std::chrono::seconds kExchangeTimeout{600};
+
+peer::RawAsk rawAskOver(std::shared_ptr<i2p::Endpoint> endpoint, AskWatch watch = {},
+    std::chrono::seconds exchangeTimeout = kExchangeTimeout);
 
 }  // namespace bazarish::catalog

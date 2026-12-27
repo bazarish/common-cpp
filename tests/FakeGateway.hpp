@@ -212,6 +212,18 @@ public:
         streamReply_ = StreamReply{std::move(reply), end};
     }
 
+    void sayToStreams(const Bytes& data)
+    {
+        std::vector<std::pair<std::shared_ptr<http::Socket>, std::uint32_t>> opened;
+        {
+            const std::lock_guard<std::mutex> lock(mutex_);
+            opened = streams_;
+        }
+        for (const auto& [socket, stream] : opened) {
+            socket->send(gateway::encode(gateway::FrameType::eStreamData, stream, data));
+        }
+    }
+
     void resetStreams() { endStreams(gateway::FrameType::eStreamReset); }
 
     void closeStreams() { endStreams(gateway::FrameType::eStreamClose); }
