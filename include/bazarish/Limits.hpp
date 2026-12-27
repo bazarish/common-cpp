@@ -62,6 +62,7 @@ inline constexpr std::size_t kMaxAckIdsPerRequest = 256;
 inline constexpr std::size_t kMaxDeferredMailItems = 32;
 
 inline constexpr std::size_t kMaxRequestBodyBytes = 2 * 1024 * 1024;
+inline constexpr std::size_t kMaxResponseBodyBytes = 8 * 1024 * 1024;
 
 inline constexpr std::size_t kMaxResolverAnswerBytes = 256 * 1024;
 inline constexpr std::size_t kMaxFacadeAnswerBytes = 16 * 1024 * 1024;

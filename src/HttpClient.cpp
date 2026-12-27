@@ -121,14 +121,15 @@ asio::awaitable<ClientResponse> exchangeOn(Stream& stream, const std::string& ho
     co_await beasthttp::async_write(stream, out, asio::use_awaitable);
 
     phase = Phase::eRead;
-    beasthttp::response<beasthttp::string_body> in;
+    beasthttp::response_parser<beasthttp::string_body> in;
+    in.body_limit(options.maxBodyBytes);
     if (options.readTimeout.count() > 0) {
         beast::get_lowest_layer(stream).expires_after(options.readTimeout);
     } else {
         beast::get_lowest_layer(stream).expires_never();
     }
     co_await beasthttp::async_read(stream, buffer, in, asio::use_awaitable);
-    co_return fromBeast(in);
+    co_return fromBeast(in.get());
 }
 
 std::string md5Hex(const std::string& text)

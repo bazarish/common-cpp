@@ -2,6 +2,7 @@
 #pragma once
 
 #include <bazarish/HttpServer.hpp>
+#include <bazarish/Limits.hpp>
 
 #include <utility>
 
@@ -46,6 +47,7 @@ struct ClientOptions {
     // Zero waits for the answer however long it takes.
     std::chrono::seconds readTimeout{60};
     std::chrono::seconds writeTimeout{60};
+    std::size_t maxBodyBytes = kMaxResponseBodyBytes;
     std::string digestUser;
     std::string digestPassword;
 };
