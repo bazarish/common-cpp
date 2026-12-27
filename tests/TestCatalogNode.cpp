@@ -5,8 +5,13 @@
 #include "bazarish/HttpResponses.hpp"
 
 #include "CatalogFixture.hpp"
+#include "FakeSamRouter.hpp"
 #include "TestUtil.hpp"
 
+#include <sys/resource.h>
+
+#include <chrono>
+#include <csignal>
 #include <filesystem>
 
 using namespace catalogtest;
@@ -15,6 +20,7 @@ namespace {
 
 constexpr char kLocalHost[] = "127.0.0.1";
 constexpr std::size_t kFileTagBytes = 8;
+constexpr std::chrono::seconds kStopsWithin{3};
 
 struct TempStore {
     explicit TempStore(const Registry& registry)
@@ -142,14 +148,78 @@ void checkKeyFile()
     CHECK(made.destination.publicBase64() == loaded.destination.publicBase64());
 }
 
+i2p::RouterConfig samAt(const samtest::FakeRouter& router)
+{
+    i2p::RouterConfig config;
+    config.backend = i2p::Backend::eSam;
+    config.samHost = kLocalHost;
+    config.samControlPort = router.address().controlPort;
+    return config;
+}
+
+NodeConfig nodeConfig()
+{
+    return NodeConfig{std::make_shared<const peer::NodeKey>(peer::makeNodeKey()), i2p::Keys::generate(), {}};
+}
+
+void checkStopWhileAPeerIsSilent(const Registry& registry)
+{
+    samtest::FakeRouter sam;
+    sam.muteOn("STREAM CONNECT");
+    i2p::Router router(samAt(sam));
+    TempStore held(registry);
+    held.store.notePeer(Peer{peer::formatAddress(peer::Address{kDest, Account(kFirstAccount).root.fingerprint()})}, kNow);
+    CatalogNode node(router, held.store, nodeConfig(), [] { return kNow; });
+    CHECK(!sam.waitForCommand("STREAM CONNECT").empty());
+    const auto stopping = std::chrono::steady_clock::now();
+    node.stop();
+    CHECK(std::chrono::steady_clock::now() - stopping < kStopsWithin);
+    CHECK(!node.failed());
+}
+
+// Past RLIMIT_FSIZE a write fails as it does on a full disk.
+class NoRoomForFiles {
+public:
+    NoRoomForFiles()
+    {
+        CHECK(::getrlimit(RLIMIT_FSIZE, &before_) == 0);
+        const rlimit none{0, before_.rlim_max};
+        CHECK(::setrlimit(RLIMIT_FSIZE, &none) == 0);
+    }
+    ~NoRoomForFiles() { static_cast<void>(::setrlimit(RLIMIT_FSIZE, &before_)); }
+    NoRoomForFiles(const NoRoomForFiles&) = delete;
+    NoRoomForFiles& operator=(const NoRoomForFiles&) = delete;
+
+private:
+    rlimit before_{};
+};
+
+void checkFullDisk(const Registry& registry)
+{
+    samtest::FakeRouter sam;
+    sam.setStreamStatus("STREAM STATUS RESULT=CANT_REACH_PEER\n");
+    i2p::Router router(samAt(sam));
+    TempStore held(registry);
+    held.store.notePeer(Peer{peer::formatAddress(peer::Address{kDest, Account(kFirstAccount).root.fingerprint()})}, kNow);
+    const NodeConfig config = nodeConfig();
+    const NoRoomForFiles full;
+    CatalogNode node(router, held.store, config, [] { return kNow; });
+    CHECK(testutil::waitFor([&node]() { return node.failed(); }));
+    CHECK(!node.ready());
+    node.stop();
+}
+
 }  // namespace
 
 int main()
 try {
+    ::signal(SIGXFSZ, SIG_IGN);
     const Registry registry;
     checkApi(registry);
     checkReconcile(registry);
     checkKeyFile();
+    checkStopWhileAPeerIsSilent(registry);
+    checkFullDisk(registry);
     return 0;
 } catch (...) {
     return testutil::failed();

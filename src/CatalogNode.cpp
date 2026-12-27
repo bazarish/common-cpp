@@ -185,7 +185,15 @@ CatalogNode::CatalogNode(i2p::Router& router, CatalogStore& store, NodeConfig co
     const std::shared_ptr<const peer::NodeKey> key = config_.key;
     peer::serve(face_, [key] { return key; }, inner_);
     front_.emplace(endpoint_, kLocalHost, face_.start());
-    worker_ = std::jthread([this](const std::stop_token& stop) { run(stop); });
+    worker_ = std::jthread([this](const std::stop_token& stop) {
+        try {
+            run(stop);
+        } catch (const std::exception& error) {
+            log::error("catalog: node {} stopped: {}", address_, error.what());
+            failed_ = true;
+            front_->stop();
+        }
+    });
 }
 
 CatalogNode::~CatalogNode()
@@ -200,7 +208,12 @@ std::string CatalogNode::address() const
 
 bool CatalogNode::ready() const
 {
-    return endpoint_->ready();
+    return !failed_ && endpoint_->ready();
+}
+
+bool CatalogNode::failed() const
+{
+    return failed_;
 }
 
 void CatalogNode::stop()
@@ -318,16 +331,21 @@ void CatalogNode::probe(const std::string& host)
     if (!answer.has_value()) {
         return;
     }
+    HelloAnswer hello;
     try {
-        const HelloAnswer hello = decodeHelloAnswer(answer->body);
-        const std::uint64_t now = now_();
-        store_.notePeer(Peer{address}, now);
-        store_.peerAnswered(address, now);
+        hello = decodeHelloAnswer(answer->body);
         for (const std::string& node : hello.nodes) {
-            heard(peer::parseAddress(node).host);
+            static_cast<void>(peer::parseAddress(node));
         }
     } catch (const std::exception& error) {
         log::info("catalog: {} said hello badly: {}", log::redact(address), error.what());
+        return;
+    }
+    const std::uint64_t now = now_();
+    store_.notePeer(Peer{address}, now);
+    store_.peerAnswered(address, now);
+    for (const std::string& node : hello.nodes) {
+        heard(peer::parseAddress(node).host);
     }
 }
 

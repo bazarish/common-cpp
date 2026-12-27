@@ -75,6 +75,8 @@ public:
 
     std::string address() const;
     bool ready() const;
+    // The store failed: the node takes and asks nothing any more.
+    bool failed() const;
     void stop();
 
 private:
@@ -97,6 +99,7 @@ private:
     http::Server inner_;
     http::Server face_;
     std::optional<I2pFront> front_;
+    std::atomic<bool> failed_{false};
 
     std::mutex mutex_;
     std::condition_variable_any wake_;
