@@ -14,6 +14,7 @@
 
 #include <algorithm>
 #include <functional>
+#include <map>
 #include <optional>
 #include <tuple>
 #include <type_traits>
@@ -47,15 +48,25 @@ std::int64_t renewMomentFor(const std::int64_t notAfter)
     return notAfter - kRenewAheadSeconds + static_cast<std::int64_t>(randomBelow(kRenewJitterSeconds));
 }
 
+std::uint32_t ownerIndexOf(const std::optional<Bytes>& wallet, const std::string& alias)
+{
+    if (!wallet.has_value()) {
+        return 0;
+    }
+    const std::map<std::string, std::uint32_t> indexes = registry::RegistryWallet::ownerIndexes(*wallet);
+    const auto kept = indexes.find(alias);
+    return kept == indexes.end() ? 0 : kept->second;
+}
+
 Session::AliasSeen seenOnRegistry(const registry::RegistryLink& link, const SecretBytes& nameSeed, const AliasQuery& query,
-    const std::string& descriptor)
+    const std::uint32_t firstIndex, const std::string& descriptor)
 {
     const registry::NameSlot slot = registry::deriveSlot(query);
     const registry::NameAnswer answer = registry::resolveSlot(slot, link.readHosts, link.get, link.root, link.clock(), *link.floor);
     Session::AliasSeen seen;
     seen.alias = query.name;
-    if (answer.leaf.has_value() && answer.leaf->term.has_value()) {
-        for (std::uint32_t n = 0; n < registry::kOwnerScanGap && !seen.ours; ++n) {
+    if (answer.state != registry::NameState::eFree && answer.leaf->term.has_value()) {
+        for (std::uint32_t n = firstIndex; n < firstIndex + registry::kOwnerScanGap && !seen.ours; ++n) {
             seen.ours = answer.leaf->term->owner == registry::publicKeyOf(registry::ownerIdentity(nameSeed, slot.slot, n));
         }
         seen.notAfter = static_cast<std::int64_t>(answer.leaf->term->expiresAt);
@@ -415,7 +426,8 @@ Session::AliasDeposit Session::AliasWork::aliasOpenDeposit()
 Session::AliasQuote Session::AliasWork::aliasDepositQuote(const std::string& id)
 {
     const registry::DepositQuote quoted = wallet().quote(fromHex(id));
-    return AliasQuote{quoted.microUsdPerXmr, quoted.until - quoted.from};
+    return AliasQuote{
+        quoted.microUsdPerXmr, registry::secondsLeft(quoted, static_cast<std::uint64_t>(nowSeconds()))};
 }
 
 Session::AliasDeposit Session::AliasWork::aliasDepositState(const std::string& id)
@@ -530,6 +542,7 @@ bool Session::AliasWork::settleOfferedAliases()
 {
     struct Offered {
         AliasQuery query;
+        std::uint32_t index = 0;
         std::int64_t until = 0;
     };
     std::string descriptor;
@@ -539,6 +552,7 @@ bool Session::AliasWork::settleOfferedAliases()
                   return std::nullopt;
               }
               std::vector<Offered> out;
+              const std::optional<Bytes> wallet = session.db_->get(kWalletRow);
               for (auto offer = session.aliasOffered_.begin(); offer != session.aliasOffered_.end();) {
                   const auto holding = std::find_if(session.aliasNames_.begin(), session.aliasNames_.end(),
                       [&offer](const AliasHolding& name) { return name.alias == offer->first; });
@@ -546,7 +560,8 @@ bool Session::AliasWork::settleOfferedAliases()
                       offer = session.aliasOffered_.erase(offer);
                       continue;
                   }
-                  out.push_back(Offered{AliasQuery{holding->alias, holding->word}, offer->second});
+                  out.push_back(Offered{AliasQuery{holding->alias, holding->word},
+                      ownerIndexOf(wallet, holding->alias), offer->second});
                   ++offer;
               }
               descriptor = session.myDest_.empty() ? std::string() : session.aliasDescriptorText();
@@ -559,7 +574,7 @@ bool Session::AliasWork::settleOfferedAliases()
     if (!offered->empty()) {
         const registry::RegistryLink registry = link();
         for (const Offered& offer : *offered) {
-            if (!seenOnRegistry(registry, nameSeed(), offer.query, descriptor).ours) {
+            if (!seenOnRegistry(registry, nameSeed(), offer.query, offer.index, descriptor).ours) {
                 given.push_back(offer.query.name);
             }
         }
@@ -686,8 +701,8 @@ bool Session::AliasWork::pushAliasDescriptor()
     for (const Due& name : due) {
         if (name.renew) {
             try {
-                wallet().renew(name.query, kRenewYears);
-                changed = true;
+                changed = wallet().renewEnding(name.query, kRenewYears, static_cast<std::uint64_t>(kRenewAheadSeconds))
+                    || changed;
             } catch (const registry::RegistryRefused& refused) {
                 log::info("name {} not renewed: {}", name.query.name, refused.what());
                 held(hold_, [&name](Session& session) {
@@ -756,8 +771,10 @@ Session::AliasErrandContext Session::aliasErrandContext() const
     context.privacy = tunnelPrivacy();
     context.accountLabel = accountLabel();
     context.stop = registryStop_.get_token();
+    const std::optional<Bytes> wallet = db_->get(kWalletRow);
     for (const AliasHolding& holding : aliasNames_) {
-        context.names.push_back(AliasQuery{holding.alias, holding.word});
+        context.names.push_back(
+            AliasErrandName{AliasQuery{holding.alias, holding.word}, ownerIndexOf(wallet, holding.alias)});
     }
     if (!myDest_.empty()) {
         context.descriptor = aliasDescriptorText();
@@ -770,12 +787,12 @@ Session::AliasErrandResult Session::runAliasErrand(const AliasErrandContext& con
     AliasErrandResult out;
     try {
         const SecretBytes nameSeed = registry::nameSeedOf(Identity::fromPrivatePem(context.rootPem));
-        for (const AliasQuery& query : context.names) {
+        for (const AliasErrandName& name : context.names) {
             const registry::RegistryLink link = context.registry
                 ? context.registry()
                 : registryLinkOverI2p(
                     readySharedI2pRouter(), context.privacy, context.accountLabel, context.registryFloor, context.stop);
-            out.seen.push_back(seenOnRegistry(link, nameSeed, query, context.descriptor));
+            out.seen.push_back(seenOnRegistry(link, nameSeed, name.query, name.ownerIndex, context.descriptor));
         }
         out.ok = true;
     } catch (const std::exception& error) {

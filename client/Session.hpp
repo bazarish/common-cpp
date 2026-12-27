@@ -680,13 +680,19 @@ public:
         std::shared_ptr<DevicesWatch> devices;
         std::shared_ptr<RevokedWatch> revoked;
     };
+
+    struct AliasErrandName {
+        AliasQuery query;
+        std::uint32_t ownerIndex = 0;
+    };
+
     struct AliasErrandContext {
         std::string rootPem;
         RegistryLinkMaker registry;
         std::shared_ptr<registry::HeadFloor> registryFloor;
         bazarish::i2p::Privacy privacy = bazarish::i2p::Privacy::eMax;
         std::string accountLabel;
-        std::vector<AliasQuery> names;
+        std::vector<AliasErrandName> names;
         std::string descriptor;
         std::stop_token stop;
     };
