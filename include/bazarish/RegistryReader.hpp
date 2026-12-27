@@ -43,9 +43,10 @@ public:
 
     bool admits(const Head& head) const;
     void admit(const Head& head);
+    void raise(std::uint64_t epoch, std::uint64_t seq);
 
 private:
-    bool below(const Head& head) const;
+    bool below(std::uint64_t epoch, std::uint64_t seq) const;
 
     mutable std::mutex mutex_;
     std::uint64_t epoch_ = 0;

@@ -7,6 +7,7 @@
 #include "bazarish/SecretBytes.hpp"
 
 #include <functional>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -62,6 +63,7 @@ struct DepositQuote {
 
 std::uint64_t piconeroToPay(std::uint64_t wantedUsd, std::uint64_t feeUsd, std::uint64_t leftoverMicroUsd,
     std::uint64_t microUsdPerXmr);
+std::uint64_t secondsLeft(const DepositQuote& quote, std::uint64_t now);
 std::string xmrText(std::uint64_t piconero);
 
 struct HeldName {
@@ -98,6 +100,7 @@ public:
 
     void buy(const AliasQuery& name, std::uint64_t years);
     void renew(const AliasQuery& name, std::uint64_t years);
+    bool renewEnding(const AliasQuery& name, std::uint64_t years, std::uint64_t leadSeconds);
     void bind(const AliasQuery& name, const std::optional<std::string>& descriptor);
     OwnerKey receivingKey(const AliasQuery& name);
     Bytes offer(const AliasQuery& name, const OwnerKey& to, std::uint64_t expiresAt);
@@ -121,6 +124,7 @@ public:
     bool rereadCell(std::uint64_t notBefore);
 
     static std::optional<std::uint64_t> cellDueAt(const Bytes& saved);
+    static std::map<std::string, std::uint32_t> ownerIndexes(const Bytes& saved);
 
 private:
     class Operation {
@@ -135,22 +139,31 @@ private:
         const std::lock_guard<std::recursive_mutex> lock_;
     };
 
+    struct Minting {
+        std::vector<std::uint64_t> values;
+        std::vector<DenomKeyBody> keys;
+    };
+
     nlohmann::json ask(const std::string& op, const nlohmann::json& body);
-    nlohmann::json runJournaled(const std::string& op, nlohmann::json body, const std::vector<Bytes>& inputs,
-        const std::vector<std::uint64_t>& outputs);
+    nlohmann::json runJournaled(const std::string& op, nlohmann::json body, const std::vector<Bytes>& inputs = {},
+        const Minting& minting = {}, const nlohmann::json& name = nullptr);
     nlohmann::json sendEntry(nlohmann::json& entry);
-    std::vector<Bytes> pickExact(std::uint64_t valueUsd);
+    std::vector<std::pair<std::uint64_t, Bytes>> largestFirst() const;
+    std::vector<Bytes> pickExact(std::uint64_t valueUsd) const;
     std::vector<DenomKeyBody> trustedKeys();
     std::vector<DenomKeyBody> issuingKeys();
-    std::vector<std::uint64_t> issuingValues();
+    std::size_t mergeSmallTokens();
+    void checkTokenKeys(const std::vector<DenomKeyBody>& keys, std::uint64_t now);
     std::vector<Bytes> pay(std::uint64_t valueUsd);
-    std::uint64_t exchangeIn(const std::vector<std::pair<Bytes, std::uint64_t>>& incoming);
+    std::uint64_t exchangeIn(const std::vector<std::pair<Bytes, std::uint64_t>>& incoming,
+        const std::vector<DenomKeyBody>& issuing);
     std::size_t returnExpiringGifts();
     void removeWhere(const char* list, const std::function<bool(const nlohmann::json&)>& gone);
     void settle();
     const CheckedHead& masterHead();
     nlohmann::json tokenJsonOf(const Bytes& prepared) const;
-    void noteName(const AliasQuery& name, std::uint32_t n, std::uint64_t expiresAt, std::optional<bool> bound);
+    void noteName(nlohmann::json note);
+    void renewTerm(const AliasQuery& name, const NameSlot& slot, const Leaf& leaf, std::uint64_t years);
     Leaf currentLeaf(const NameSlot& slot);
     std::optional<std::uint32_t> knownIndex(const AliasQuery& name) const;
     std::optional<std::uint32_t> indexOf(const AliasQuery& name, const SlotRef& slot, const OwnerKey& key) const;

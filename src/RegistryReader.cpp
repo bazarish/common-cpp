@@ -240,25 +240,30 @@ HeadFloor::HeadFloor(const std::uint64_t epoch, const std::uint64_t seq, Save sa
 bool HeadFloor::admits(const Head& head) const
 {
     const std::lock_guard<std::mutex> lock(mutex_);
-    return !below(head);
+    return !below(head.epoch, head.seq);
 }
 
-bool HeadFloor::below(const Head& head) const
+bool HeadFloor::below(const std::uint64_t epoch, const std::uint64_t seq) const
 {
-    return head.epoch < epoch_ || (head.epoch == epoch_ && head.seq < seq_);
+    return epoch < epoch_ || (epoch == epoch_ && seq < seq_);
 }
 
 void HeadFloor::admit(const Head& head)
 {
-    const std::lock_guard<std::mutex> lock(mutex_);
-    if (below(head)) {
+    if (!admits(head)) {
         throw RegistryStale("the registry answered with a head older than one already seen");
     }
-    if (head.epoch == epoch_ && head.seq == seq_) {
+    raise(head.epoch, head.seq);
+}
+
+void HeadFloor::raise(const std::uint64_t epoch, const std::uint64_t seq)
+{
+    const std::lock_guard<std::mutex> lock(mutex_);
+    if (below(epoch, seq) || (epoch == epoch_ && seq == seq_)) {
         return;
     }
-    epoch_ = head.epoch;
-    seq_ = head.seq;
+    epoch_ = epoch;
+    seq_ = seq;
     save_(epoch_, seq_);
 }
 

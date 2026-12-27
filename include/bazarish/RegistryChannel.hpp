@@ -13,6 +13,8 @@ namespace bazarish::registry {
 // Every sealed message is padded to the smallest of these that holds it.
 inline constexpr std::size_t kChannelBuckets[] = {4 * 1024, 16 * 1024, 128 * 1024};
 inline constexpr std::size_t kOpIdBytes = 32;
+// Greedy splits into kDenominationsUsd: the dearest purchase with its change is 12 tokens, 55 000 USD is 64.
+inline constexpr std::size_t kMaxTokensPerOp = 64;
 inline constexpr char kReceiptDomain[] = "bazarish registry receipt v1";
 inline constexpr char kDepositDomain[] = "bazarish registry deposit v1";
 inline constexpr char kCreditDomain[] = "bazarish registry credit v1";
