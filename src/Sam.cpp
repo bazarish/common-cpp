@@ -20,6 +20,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cerrno>
 #include <condition_variable>
 #include <cstring>
 #include <map>
@@ -97,6 +98,12 @@ void closeSocket(const Socket socket) { ::closesocket(static_cast<SOCKET>(socket
 
 void interruptSocket(const Socket socket) { ::shutdown(static_cast<SOCKET>(socket), SD_BOTH); }
 
+bool resetByPeer()
+{
+    const int error = ::WSAGetLastError();
+    return error == WSAECONNRESET || error == WSAECONNABORTED;
+}
+
 std::ptrdiff_t socketRead(const Socket socket, void* const buffer, const std::size_t size)
 {
     return ::recv(static_cast<SOCKET>(socket), static_cast<char*>(buffer),
@@ -143,6 +150,11 @@ using NativeSocket = int;
 void closeSocket(const Socket socket) { ::close(static_cast<int>(socket)); }
 
 void interruptSocket(const Socket socket) { ::shutdown(static_cast<int>(socket), SHUT_RDWR); }
+
+bool resetByPeer()
+{
+    return errno == ECONNRESET;
+}
 
 // A gone peer must not raise SIGPIPE: Linux carries the flag on the call, the BSDs on the socket.
 #ifdef MSG_NOSIGNAL
@@ -653,6 +665,9 @@ std::size_t Stream::readSome(const ByteBuffer buffer)
             "SAM: nothing read within " + std::to_string(readTimeoutSeconds_) + "s");
     }
     const std::ptrdiff_t got = socketRead(socket_, buffer.data(), buffer.size());
+    if (got < 0 && resetByPeer()) {
+        return 0;
+    }
     if (got < 0) {
         throw Error(Result::eI2pError, "SAM: stream read failed");
     }

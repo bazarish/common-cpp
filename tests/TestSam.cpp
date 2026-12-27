@@ -2,6 +2,7 @@
 #include "bazarish/Sam.hpp"
 #include "bazarish/I2p.hpp"
 #include "bazarish/I2pAddress.hpp"
+#include "bazarish/I2pFront.hpp"
 
 #include "TestUtil.hpp"
 
@@ -184,6 +185,20 @@ public:
         const std::lock_guard<std::mutex> lock(mutex_);
         pending_.emplace_back(std::nullopt);
         handOverLocked();
+    }
+
+    void keepIncomingOpen() { keeping_ = true; }
+
+    // As when i2pd closes a stream with bytes still unread.
+    void resetIncoming()
+    {
+        const std::lock_guard<std::mutex> lock(mutex_);
+        for (const int fd : kept_) {
+            const linger abortive{1, 0};
+            CHECK(::setsockopt(fd, SOL_SOCKET, SO_LINGER, &abortive, sizeof(abortive)) == 0);
+            ::close(fd);
+        }
+        kept_.clear();
     }
 
     // Held back, as i2pd holds it, until an acceptor takes it.
@@ -371,6 +386,10 @@ private:
             if (incoming.has_value()) {
                 writeAll(fd, *incoming);
             }
+            if (keeping_.load()) {
+                kept_.push_back(fd);
+                continue;
+            }
             ::close(fd);
         }
     }
@@ -396,11 +415,13 @@ private:
     std::atomic<int> held_{0};
     std::atomic<int> dropped_{0};
     std::atomic<bool> refusing_{false};
+    std::atomic<bool> keeping_{false};
     std::thread acceptor_;
     mutable std::mutex mutex_;
     std::vector<std::thread> workers_;
     std::vector<int> live_;
     std::deque<int> acceptors_;
+    std::vector<int> kept_;
     std::deque<std::optional<std::string>> pending_;
     std::vector<std::string> commands_;
     std::string streamStatus_ = "STREAM STATUS RESULT=OK\n";
@@ -791,6 +812,36 @@ void testEndpointAcceptSkipsABrokenStream()
     CHECK(!taker.threw.load());
 }
 
+void testFrontOutlivesAClientThatResets()
+{
+    FakeRouter router;
+    router.keepIncomingOpen();
+    i2p::Router over(samAt(router));
+    over.start();
+    const int listener = ::socket(AF_INET, SOCK_STREAM, 0);
+    CHECK(listener >= 0);
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    CHECK(::bind(listener, reinterpret_cast<const sockaddr*>(&addr), sizeof(addr)) == 0);
+    CHECK(::listen(listener, 1) == 0);
+    socklen_t length = sizeof(addr);
+    CHECK(::getsockname(listener, reinterpret_cast<sockaddr*>(&addr), &length) == 0);
+    I2pFront front(over, i2p::Keys::generate(), "127.0.0.1", ntohs(addr.sin_port), true);
+
+    for (const std::string asked : {"the first", "the second"}) {
+        router.deliverIncoming(kDestination, asked + "\n");
+        const int fd = ::accept(listener, nullptr, nullptr);
+        CHECK(fd >= 0);
+        CHECK(readLine(fd) == asked);
+        router.resetIncoming();
+        CHECK(readLine(fd).empty());
+        ::close(fd);
+    }
+    front.stop();
+    ::close(listener);
+}
+
 void testNoRouterCarriesItsCode()
 {
     std::uint16_t control = 0;
@@ -1057,6 +1108,7 @@ try {
     testEndpointWaitsOutARouterThatDropsTheCreate();
     testEndpointAcceptOutlivesADroppedSession();
     testEndpointAcceptSkipsABrokenStream();
+    testFrontOutlivesAClientThatResets();
     testNoRouterCarriesItsCode();
     testEndpointTellsADestinationThatNeverCameUp();
     testStopWakesAHeldRead();
