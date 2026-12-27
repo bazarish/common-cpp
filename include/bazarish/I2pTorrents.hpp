@@ -103,6 +103,7 @@ struct TorrentState {
     Bytes have;
     TorrentPhase phase = TorrentPhase::eStopped;
     std::string error;
+    bool untold = false;
 };
 
 class TorrentHost {

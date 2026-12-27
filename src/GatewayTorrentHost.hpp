@@ -13,6 +13,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <stop_token>
 #include <string>
 #include <thread>
 #include <utility>
@@ -23,8 +24,8 @@ namespace bazarish::i2p {
 // What a torrent host asks of its gateway session.
 struct GatewayCalls {
     std::function<std::uint32_t()> nextId;
-    // The answer under ref; throws when none comes.
-    std::function<gateway::Frame(const Bytes& frame, std::uint32_t ref)> call;
+    // The answer under ref; throws when none comes, or once a stop is asked for.
+    std::function<gateway::Frame(const Bytes& frame, std::uint32_t ref, const std::stop_token& stop)> call;
     std::function<void(const Bytes& frame)> send;
 };
 
@@ -91,8 +92,12 @@ private:
     void sendAdd(const Held& held, bool whole, const Bytes& have);
     // Files all there are taken whole, unchecked; of parts, only the pieces that match are not fetched again.
     void sendResumed(Held& held);
-    // The bitfield of the pieces the parts hold, and whether they hold every piece.
-    std::pair<Bytes, bool> checkParts(const Held& held) const;
+    static bool checksFirst(const Held& held);
+    static std::uint64_t heldPrefix(const Held& held, const Bytes& bitfield);
+    void resume(const TorrentHash& infoHash);
+    void resumeAdded(const TorrentHash& infoHash);
+    // The bitfield of the pieces the parts hold, and whether they hold every piece; nothing once stopped.
+    std::optional<std::pair<Bytes, bool>> checkParts(const Held& held) const;
     // How far from the start every piece holds against its hash, looking at pieces past `from` up to `upTo`.
     std::uint64_t checkPrefix(const Held& held, std::uint64_t from, std::uint64_t upTo) const;
     void checkArrived(const TorrentHash& infoHash, std::uint64_t upTo);
@@ -116,7 +121,8 @@ private:
     static void completeFiles(const Held& held);
     bool readStored(const Held& held, std::uint64_t offset, Bytes& out) const;
     bool writeStored(const Held& held, std::uint64_t offset, Bytes data) const;
-    void post(std::function<void()> work);
+    enum class Once { eRunning, eStoppedToo };
+    void post(std::function<void()> work, Once when = Once::eRunning);
     bool storageBacklogged();
     void work();
 
@@ -128,10 +134,16 @@ private:
     std::string host_;
     bool ready_ = false;
     bool stopped_ = false;
+    bool reopening_ = false;
+    std::stop_source stopping_;
     std::map<TorrentHash, Held> torrents_;
     std::mutex queueMutex_;
     std::condition_variable queued_;
-    std::deque<std::function<void()>> queue_;
+    struct Work {
+        std::function<void()> run;
+        Once when = Once::eRunning;
+    };
+    std::deque<Work> queue_;
     bool quitting_ = false;
     std::thread worker_;
 };

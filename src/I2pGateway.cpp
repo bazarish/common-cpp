@@ -23,6 +23,7 @@
 #include <optional>
 #include <stdexcept>
 #include <set>
+#include <stop_token>
 #include <string>
 #include <thread>
 #include <vector>
@@ -124,6 +125,16 @@ struct Pending {
     std::atomic<bool> abandoned{false};
     Frame answer;
     Bytes request;
+
+    void abandon()
+    {
+        abandoned.store(true);
+        {
+            const std::lock_guard<std::mutex> lock(mutex);
+            done = true;
+        }
+        answered.notify_all();
+    }
 };
 
 bool askDecoy(http::KeptConnection& connection, const http::SocketDial& dial,
@@ -242,7 +253,7 @@ public:
     // A call waiting for an answer goes again from the awaited ones when the socket opens.
     void send(const Bytes& frame, const Pending& call);
     http::SocketPtr socketFor(std::uint32_t flow) const;
-    Frame call(const Bytes& frame, std::uint32_t ref, std::chrono::seconds timeout);
+    Frame call(const Bytes& frame, std::uint32_t ref, std::chrono::seconds timeout, const std::stop_token& stop = {});
     std::shared_ptr<Pending> expect(const Bytes& frame, std::uint32_t ref);
     std::optional<Frame> await(
         const std::shared_ptr<Pending>& pending, std::uint32_t ref, std::chrono::seconds timeout);
@@ -1811,9 +1822,11 @@ void GatewayRouter::reattachOrphans()
     }
 }
 
-Frame Link::call(const Bytes& frame, const std::uint32_t ref, const std::chrono::seconds timeout)
+Frame Link::call(const Bytes& frame, const std::uint32_t ref, const std::chrono::seconds timeout,
+    const std::stop_token& stop)
 {
     const std::shared_ptr<Pending> pending = expect(frame, ref);
+    const std::stop_callback abandoned(stop, [&pending]() { pending->abandon(); });
     send(frame, *pending);
     std::optional<Frame> answer = await(pending, ref, timeout);
     if (answer) {
@@ -1821,6 +1834,9 @@ Frame Link::call(const Bytes& frame, const std::uint32_t ref, const std::chrono:
     }
     if (!pending->abandoned.load()) {
         throw std::runtime_error("bazarish::i2p: the gateway did not answer in time");
+    }
+    if (stop.stop_requested()) {
+        throw std::runtime_error("bazarish::i2p: stopped before the gateway answered");
     }
     if (networkDown()) {
         throw std::runtime_error("bazarish::i2p: the device has no network");
@@ -1923,11 +1939,7 @@ void Link::abandonCalls()
         }
     }
     for (const std::shared_ptr<Pending>& call : calls) {
-        {
-            const std::lock_guard<std::mutex> lock(call->mutex);
-            call->done = true;
-        }
-        call->answered.notify_all();
+        call->abandon();
     }
 }
 
@@ -2128,7 +2140,9 @@ std::shared_ptr<GatewayTorrentHost> GatewayRouter::openGatewayTorrents(
     const std::shared_ptr<Link> link = link_;
     GatewayCalls calls;
     calls.nextId = [link]() { return link->nextId(); };
-    calls.call = [link](const Bytes& frame, const std::uint32_t ref) { return link->call(frame, ref, kCallTimeout); };
+    calls.call = [link](const Bytes& frame, const std::uint32_t ref, const std::stop_token& stop) {
+        return link->call(frame, ref, kCallTimeout, stop);
+    };
     calls.send = [link](const Bytes& frame) { link->send(frame); };
     const auto host = std::make_shared<GatewayTorrentHost>(std::move(calls), config, std::move(keys));
     const std::uint32_t id = host->open();

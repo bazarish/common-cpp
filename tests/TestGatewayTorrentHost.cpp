@@ -8,10 +8,12 @@
 #include <openssl/evp.h>
 
 #include <algorithm>
+#include <chrono>
 #include <condition_variable>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <future>
 #include <iterator>
 #include <mutex>
 #include <string>
@@ -24,6 +26,7 @@ namespace {
 
 // i2pd takes no piece shorter than its 16 KiB request block.
 constexpr std::size_t kPieceBytes = 16 * 1024;
+constexpr std::chrono::milliseconds kAtOnce{2000};
 constexpr std::size_t kFirstBytes = 20000;
 constexpr std::size_t kSecondBytes = 10000;
 // The torrent is longer than its files: past the last one it reads as zeros.
@@ -113,7 +116,7 @@ public:
     {
         i2p::GatewayCalls made;
         made.nextId = [this]() { return next_ += 2; };
-        made.call = [this](const Bytes& wire, const std::uint32_t ref) {
+        made.call = [this](const Bytes& wire, const std::uint32_t ref, const std::stop_token&) {
             const Frame frame = decode(wire);
             const std::lock_guard<std::mutex> lock(mutex_);
             asked_.push_back(frame);
@@ -152,6 +155,12 @@ public:
         const std::lock_guard<std::mutex> lock(mutex_);
         return static_cast<std::size_t>(
             std::count_if(asked_.begin(), asked_.end(), [type](const Frame& frame) { return frame.type == type; }));
+    }
+
+    nlohmann::json addAfter(const std::size_t before)
+    {
+        CHECK(testutil::waitFor([&]() { return asked(FrameType::eTorrentAdd) > before; }));
+        return lastAdd();
     }
 
     nlohmann::json lastAdd()
@@ -263,8 +272,9 @@ try {
         CHECK(echoed.type == FrameType::eStorageData && echoed.body == Bytes(sealed.begin(), sealed.begin() + kReadLength));
         i2p::GatewayTorrentHost restarted(gateway.calls(), i2p::TorrentHostConfig{}, i2p::Keys::generate());
         CHECK(restarted.open() != 0);
+        const std::size_t adds = gateway.asked(FrameType::eTorrentAdd);
         restarted.add(fetch);
-        const nlohmann::json resumed = gateway.lastAdd();
+        const nlohmann::json resumed = gateway.addAfter(adds);
         CHECK(!resumed.at("whole").get<bool>());
         CHECK(fromBase64(resumed.at("have").get<std::string>()) == Bytes{kFirstPieceBit | kThirdPieceBit});
     }
@@ -294,8 +304,9 @@ try {
         CHECK(restarted.open() != 0);
         i2p::TorrentAdd fetched = fetch;
         fetched.dataPath = again;
+        const std::size_t adds = gateway.asked(FrameType::eTorrentAdd);
         restarted.add(fetched);
-        const nlohmann::json resumed = gateway.lastAdd();
+        const nlohmann::json resumed = gateway.addAfter(adds);
         CHECK(resumed.at("whole").get<bool>() && !resumed.contains("have"));
         CHECK(read(again / "a.bin") == first && read(again / "b.bin") == second);
     }
@@ -413,7 +424,9 @@ try {
         const std::uint32_t resumedId = resumed.open();
         i2p::TorrentAdd held = stored;
         held.have = Bytes{kFirstPieceBit};
+        const std::size_t adds = gateway.asked(FrameType::eTorrentAdd);
         resumed.add(held);
+        CHECK(gateway.addAfter(adds).at("whole").get<bool>());
         StorageWrite over;
         over.host = resumedId;
         over.infoHash = hash;
@@ -552,6 +565,94 @@ try {
         CHECK(!reopened && gateway.asked(FrameType::eTorrentsOpen) == opened + 1);
     }
     std::printf("TestGatewayTorrentHost: a stopped host is not opened again\n");
+
+    {
+        struct Reads {
+            std::mutex mutex;
+            std::condition_variable moved;
+            bool held = true;
+            std::size_t started = 0;
+            std::size_t ofFirstPiece = 0;
+        };
+        const auto reads = std::make_shared<Reads>();
+        const auto slowStore = std::make_shared<i2p::TorrentStore>();
+        Bytes half = sealed;
+        half[kPieceBytes] ^= 0x01;
+        slowStore->read = [reads, half](const std::uint64_t offset, const ByteBuffer out) {
+            std::unique_lock<std::mutex> lock(reads->mutex);
+            ++reads->started;
+            reads->ofFirstPiece += offset < kPieceBytes ? 1 : 0;
+            reads->moved.notify_all();
+            reads->moved.wait(lock, [&]() { return !reads->held; });
+            std::copy_n(half.begin() + static_cast<std::ptrdiff_t>(offset), out.size(), out.begin());
+            return true;
+        };
+        slowStore->write = [](std::uint64_t, ByteView) { return false; };
+        const auto letRead = [reads](const bool held) {
+            const std::lock_guard<std::mutex> lock(reads->mutex);
+            reads->held = held;
+            reads->moved.notify_all();
+        };
+        const auto readsStarted = [reads]() {
+            const std::lock_guard<std::mutex> lock(reads->mutex);
+            return reads->started;
+        };
+        i2p::TorrentAdd slow;
+        slow.torrentFile = torrent;
+        slow.infoHash = hash;
+        slow.store = slowStore;
+
+        const std::size_t adds = gateway.asked(FrameType::eTorrentAdd);
+        {
+            i2p::GatewayTorrentHost checking(gateway.calls(), i2p::TorrentHostConfig{}, i2p::Keys::generate());
+            CHECK(checking.open() != 0);
+            std::future<void> added = std::async(std::launch::async, [&]() { checking.add(slow); });
+            const bool atOnce = added.wait_for(kAtOnce) == std::future_status::ready;
+            if (!atOnce) {
+                letRead(false);
+            }
+            CHECK(atOnce);
+            CHECK(testutil::waitFor([&]() { return readsStarted() > 0; }));
+            checking.stop();
+            letRead(false);
+        }
+        CHECK(readsStarted() == 1);
+        CHECK(gateway.asked(FrameType::eTorrentAdd) == adds);
+        std::printf("TestGatewayTorrentHost: parts are hashed apart from the caller, and a stop ends it\n");
+
+        i2p::GatewayTorrentHost again(gateway.calls(), i2p::TorrentHostConfig{}, i2p::Keys::generate());
+        CHECK(again.open() != 0);
+        again.add(slow);
+        CHECK(fromBase64(gateway.addAfter(adds).at("have").get<std::string>()) == Bytes{kFirstPieceBit | kThirdPieceBit});
+        const auto firstPieceReads = [reads]() {
+            const std::lock_guard<std::mutex> lock(reads->mutex);
+            return reads->ofFirstPiece;
+        };
+        const std::size_t before = firstPieceReads();
+        again.reopenLater([](std::uint32_t) {});
+        CHECK(fromBase64(gateway.addAfter(adds + 1).at("have").get<std::string>())
+            == Bytes{kFirstPieceBit | kThirdPieceBit});
+        CHECK(firstPieceReads() == before);
+    }
+    std::printf("TestGatewayTorrentHost: a new session of the gateway hashes only what was not yet checked\n");
+
+    {
+        const std::filesystem::path dataDir = root / "removed-last";
+        {
+            i2p::GatewayTorrentHost removing(gateway.calls(), i2p::TorrentHostConfig{}, i2p::Keys::generate());
+            CHECK(removing.open() != 0);
+            i2p::TorrentAdd single;
+            single.torrentFile = torrent;
+            single.infoHash = hash;
+            single.dataDir = dataDir;
+            removing.add(single);
+            CHECK(std::filesystem::exists(dataDir / "sealed.part"));
+            removing.remove(hash, true);
+            removing.stop();
+        }
+        CHECK(!std::filesystem::exists(dataDir / "sealed.part"));
+    }
+    std::printf("TestGatewayTorrentHost: a stop still removes the data asked to be removed\n");
 
     std::printf("TestGatewayTorrentHost passed\n");
     return 0;

@@ -1861,7 +1861,9 @@ bool TorrentShelf::settle(const std::shared_ptr<Entry>& entry, const std::int64_
     const bazarish::i2p::TorrentState& state = entry->state;
     if (state.phase == bazarish::i2p::TorrentPhase::eFailed) {
         report(*entry, TransferEvent{entry->fileId, entry->peer, TransferState::eFailed, 0, entry->size,
-                           state.error, TransferStage::eNone, localCause(LocalFailure::eFileUnwritable)});
+                           state.error, TransferStage::eNone,
+                           state.untold ? linkCause(LinkFailure::eGatewayUnreachable)
+                                        : localCause(LocalFailure::eFileUnwritable)});
         halt(*entry, state.error);
         reportSeeding(*entry);
         return true;
