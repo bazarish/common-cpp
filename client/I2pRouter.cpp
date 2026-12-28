@@ -684,8 +684,10 @@ void restartI2pRouter()
 // i2pd's RESEED_GIVEUP_TIMEOUT.
 constexpr int kReseedWaitSeconds = 180;
 constexpr int kReseedPollSeconds = 3;
+constexpr int kOwnRouters = 1;
 
 bool g_bootstrapFailed = false;
+std::atomic<std::uint64_t> g_bootstrapPasses{0};
 
 std::mutex& bootstrapMutex()
 {
@@ -701,6 +703,10 @@ bool knownEnough(const bazarish::i2p::Router& router)
 
 bool waitForNetDb(const bazarish::i2p::Router& router)
 {
+    // i2pd reseeds before its start returns: with no other router known by then none will come.
+    if (router.knownRouters() <= kOwnRouters) {
+        return false;
+    }
     const auto deadline
         = std::chrono::steady_clock::now() + std::chrono::seconds(kReseedWaitSeconds);
     while (std::chrono::steady_clock::now() < deadline) {
@@ -747,6 +753,7 @@ bool builtInRouterStarting()
 
 I2pBootstrap bootstrapI2pRouter(const std::filesystem::path& dataDir)
 {
+    const std::uint64_t passesBefore = g_bootstrapPasses.load();
     bazarish::i2p::Router& router = sharedI2pRouter(dataDir);
     const bazarish::i2p::Capabilities what = router.capabilities();
     if (!what.reseed || !what.routerCounters) {
@@ -757,8 +764,12 @@ I2pBootstrap bootstrapI2pRouter(const std::filesystem::path& dataDir)
         g_bootstrapFailed = false;
         return I2pBootstrap::eKnown;
     }
+    if (g_bootstrapFailed && g_bootstrapPasses.load() != passesBefore) {
+        return I2pBootstrap::eEmpty;
+    }
     const I2pBootstrap outcome = reseedPass(router);
     g_bootstrapFailed = outcome == I2pBootstrap::eEmpty;
+    ++g_bootstrapPasses;
     return outcome;
 }
 
