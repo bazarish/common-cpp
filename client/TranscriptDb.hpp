@@ -163,6 +163,7 @@ public:
     std::int64_t chatTimer(const std::string& peer) const;
     // Empty when the bot shows no menu.
     std::string botMenu(const std::string& peer) const;
+    std::string draft(const std::string& peer) const;
     std::vector<std::pair<std::string, std::int64_t>> expiredBy(std::int64_t nowMs) const;
     // Milliseconds; none while no message waits to expire.
     std::optional<std::int64_t> nextExpiryAt() const;
@@ -264,6 +265,7 @@ public:
     [[nodiscard]] bool setPinned(const std::string& peer, bool pinned);
     [[nodiscard]] bool setMessagePinned(const std::string& peer, std::int64_t id, bool pinned);
     [[nodiscard]] bool setChatTimer(const std::string& peer, std::int64_t seconds);
+    [[nodiscard]] bool setDraft(const std::string& peer, const std::string& text);
     [[nodiscard]] bool setBotMenu(const std::string& peer, const std::string& itemsJson);
     [[nodiscard]] bool trimReactionsAhead(const std::string& peer, std::int64_t keep);
     [[nodiscard]] bool setReaction(const std::string& peer, const std::string& target,

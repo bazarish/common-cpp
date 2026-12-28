@@ -429,6 +429,7 @@ bool TranscriptStore::open(const fs::path& file, const std::string& passphrase)
              "CREATE TABLE IF NOT EXISTS chat_timers ("
              "peer TEXT PRIMARY KEY, seconds INTEGER NOT NULL)",
              "CREATE TABLE IF NOT EXISTS bot_menus (peer TEXT PRIMARY KEY, items TEXT NOT NULL)",
+             "CREATE TABLE IF NOT EXISTS drafts (peer TEXT PRIMARY KEY, text TEXT NOT NULL)",
              "CREATE TABLE IF NOT EXISTS media_keys (e2eId TEXT PRIMARY KEY, key TEXT NOT NULL)",
              "CREATE TABLE IF NOT EXISTS expiries ("
              "id INTEGER PRIMARY KEY, peer TEXT NOT NULL, at INTEGER NOT NULL)",
@@ -1144,6 +1145,7 @@ bool TranscriptStore::forgetPeer(const std::string& peer)
     }
     for (const char* const statement : {"DELETE FROM pinned_chats WHERE peer = ?",
              "DELETE FROM chat_timers WHERE peer = ?", "DELETE FROM bot_menus WHERE peer = ?",
+             "DELETE FROM drafts WHERE peer = ?",
              "DELETE FROM group_state WHERE peer = ?", "DELETE FROM group_members WHERE peer = ?",
              "DELETE FROM group_rosters WHERE peer = ?", "DELETE FROM group_history WHERE peer = ?"}) {
         Query query(db_);
@@ -1706,6 +1708,31 @@ bool TranscriptStore::setBotMenu(const std::string& peer, const std::string& ite
         query.prepare("INSERT OR REPLACE INTO bot_menus (peer, items) VALUES (?, ?)");
         query.bind(peer);
         query.bind(itemsJson);
+    }
+    return query.exec() || failed();
+}
+
+std::string TranscriptReader::draft(const std::string& peer) const
+{
+    Query query(db_);
+    query.prepare("SELECT text FROM drafts WHERE peer = ? LIMIT 1");
+    query.bind(peer);
+    if (!query.exec() || !query.next()) {
+        return {};
+    }
+    return query.text(0);
+}
+
+bool TranscriptStore::setDraft(const std::string& peer, const std::string& text)
+{
+    Query query(db_);
+    if (text.empty()) {
+        query.prepare("DELETE FROM drafts WHERE peer = ?");
+        query.bind(peer);
+    } else {
+        query.prepare("INSERT OR REPLACE INTO drafts (peer, text) VALUES (?, ?)");
+        query.bind(peer);
+        query.bind(text);
     }
     return query.exec() || failed();
 }
