@@ -48,13 +48,6 @@ namespace {
 
 thread_local std::function<void(FetchStage)> stageSink;
 
-void sayStage(const FetchStage stage)
-{
-    if (stageSink) {
-        stageSink(stage);
-    }
-}
-
 std::shared_ptr<bazarish::i2p::Endpoint> takeThrowawayDest(bazarish::i2p::Router& router,
     const bazarish::i2p::Privacy privacy, const std::string& accountLabel,
     const std::string& target,
@@ -170,6 +163,13 @@ auto siteAnswer(bazarish::i2p::Stream& stream, const std::string& host, Exchange
 void tellFetchStages(std::function<void(FetchStage)> tell)
 {
     stageSink = std::move(tell);
+}
+
+void sayStage(const FetchStage stage)
+{
+    if (stageSink) {
+        stageSink(stage);
+    }
 }
 
 std::shared_ptr<bazarish::i2p::Endpoint> openSiteLink(bazarish::i2p::Router& router,

@@ -736,6 +736,15 @@ I2pBootstrap reseedPass(bazarish::i2p::Router& router)
 
 }  // namespace
 
+bool builtInRouterStarting()
+{
+    if (usingGatewayTransport() || usingSamTransport()) {
+        return false;
+    }
+    const auto running = sharedI2pRouterIfRunning();
+    return !running.has_value() || !knownEnough(running->get());
+}
+
 I2pBootstrap bootstrapI2pRouter(const std::filesystem::path& dataDir)
 {
     bazarish::i2p::Router& router = sharedI2pRouter(dataDir);

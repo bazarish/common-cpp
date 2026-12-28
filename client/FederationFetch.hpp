@@ -19,6 +19,7 @@
 namespace bazarish::client {
 
 enum class FetchStage {
+    eStartingRouter,
     eTakingDest,
     eBuildingDest,
     eReaching,
@@ -27,6 +28,7 @@ enum class FetchStage {
 };
 
 void tellFetchStages(std::function<void(FetchStage)> tell);
+void sayStage(FetchStage stage);
 
 FetchOutcome federationFetchOverI2p(bazarish::i2p::Router& router, const std::string& dest,
     const std::string& op, const Bytes& sealed, bazarish::i2p::Privacy privacy,

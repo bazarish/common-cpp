@@ -65,6 +65,8 @@ enum class I2pBootstrap {
 };
 
 I2pBootstrap bootstrapI2pRouter(const std::filesystem::path& dataDir);
+// The built-in router is off, or on and still without a network database.
+bool builtInRouterStarting();
 std::size_t knownRouterCount(const std::filesystem::path& dataDir);
 
 // In the order a first connection passes them.

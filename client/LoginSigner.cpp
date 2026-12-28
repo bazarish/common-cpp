@@ -125,6 +125,9 @@ std::optional<SiteReply> LoginSigner::askServer(const std::string& address, cons
     const std::string& target, const std::string& contentType, const std::string& body) const
 {
     const peer::Address host = peer::parseAddress(address);
+    if (builtInRouterStarting()) {
+        sayStage(FetchStage::eStartingRouter);
+    }
     if (bootstrapI2pRouter(i2pDataDir_) == I2pBootstrap::eEmpty) {
         throw LinkError(LinkFailure::eI2pUnreachable, "no reseed answered: this device has no network database");
     }
