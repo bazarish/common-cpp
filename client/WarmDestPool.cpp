@@ -168,7 +168,7 @@ void WarmDestPool::warmerLoop(const std::stop_token& stop)
                 auto watch = std::make_unique<bazarish::i2p::EndpointWatch>(
                     *endpoint, [this]() { stateChanged(); });
                 building.push_back({std::move(endpoint), std::move(watch),
-                    std::chrono::steady_clock::now(), generation, shape.privacy});
+                    std::chrono::steady_clock::now(), generation, shape.privacy, shape.label});
             } catch (const std::exception& error) {
                 bazarish::log::warn(
                     "warm-pool: a destination was not built; the pool waits to be asked again: {}",
@@ -194,7 +194,7 @@ void WarmDestPool::warmerLoop(const std::stop_token& stop)
                     target = size_;
                 }
                 bazarish::log::info("warm-pool: {} ready ({} warm, target {})",
-                    shape_().label, warm, target);
+                    it->label, warm, target);
                 it = building.erase(it);
             } else if (it->endpoint->lost()) {
                 bazarish::log::warn("warm-pool: the transport took a destination down before it warmed");

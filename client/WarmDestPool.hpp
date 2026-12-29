@@ -46,6 +46,7 @@ private:
         std::chrono::steady_clock::time_point startedAt;
         std::size_t generation = 0;
         bazarish::i2p::Privacy privacy = bazarish::i2p::Privacy::eMax;
+        std::string label;
     };
     struct Warm {
         std::shared_ptr<bazarish::i2p::Endpoint> endpoint;
