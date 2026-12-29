@@ -100,7 +100,6 @@ struct CellAnswer {
     CheckedHead head;
 };
 
-// The token keys the root signed and has not stopped, as a node lists them.
 std::vector<DenomKeyBody> tokenKeysFrom(const Bytes& body, const OwnerKey& root);
 
 // A key the relays do not hold in their logs would mark the one user it was shown to.
