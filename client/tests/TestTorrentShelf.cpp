@@ -467,6 +467,8 @@ try {
         if (intact) {
             CHECK(testutil::waitFor([&]() { return saved.text().find("\"done\":true") != std::string::npos; }));
             CHECK(events.savedTo("f9") == copy);
+            CHECK(itemOf(checking, "f9")->fetched && !itemOf(checking, "f9")->refused);
+            CHECK(!itemOf(checking, "f9")->stopped);
             CHECK(events.saw("f9", TransferStage::eSeeding));
             CHECK(events.fetchingIn("f9", TransferState::eDone));
             CHECK(!streamedAt(*vault, note).has_value());
@@ -477,6 +479,8 @@ try {
                 return item && item->state.phase == i2p::TorrentPhase::eFailed;
             }));
             CHECK(saved.text().find("does not match") != std::string::npos);
+            CHECK(itemOf(checking, "f9")->refused && !itemOf(checking, "f9")->fetched);
+            CHECK(itemOf(checking, "f9")->stopped);
             CHECK(!checking.pass("f9").has_value());
         }
     }
@@ -498,6 +502,7 @@ try {
             return item && item->state.phase == i2p::TorrentPhase::eFailed;
         }));
         CHECK(saved.text().find("not as long") != std::string::npos);
+        CHECK(itemOf(checking, "f11")->refused);
         CHECK(!std::filesystem::exists(dir.path() / "shorter.bin.part"));
     }
     std::printf("TestTorrentShelf: an encrypted torrent longer than its file's size is refused\n");

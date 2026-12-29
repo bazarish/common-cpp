@@ -90,6 +90,12 @@ struct TorrentItem {
     // Its bytes are being matched against the digest it was shared with.
     bool checking = false;
     bool verifiable = false;
+    // By hand, by its term or by a failure; one not opened yet since the start is not.
+    bool stopped = false;
+    // A fetch that is whole and, when it was shared with a digest, matched it.
+    bool fetched = false;
+    // Its bytes were not those of the digest or the size it was shared with; they are deleted.
+    bool refused = false;
     // When its bytes last matched on this run; 0 if they were not checked.
     std::int64_t matchedAtMs = 0;
     // Peers holding every piece: connected, seeding it for this account, or counted by a tracker.

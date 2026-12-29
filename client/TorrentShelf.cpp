@@ -71,6 +71,7 @@ constexpr char kPathSeparator = '/';
 // What i2pd's Torrent::AdjustName changes in a name another client saves.
 constexpr std::string_view kNotInTorrentNames = "\\:<>\"|?*";
 constexpr unsigned char kFirstPrintable = 0x20;
+constexpr char kDigestMismatch[] = "the file does not match its digest";
 constexpr char kLengthMismatch[] = "the torrent is not as long as the file it carries";
 constexpr std::int64_t kResumeSaveEveryMs = 30 * 1000;
 
@@ -1438,6 +1439,8 @@ std::vector<TorrentItem> TorrentShelf::items()
         item.key = toHex(entry->ticket.key.bytes());
         item.onDisk
             = !entry->stored && entry->lost != DataLoss::eMissing && (entry->tree != nullptr || entry->anyData());
+        item.stopped = entry->stopped;
+        item.fetched = entry->done;
         item.verifiable = entry->checkable() && entry->lost != DataLoss::eMissing;
         item.matchedAtMs = entry->matchedAtMs;
         item.lost = entry->stopped ? entry->lost : DataLoss::eNone;
@@ -1461,6 +1464,7 @@ std::vector<TorrentItem> TorrentShelf::items()
             item.state.phase = entry->error.empty() ? bazarish::i2p::TorrentPhase::eStopped
                                                     : bazarish::i2p::TorrentPhase::eFailed;
             item.state.error = entry->error;
+            item.refused = entry->error == kDigestMismatch || entry->error == kLengthMismatch;
             item.state.downloadRate = 0;
             item.state.uploadRate = 0;
             item.state.connections = 0;
@@ -1822,10 +1826,10 @@ bool TorrentShelf::settle(const std::shared_ptr<Entry>& entry, const std::int64_
             return true;
         }
         if (!work->matched) {
-            halt(*entry, "the file does not match its digest");
+            halt(*entry, kDigestMismatch);
             removeFetched(*entry, true);
             report(*entry, TransferEvent{entry->fileId, entry->peer, TransferState::eFailed, 0,
-                               entry->size, "the file does not match its digest", TransferStage::eNone,
+                               entry->size, kDigestMismatch, TransferStage::eNone,
                                linkCause(LinkFailure::eServerMalformed)});
             return true;
         }
