@@ -95,6 +95,8 @@ public:
     std::uint64_t cellFeeDueUsd() const;
     DepositQuote quote(const Bytes& depositId);
     std::uint64_t balanceUsd() const;
+    std::uint64_t expiredUsd() const;
+    void forgetExpired();
     bool hasCell() const;
     std::uint64_t makeCell();
 
@@ -152,12 +154,14 @@ private:
     std::vector<Bytes> pickExact(std::uint64_t valueUsd) const;
     std::vector<DenomKeyBody> trustedKeys();
     std::vector<DenomKeyBody> issuingKeys();
+    std::vector<DenomKeyBody> issuingFrom(const std::vector<DenomKeyBody>& keys);
     std::size_t mergeSmallTokens();
     void checkTokenKeys(const std::vector<DenomKeyBody>& keys, std::uint64_t now);
     std::vector<Bytes> pay(std::uint64_t valueUsd);
     std::uint64_t exchangeIn(const std::vector<std::pair<Bytes, std::uint64_t>>& incoming,
         const std::vector<DenomKeyBody>& issuing);
     std::size_t returnExpiringGifts();
+    std::optional<nlohmann::json> mergeCell();
     void removeWhere(const char* list, const std::function<bool(const nlohmann::json&)>& gone);
     void settle();
     const CheckedHead& masterHead();

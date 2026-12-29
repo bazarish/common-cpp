@@ -1713,6 +1713,9 @@ public:
     void aliasRemoveDeposit(const std::string& id);
     std::uint64_t aliasRedeem(const std::string& id);
     std::uint64_t aliasBalanceUsd();
+    std::uint64_t aliasExpiredUsd();
+    bool aliasHasExpired();
+    void aliasForgetExpired();
     bool aliasWalletReady();
     void aliasBuy(const std::string& nameWithWord, std::uint64_t years);
     void aliasRenew(const std::string& alias, std::uint64_t years);

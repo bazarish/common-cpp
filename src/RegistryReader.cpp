@@ -19,10 +19,12 @@ bool newer(const Head& a, const Head& b)
     return a.epoch != b.epoch ? a.epoch > b.epoch : a.seq > b.seq;
 }
 
-using Check = std::function<ProvenEntry(const std::string&, const Bytes&)>;
+template <typename Answer>
+using Check = std::function<Answer(const std::string&, const Bytes&)>;
 
-std::vector<ProvenEntry> askAll(
-    const std::vector<std::string>& hosts, const std::string& target, const RegistryGet& get, const Check& check)
+template <typename Answer>
+std::vector<Answer> askAll(const std::vector<std::string>& hosts, const std::string& target, const RegistryGet& get,
+    const Check<Answer>& check)
 {
     std::vector<std::future<std::optional<Bytes>>> asked;
     for (const std::string& host : hosts) {
@@ -35,7 +37,7 @@ std::vector<ProvenEntry> askAll(
             }
         }));
     }
-    std::vector<ProvenEntry> checked;
+    std::vector<Answer> checked;
     for (std::size_t i = 0; i < hosts.size(); ++i) {
         const std::optional<Bytes> body = asked[i].get();
         if (!body.has_value()) {
@@ -60,7 +62,7 @@ const std::vector<ProvenEntry>& requireAnswer(const std::vector<ProvenEntry>& an
 
 // A node that stays silent, or whose answer does not check out or is behind the floor, gives its turn to the next.
 std::vector<ProvenEntry> askSome(std::vector<std::string> hosts, const std::string& target, const RegistryGet& get,
-    const Check& check, const HeadFloor& floor)
+    const Check<ProvenEntry>& check, const HeadFloor& floor)
 {
     shuffleSecurely(hosts);
     std::vector<ProvenEntry> current;
@@ -83,7 +85,7 @@ std::vector<ProvenEntry> askSome(std::vector<std::string> hosts, const std::stri
     return current;
 }
 
-Check slotCheck(const NameSlot& slot, const OwnerKey& root, const std::uint64_t now)
+Check<ProvenEntry> slotCheck(const NameSlot& slot, const OwnerKey& root, const std::uint64_t now)
 {
     return [&slot, &root, now](const std::string& host, const Bytes& body) {
         return checkProvenAnswer(host, body, "leaf", slotKey(slot.slot), true, root, now);
@@ -284,7 +286,7 @@ CellAnswer readCell(const Bytes& cellId, const std::vector<std::string>& hosts, 
     const OwnerKey& root, const std::uint64_t now, HeadFloor& floor)
 {
     const std::vector<ProvenEntry> answers
-        = askAll(hosts, "/api/cell/" + toHex(cellId), get, [&](const std::string& host, const Bytes& body) {
+        = askAll<ProvenEntry>(hosts, "/api/cell/" + toHex(cellId), get, [&](const std::string& host, const Bytes& body) {
               return checkProvenAnswer(host, body, "cell", cellId, false, root, now);
           });
     const ProvenEntry& newest = chooseNewest(requireAnswer(answers), get);
@@ -298,6 +300,43 @@ CellAnswer readCell(const Bytes& cellId, const std::vector<std::string>& hosts, 
         answer.cell = std::move(cell);
     }
     return answer;
+}
+
+std::vector<DenomKeyBody> tokenKeysFrom(const Bytes& body, const OwnerKey& root)
+{
+    std::vector<DenomKeyBody> keys;
+    for (const nlohmann::json& one : parseCanonicalCbor(body)) {
+        const RootSigned doc = rootDocFromJson(one.at("doc"));
+        if (one.at("stopped").get<bool>() || !verifyBody(root, kDenomKeyDomain, doc.body, doc.sig)) {
+            continue;
+        }
+        keys.push_back(decodeDenomKeyBody(doc.body));
+    }
+    return keys;
+}
+
+void requireKeysInLog(const std::vector<DenomKeyBody>& issuing, const std::vector<std::string>& relays,
+    const RegistryGet& get, const OwnerKey& root)
+{
+    const std::vector<std::vector<DenomKeyBody>> logged = askAll<std::vector<DenomKeyBody>>(relays, kTokenKeysTarget, get,
+        [&root](const std::string&, const Bytes& body) { return tokenKeysFrom(body, root); });
+    for (const DenomKeyBody& key : issuing) {
+        const Bytes wanted = encodeDenomKeyBody(key);
+        bool held = false;
+        for (const std::vector<DenomKeyBody>& keys : logged) {
+            for (const DenomKeyBody& other : keys) {
+                if (encodeDenomKeyBody(other) == wanted) {
+                    held = true;
+                } else if (other.valueUsd == key.valueUsd && other.issueFrom < key.issueUntil
+                    && key.issueFrom < other.issueUntil) {
+                    throw RegistryConflict("a relay holds another token key of " + std::to_string(key.valueUsd) + " USD");
+                }
+            }
+        }
+        if (!held) {
+            throw RegistryUnavailable("no relay confirms the token key of " + std::to_string(key.valueUsd) + " USD");
+        }
+    }
 }
 
 }  // namespace bazarish::registry

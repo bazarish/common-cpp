@@ -17,6 +17,8 @@ namespace bazarish::registry {
 // How many nodes, picked at random, a lookup of a name compares.
 inline constexpr std::size_t kLookupAnswers = 3;
 
+inline constexpr char kTokenKeysTarget[] = "/api/keys";
+
 using RegistryGet = std::function<std::optional<Bytes>(const std::string& host, const std::string& target)>;
 
 class RegistryUnavailable : public std::runtime_error {
@@ -97,6 +99,13 @@ struct CellAnswer {
     std::optional<Cell> cell;
     CheckedHead head;
 };
+
+// The token keys the root signed and has not stopped, as a node lists them.
+std::vector<DenomKeyBody> tokenKeysFrom(const Bytes& body, const OwnerKey& root);
+
+// A key the relays do not hold in their logs would mark the one user it was shown to.
+void requireKeysInLog(const std::vector<DenomKeyBody>& issuing, const std::vector<std::string>& relays,
+    const RegistryGet& get, const OwnerKey& root);
 
 CellAnswer readCell(const Bytes& cellId, const std::vector<std::string>& hosts, const RegistryGet& get,
     const OwnerKey& root, std::uint64_t now, HeadFloor& floor);

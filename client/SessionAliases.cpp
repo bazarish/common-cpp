@@ -473,6 +473,21 @@ std::uint64_t Session::AliasWork::aliasBalanceUsd()
     return wallet().balanceUsd();
 }
 
+std::uint64_t Session::AliasWork::aliasExpiredUsd()
+{
+    return wallet().expiredUsd();
+}
+
+bool Session::AliasWork::aliasHasExpired()
+{
+    return hasWallet() && wallet().expiredUsd() != 0;
+}
+
+void Session::AliasWork::aliasForgetExpired()
+{
+    wallet().forgetExpired();
+}
+
 bool Session::AliasWork::aliasWalletReady()
 {
     return wallet().hasCell();

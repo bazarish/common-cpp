@@ -29,6 +29,7 @@ constexpr char kSpent[] = "spent";
 constexpr char kGiven[] = "given";
 constexpr char kShared[] = "shared";
 constexpr char kStopped[] = "stopped";
+constexpr char kExpiredUsd[] = "expiredUsd";
 constexpr char kRulesCode[] = "RULES";
 constexpr std::uint64_t kGiftReturnLeadSeconds = 7 * kDaySeconds;
 constexpr std::size_t kGiftIdBytes = 16;
@@ -106,6 +107,7 @@ json sealedState(const json& state, const std::uint64_t writtenAt)
 {
     json sealed = state;
     sealed["cellWrittenAt"] = writtenAt;
+    sealed.erase(kExpiredUsd);
     return sealed;
 }
 
@@ -251,24 +253,23 @@ json RegistryWallet::ask(const std::string& op, const json& body)
 
 std::vector<DenomKeyBody> RegistryWallet::trustedKeys()
 {
-    const std::optional<Bytes> keysBody = link_.get(link_.readHosts.front(), "/api/keys");
+    const std::optional<Bytes> keysBody = link_.get(link_.readHosts.front(), kTokenKeysTarget);
     if (!keysBody.has_value()) {
         throw RegistryUnavailable("the registry's master does not name its token keys");
     }
-    std::vector<DenomKeyBody> keys;
-    for (const json& one : parseCanonicalCbor(*keysBody)) {
-        const RootSigned doc = rootDocFromJson(one.at("doc"));
-        if (one.at("stopped").get<bool>() || !verifyBody(link_.root, kDenomKeyDomain, doc.body, doc.sig)) {
-            continue;
-        }
-        keys.push_back(decodeDenomKeyBody(doc.body));
-    }
-    return keys;
+    return tokenKeysFrom(*keysBody, link_.root);
 }
 
 std::vector<DenomKeyBody> RegistryWallet::issuingKeys()
 {
-    return issuingAmong(trustedKeys(), link_.clock());
+    return issuingFrom(trustedKeys());
+}
+
+std::vector<DenomKeyBody> RegistryWallet::issuingFrom(const std::vector<DenomKeyBody>& keys)
+{
+    const std::vector<DenomKeyBody> issuing = issuingAmong(keys, link_.clock());
+    requireKeysInLog(issuing, link_.relayHosts, link_.get, link_.root);
+    return issuing;
 }
 
 json RegistryWallet::tokenJsonOf(const Bytes& prepared) const
@@ -683,6 +684,19 @@ std::uint64_t RegistryWallet::balanceUsd() const
     return total;
 }
 
+std::uint64_t RegistryWallet::expiredUsd() const
+{
+    const std::lock_guard lock(mutex_);
+    return state_.value(kExpiredUsd, std::uint64_t{0});
+}
+
+void RegistryWallet::forgetExpired()
+{
+    const std::lock_guard lock(mutex_);
+    state_.erase(kExpiredUsd);
+    save();
+}
+
 std::vector<std::pair<std::uint64_t, Bytes>> RegistryWallet::largestFirst() const
 {
     std::vector<std::pair<std::uint64_t, Bytes>> held;
@@ -748,6 +762,7 @@ std::size_t RegistryWallet::mergeSmallTokens()
 
 std::vector<Bytes> RegistryWallet::pay(const std::uint64_t valueUsd)
 {
+    checkTokenKeys(trustedKeys(), link_.clock());
     if (balanceUsd() < valueUsd) {
         throw RegistryRefused("FUNDS", "the wallet holds less than the price", {{"priceUsd", valueUsd}});
     }
@@ -1019,14 +1034,14 @@ std::size_t RegistryWallet::resumeOpen()
 std::size_t RegistryWallet::refreshAgingTokens()
 {
     const Operation operation(*this);
-    const std::size_t returned = returnExpiringGifts();
     const std::uint64_t now = link_.clock();
     const std::vector<DenomKeyBody> keys = trustedKeys();
     checkTokenKeys(keys, now);
+    const std::size_t returned = returnExpiringGifts();
     const std::size_t merged = mergeSmallTokens();
     std::vector<std::pair<Bytes, std::uint64_t>> aging;
     for (const DenomKeyBody& key : keys) {
-        if (key.acceptUntil > now + kTokenRefreshLeadSeconds) {
+        if (key.acceptUntil > now + kTokenRefreshLeadSeconds || now < key.issueUntil) {
             continue;
         }
         for (const json& token : state_.at("tokens")) {
@@ -1035,7 +1050,7 @@ std::size_t RegistryWallet::refreshAgingTokens()
             }
         }
     }
-    const std::vector<DenomKeyBody> issuing = issuingAmong(keys, now);
+    const std::vector<DenomKeyBody> issuing = aging.empty() ? std::vector<DenomKeyBody>{} : issuingFrom(keys);
     for (std::size_t from = 0; from < aging.size(); from += kMaxTokensPerOp) {
         std::vector<Bytes> inputs;
         std::uint64_t sum = 0;
@@ -1053,25 +1068,42 @@ std::size_t RegistryWallet::refreshAgingTokens()
 
 void RegistryWallet::checkTokenKeys(const std::vector<DenomKeyBody>& keys, const std::uint64_t now)
 {
-    bool changed = false;
-    for (json& token : state_["tokens"]) {
-        if (token.at("state") != kHeld) {
-            continue;
-        }
+    const auto keyOf = [&keys](const json& token) {
         const Bytes keyId = bytesOf(token.at("keyId"));
-        const auto key = std::find_if(
-            keys.begin(), keys.end(), [&keyId](const DenomKeyBody& known) { return known.keyId == keyId; });
-        const bool stopped = key == keys.end();
-        const bool expired = !stopped && key->acceptUntil < now;
-        if (!expired && stopped == token.value(kStopped, false)) {
+        return std::find_if(keys.begin(), keys.end(), [&keyId](const DenomKeyBody& known) { return known.keyId == keyId; });
+    };
+    const auto expired = [&](const json& token) {
+        const auto key = keyOf(token);
+        return (token.at("state") == kHeld || token.at("state") == kGiven) && key != keys.end() && key->acceptUntil < now;
+    };
+    bool changed = false;
+    std::optional<json> cell;
+    if (hasCell() && std::any_of(state_.at("tokens").begin(), state_.at("tokens").end(), expired)) {
+        cell = mergeCell();
+    }
+    const auto movedElsewhere = [&cell](const json& token) {
+        return cell.has_value() && std::none_of(cell->at("tokens").begin(), cell->at("tokens").end(),
+            [&token](const json& kept) { return kept.at("prepared") == token.at("prepared"); });
+    };
+    std::uint64_t lostUsd = 0;
+    for (json& token : state_["tokens"]) {
+        if (expired(token)) {
+            if (token.at("state") == kHeld && !movedElsewhere(token)) {
+                lostUsd += token.at("value").get<std::uint64_t>();
+            }
+            token["state"] = kSpent;
+            changed = true;
             continue;
         }
-        changed = true;
-        token[kStopped] = stopped;
-        if (expired) {
-            token["state"] = kSpent;
-            log::warn("registry: a token of {} USD ran out with its key", token.at("value").get<std::uint64_t>());
+        const bool stopped = keyOf(token) == keys.end();
+        if (token.at("state") == kHeld && stopped != token.value(kStopped, false)) {
+            token[kStopped] = stopped;
+            changed = true;
         }
+    }
+    if (lostUsd != 0) {
+        state_[kExpiredUsd] = expiredUsd() + lostUsd;
+        log::warn("registry: tokens of {} USD ran out with their keys", lostUsd);
     }
     if (changed) {
         cellChanged();
@@ -1184,6 +1216,7 @@ std::uint64_t RegistryWallet::take(const Bytes& handed)
         }
         incoming.emplace_back(prepared, key->valueUsd);
     }
+    const std::vector<DenomKeyBody> issuing = issuingFrom(keys);
     const json& handedTokens = parsed.at("tokens");
     for (std::size_t i = 0; i < incoming.size(); ++i) {
         const Bytes& prepared = incoming[i].first;
@@ -1198,7 +1231,7 @@ std::uint64_t RegistryWallet::take(const Bytes& handed)
             (*kept)[kShared] = true;
         }
     }
-    const std::uint64_t taken = exchangeIn(incoming, issuingAmong(keys, now));
+    const std::uint64_t taken = exchangeIn(incoming, issuing);
     settle();
     if (taken == 0) {
         throw RegistryRefused("SPENT", "these tokens were already taken", nullptr);
@@ -1427,20 +1460,29 @@ bool RegistryWallet::rereadCell(const std::uint64_t notBefore)
     return false;
 }
 
-bool RegistryWallet::restoreFromCell()
+std::optional<json> RegistryWallet::mergeCell()
 {
-    const Operation operation(*this);
     const CellKeys keys = cellKeys(nameSeed_);
     const CellAnswer answer = readCell(keys.cellId, link_.readHosts, link_.get, link_.root, link_.clock(), *link_.floor);
     if (!answer.cell.has_value()) {
-        return false;
+        return std::nullopt;
     }
     const std::optional<SecretBytes> opened = openCell(keys.sealSeed, keys.cellId, answer.cell->seq, answer.cell->box);
     if (!opened.has_value()) {
         throw RegistryConflict("the account's cell does not open");
     }
-    mergeState(state_, parseCanonicalCbor(opened->bytes()));
+    json theirs = parseCanonicalCbor(opened->bytes());
+    mergeState(state_, theirs);
     state_["cellSeq"] = std::max(state_.at("cellSeq").get<std::uint64_t>(), answer.cell->seq);
+    return theirs;
+}
+
+bool RegistryWallet::restoreFromCell()
+{
+    const Operation operation(*this);
+    if (!mergeCell().has_value()) {
+        return false;
+    }
     settle();
     return true;
 }
