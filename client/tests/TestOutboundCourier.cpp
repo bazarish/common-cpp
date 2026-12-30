@@ -21,6 +21,7 @@
 #include <condition_variable>
 #include <cstdint>
 #include <cstdio>
+#include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -808,6 +809,68 @@ try {
         CHECK(lookups.load() == 0);
         std::printf("TestOutboundCourier: a delivery our own lost link broke waited without blaming"
                     " the recipient and went once our server answered\n");
+    }
+
+    {
+        Record record;
+        FakeNet net(keys);
+        net.cached = 1;
+        std::atomic<bool> linkUp{false};
+        OutboundCourier::Links links = net.links(true);
+        links.openStream = [&linkUp, open = links.openStream](const std::string& toDest,
+                               const std::chrono::seconds timeout) {
+            return linkUp.load() ? open(toDest, timeout) : nullptr;
+        };
+        OutboundCourier courier(links, {}, quick(kFarRecheck));
+        courier.submit(letterTo(keys, dest, 1), record.watchFor(1));
+        CHECK(waits(record, 1));
+        CHECK(testutil::waitFor([&net]() { return net.lookupsMade() == 1; }));
+        linkUp = true;
+        CHECK(staysUnsettled(record, 1));
+        courier.heard(kOwnMailboxRoute);
+        CHECK(settles(record, 1));
+        CHECK(record.outcome(1)->stored);
+        CHECK(net.dialled() == std::vector<int>({1}));
+        std::printf("TestOutboundCourier: a silence on a link nobody knew was dead ends with our"
+                    " server's answer\n");
+    }
+
+    {
+        Record record;
+        std::atomic<int> dials{0};
+        std::function<void()> serverAnswers;
+        const OutboundCourier::Links links = dialling([&](const std::string&) -> std::shared_ptr<DeliveryStream> {
+            if (++dials == 1) {
+                serverAnswers();
+                return nullptr;
+            }
+            return std::make_shared<ServerStream>(keys.serving);
+        });
+        OutboundCourier courier(links, {}, quick(kFarRecheck));
+        serverAnswers = [&courier]() { courier.heard(kOwnMailboxRoute); };
+        courier.submit(letterTo(keys, dest, 1), record.watchFor(1));
+        CHECK(settles(record, 1));
+        CHECK(record.outcome(1)->stored);
+        CHECK(dials.load() == 2);
+        CHECK(!record.saw(1, kPhaseWaiting));
+        std::printf("TestOutboundCourier: an attempt begun before our server answered is made"
+                    " again at once\n");
+    }
+
+    {
+        Record record;
+        FakeNet net(keys);
+        net.live = 2;
+        OutboundCourier courier(net.links(true), {}, quick(kFarRecheck));
+        courier.submit(letterTo(keys, dest, 1), record.watchFor(1));
+        CHECK(testutil::waitFor([&net]() { return net.lookupsMade() == 1; }));
+        courier.heard(kOwnMailboxRoute);
+        CHECK(testutil::waitFor([&net]() { return net.lookupsMade() == 2; }));
+        courier.heard(kOwnMailboxRoute);
+        CHECK(staysUnsettled(record, 1));
+        CHECK(net.dialled() == std::vector<int>({1, 1}));
+        std::printf("TestOutboundCourier: a recipient silent on a proven link is not dialled on"
+                    " every answer of our server\n");
     }
 
     {

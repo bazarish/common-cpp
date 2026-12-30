@@ -187,6 +187,9 @@ void OutboundCourier::submit(Letter letter, DeliveryWatch watch)
             throw std::logic_error("a letter is handed to the courier once");
         }
         const auto gate = gates_.find(letter.route);
+        if (gate != gates_.end()) {
+            gate->second.linkProven = false;
+        }
         Held held;
         held.letter = std::move(letter);
         if (gate != gates_.end() && gate->second.closed) {
@@ -247,11 +250,14 @@ void OutboundCourier::heard(const std::string& route)
     {
         const std::lock_guard<std::mutex> lock(mutex_);
         if (route == kOwnMailboxRoute) {
+            ++serverAnswers_;
             bool opened = false;
             for (auto& [gated, gate] : gates_) {
-                if (gate.closed && (gate.awaitsServer || gated == kOwnMailboxRoute)) {
+                if (gate.closed
+                    && (gate.awaitsServer || gate.linkDoubted || gated == kOwnMailboxRoute)) {
                     gate.closed = false;
                     gate.awaitsServer = false;
+                    gate.linkProven = true;
                     opened = true;
                 }
             }
@@ -279,7 +285,7 @@ void OutboundCourier::unreachable(const std::string& route)
         if (route == kOwnMailboxRoute || (gate != gates_.end() && gate->second.closed)) {
             return;
         }
-        for (const auto& [watch, phase] : closeGateLocked(route, false)) {
+        for (const auto& [watch, phase] : closeGateLocked(route, false, true)) {
             if (watch.onPhase) {
                 notices_.push_back(Notice{watch, phase, std::nullopt});
             }
@@ -510,6 +516,8 @@ std::optional<OutboundCourier::Job> OutboundCourier::pickLocked()
         gate.busy = true;
         job.kind = JobKind::eAttempt;
         job.letter = held.letter;
+        job.linkProven = std::exchange(gate.linkProven, false);
+        job.serverAnswersBefore = serverAnswers_;
         job.keepOwn = leavesFromItsOwnAddress(held.letter) && !held.started;
         held.started = true;
         held.inFlight = true;
@@ -617,13 +625,14 @@ void OutboundCourier::phase(const std::uint64_t seq, const std::string& phase)
 
 // A failure of our own link says nothing of the recipient: the gate opens once our server answers.
 std::vector<std::pair<DeliveryWatch, std::string>> OutboundCourier::closeGateLocked(
-    const std::string& route, const bool ownLink)
+    const std::string& route, const bool ownLink, const bool linkDoubted)
 {
     Gate& gate = gates_[route];
     gate.closed = true;
     gate.recheckAt = device::SleepProofClock::now() + timings_.recheck;
     gate.lookupDue = !ownLink && route != kOwnMailboxRoute && static_cast<bool>(links_.lookup);
     gate.awaitsServer = ownLink;
+    gate.linkDoubted = linkDoubted;
     gate.lookupBlind = false;
     gate.failedSeenKnown = false;
     gate.failedSeen.reset();
@@ -678,8 +687,13 @@ void OutboundCourier::runAttempt(const Job& job)
             } else if (moved && !ownLink) {
                 bazarish::log::info("{} was not reached while this device moved network:"
                                     " sending again", routeName(job.route, job.letter.peer));
+            } else if (held->second.letter.route == job.route && !job.linkProven
+                && serverAnswers_ != job.serverAnswersBefore) {
+                gates_[job.route].linkProven = true;
+                bazarish::log::info("{} was not reached by an attempt begun before our server"
+                                    " answered: sending again", routeName(job.route, job.letter.peer));
             } else if (held->second.letter.route == job.route && ownLink) {
-                waiting = closeGateLocked(job.route, true);
+                waiting = closeGateLocked(job.route, true, false);
                 bazarish::log::warn("{} was not reached: this device {}; what waits for it goes"
                                     " when our server answers",
                     routeName(job.route, job.letter.peer),
@@ -689,7 +703,7 @@ void OutboundCourier::runAttempt(const Job& job)
                 bazarish::log::info("{} answered and the stream broke: sending again",
                     routeName(job.route, job.letter.peer));
             } else if (held->second.letter.route == job.route) {
-                waiting = closeGateLocked(job.route, false);
+                waiting = closeGateLocked(job.route, false, !job.linkProven);
                 bazarish::log::warn("{} did not answer: what waits for it goes {}",
                     routeName(job.route, job.letter.peer),
                     job.route == kOwnMailboxRoute ? "when our server answers"
@@ -730,6 +744,7 @@ void OutboundCourier::runLookup(const Job& job)
             if (found->after.has_value() && i2p::publishedLater(*found->after, gate.failedSeen)) {
                 gate.closed = false;
                 gate.awaitsServer = false;
+                gate.linkProven = true;
                 newer = true;
                 bazarish::log::info(
                     "{} published a newer lease set: trying again", routeName(job.route, job.letter.peer));

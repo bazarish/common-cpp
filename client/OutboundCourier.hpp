@@ -176,6 +176,8 @@ private:
         bool lookupBlind = false;
         // Opens once our server has answered: our own link failed, or it came back.
         bool awaitsServer = false;
+        bool linkDoubted = false;
+        bool linkProven = false;
         bool failedSeenKnown = false;
         std::optional<i2p::LeaseSetSeen> failedSeen;
         device::SleepProofClock::time_point recheckAt;
@@ -188,6 +190,8 @@ private:
         std::string route;
         Letter letter;
         bool keepOwn = false;
+        bool linkProven = false;
+        std::uint64_t serverAnswersBefore = 0;
     };
 
     struct Notice {
@@ -219,7 +223,7 @@ private:
     Answer attempt(const Letter& letter, Outcome& outcome);
     Answer attemptFederation(const Letter& letter, Outcome& outcome);
     std::vector<std::pair<DeliveryWatch, std::string>> closeGateLocked(
-        const std::string& route, bool ownLink);
+        const std::string& route, bool ownLink, bool linkDoubted);
     void phase(std::uint64_t seq, const std::string& phase);
     void carryReturned();
     void watch(const std::shared_ptr<DeliveryStream>& stream,
@@ -237,6 +241,7 @@ private:
     std::vector<Notice> notices_;
     std::vector<Settled> withdrawn_;
     std::map<std::string, Gate> gates_;
+    std::uint64_t serverAnswers_ = 0;
     bool running_ = true;
     std::vector<std::thread> workers_;
 
