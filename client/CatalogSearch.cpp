@@ -270,6 +270,15 @@ std::vector<CatalogHit> rankHits(const std::vector<catalog::SearchAnswer>& answe
     return hits;
 }
 
+void noteOutcome(KnownNode& node, const NodeOutcome outcome, const bool anyAnswered)
+{
+    if (outcome == NodeOutcome::eAnswered) {
+        node.failures = 0;
+    } else if (outcome == NodeOutcome::eFailed || anyAnswered) {
+        ++node.failures;
+    }
+}
+
 std::vector<KnownNode> keepKnown(std::vector<KnownNode> known, const std::vector<std::string>& heard)
 {
     std::erase_if(known, [](const KnownNode& node) { return node.failures >= catalog::kNodeFailures; });
@@ -322,36 +331,37 @@ CatalogSearch searchCatalogOverI2p(i2p::Router& router, const i2p::Privacy priva
     peer::Client client(router.backend() == i2p::Backend::eGateway ? peer::Padding::eBuckets : peer::Padding::eNone);
     std::mutex mutex;
     std::vector<catalog::SearchAnswer> answers;
-    std::vector<std::future<bool>> asked;
+    std::vector<std::future<NodeOutcome>> asked;
     for (const std::size_t index : order) {
         const std::string address = known[index].address;
-        asked.push_back(std::async(std::launch::async, [&client, &raw, &request, &mutex, &answers, &rank, &watch, address] {
+        asked.push_back(std::async(std::launch::async, [&client, &raw, &request, &mutex, &answers, &rank, &watch, &stop, address] {
+            const auto unanswered
+                = [&stop] { return stop.stop_requested() ? NodeOutcome::eCut : NodeOutcome::eFailed; };
             try {
                 const std::optional<tunnel::Response> response = client.ask(peer::parseAddress(address),
                     peer::requestFor("POST", catalog::kSearchPath, catalog::encodeSearchRequest(request)), raw);
                 if (!response.has_value() || response->status != kStatusOk) {
-                    return false;
+                    return unanswered();
                 }
                 catalog::SearchAnswer answer = catalog::decodeSearchAnswer(response->body);
                 const std::lock_guard<std::mutex> lock(mutex);
                 answers.push_back(std::move(answer));
                 watch.found(rank(answers));
-                return true;
+                return NodeOutcome::eAnswered;
             } catch (const std::exception& error) {
                 log::info("catalog: a search at {} failed: {}", log::redact(address), error.what());
-                return false;
+                return unanswered();
             }
         }));
     }
     CatalogSearch result;
     result.asked = order.size();
+    std::vector<NodeOutcome> outcomes;
+    for (std::future<NodeOutcome>& one : asked) {
+        outcomes.push_back(one.get());
+    }
     for (std::size_t i = 0; i < order.size(); ++i) {
-        KnownNode& node = known[order[i]];
-        if (asked[i].get()) {
-            node.failures = 0;
-        } else if (!stop.stop_requested()) {
-            ++node.failures;
-        }
+        noteOutcome(known[order[i]], outcomes[i], !answers.empty());
     }
     std::vector<std::string> heard;
     if (hunt.has_value()) {

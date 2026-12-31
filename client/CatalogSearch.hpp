@@ -39,6 +39,15 @@ std::vector<CatalogHit> rankHits(const std::vector<catalog::SearchAnswer>& answe
     const std::vector<std::string>& queryTerms, const WordsOf& wordsOf, const registry::OwnerKey& registryRoot,
     std::uint64_t now);
 
+enum class NodeOutcome {
+    eAnswered,
+    eFailed,
+    eCut,
+};
+
+// A node cut short by the end of the search failed only if another one answered: that one shows our side works.
+void noteOutcome(KnownNode& node, NodeOutcome outcome, bool anyAnswered);
+
 // Heard addresses join at the end; a node that failed kNodeFailures times in a row leaves.
 std::vector<KnownNode> keepKnown(std::vector<KnownNode> known, const std::vector<std::string>& heard);
 

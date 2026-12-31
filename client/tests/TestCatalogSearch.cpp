@@ -117,12 +117,26 @@ void checkKnown()
     CHECK(client::keepKnown({}, many).size() == kKnownNodes);
 }
 
+void checkOutcomes()
+{
+    KnownNode node{"node", 1};
+    client::noteOutcome(node, client::NodeOutcome::eCut, false);
+    CHECK(node.failures == 1);
+    client::noteOutcome(node, client::NodeOutcome::eCut, true);
+    CHECK(node.failures == 2);
+    client::noteOutcome(node, client::NodeOutcome::eFailed, false);
+    CHECK(node.failures == 3);
+    client::noteOutcome(node, client::NodeOutcome::eAnswered, true);
+    CHECK(node.failures == 0);
+}
+
 }  // namespace
 
 int main()
 try {
     checkRanking();
     checkKnown();
+    checkOutcomes();
     return 0;
 } catch (...) {
     return testutil::failed();
