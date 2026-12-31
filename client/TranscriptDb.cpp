@@ -17,12 +17,10 @@
 
 #include <algorithm>
 #include <array>
-#include <chrono>
 #include <limits>
 #include <mutex>
 #include <stdexcept>
 #include <system_error>
-#include <thread>
 
 namespace bazarish::client {
 
@@ -94,6 +92,7 @@ public:
 
     bool exec()
     {
+        const WriteTurn turn(stmt_.get());
         const int status = sqlite3_step(stmt_.get());
         if (status != SQLITE_DONE && status != SQLITE_ROW) {
             log::warn("transcript: {}", sqlite3_errmsg(&db_));
@@ -148,6 +147,7 @@ class Transaction {
 public:
     explicit Transaction(const SqliteHandle& db)
         : db_(db)
+        , turn_(db.get())
     {
         Query begin(db_);
         begun_ = begin.exec("BEGIN IMMEDIATE");
@@ -177,6 +177,7 @@ public:
 
 private:
     const SqliteHandle& db_;
+    const WriteTurn turn_;
     bool begun_ = false;
     bool committed_ = false;
 };
@@ -2144,13 +2145,13 @@ bool TranscriptStore::compact(std::string& reason)
             reason = sqlite3_errmsg(db_.get());
             return false;
         }
-        const auto stepStarted = std::chrono::steady_clock::now();
-        if (sqlite3_exec(db_.get(), kVacuumStep.c_str(), nullptr, nullptr, nullptr) != SQLITE_OK) {
-            reason = sqlite3_errmsg(db_.get());
-            return false;
+        {
+            const WriteTurn turn(db_.get());
+            if (sqlite3_exec(db_.get(), kVacuumStep.c_str(), nullptr, nullptr, nullptr) != SQLITE_OK) {
+                reason = sqlite3_errmsg(db_.get());
+                return false;
+            }
         }
-        // A writer the step held off gets as long again to take its turn.
-        std::this_thread::sleep_for(std::chrono::steady_clock::now() - stepStarted);
         const std::int64_t left = freePages();
         if (left >= loose) {
             reason = "the free pages did not go back to the disk";

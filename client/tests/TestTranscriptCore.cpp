@@ -40,6 +40,7 @@ constexpr int kLooseMedia = 96;
 // Well under the 5 s busy timeout; a whole-file VACUUM of this file holds a writer for seconds.
 constexpr std::chrono::milliseconds kLongestWriteWait{1000};
 constexpr std::chrono::milliseconds kBetweenWrites{5};
+constexpr int kWritesAmongOthers = 200;
 constexpr std::size_t kLoggedMediaBytes = 64 * 1024;
 constexpr int kLoggedMedia = 96;
 // Pointer-map pages leave with the file's tail as well.
@@ -78,6 +79,37 @@ void checkEstimateMatchesCompaction(const fs::path& root)
     CHECK(before.freeBytes <= freed);
     CHECK(freed - before.freeBytes <= freed / kEstimateSlackDivisor);
     CHECK(after.freeBytes == 0);
+}
+
+void checkSteadyWriterLetsOthersIn(const fs::path& root)
+{
+    const fs::path file = root / "steady.db";
+    AccountDb account(file, "secret");
+    std::atomic<bool> ready{false};
+    std::atomic<bool> writing{true};
+    int appended = 0;
+    std::thread steady([&]() {
+        TranscriptStore store;
+        CHECK(store.open(file, "secret"));
+        while (writing) {
+            CHECK(store.append(line(kPeer, "text", std::to_string(appended))) != 0);
+            ++appended;
+            ready = true;
+        }
+    });
+    while (!ready) {
+        std::this_thread::sleep_for(kBetweenWrites);
+    }
+    std::chrono::steady_clock::duration longest{};
+    for (int at = 0; at < kWritesAmongOthers; ++at) {
+        const auto started = std::chrono::steady_clock::now();
+        account.putText("tick", std::to_string(at));
+        longest = std::max(longest, std::chrono::steady_clock::now() - started);
+    }
+    writing = false;
+    steady.join();
+    CHECK(appended > 1);
+    CHECK(longest < kLongestWriteWait);
 }
 
 void checkWritesGoOnDuringCompaction(const fs::path& root)
@@ -338,6 +370,7 @@ try {
         store.close();
     }
     checkEstimateMatchesCompaction(root);
+    checkSteadyWriterLetsOthersIn(root);
     checkWritesGoOnDuringCompaction(root);
     checkChatList(root);
     checkExpiryStamps(root);

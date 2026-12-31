@@ -6,7 +6,10 @@
 #include <openssl/crypto.h>
 #include <sqlcipher/sqlite3.h>
 
+#include <condition_variable>
 #include <cstdint>
+#include <map>
+#include <mutex>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -15,6 +18,39 @@
 #include <utility>
 
 namespace bazarish::client {
+
+class WriteLine {
+public:
+    // False when the connection is at the head already.
+    bool enter(const sqlite3* const db)
+    {
+        std::unique_lock<std::mutex> lock(mutex_);
+        if (writing_ == db) {
+            return false;
+        }
+        const std::uint64_t place = last_++;
+        moved_.wait(lock, [this, place] { return first_ == place; });
+        writing_ = db;
+        return true;
+    }
+
+    void leave()
+    {
+        {
+            const std::lock_guard<std::mutex> lock(mutex_);
+            writing_ = nullptr;
+            ++first_;
+        }
+        moved_.notify_all();
+    }
+
+private:
+    std::mutex mutex_;
+    std::condition_variable moved_;
+    std::uint64_t first_ = 0;
+    std::uint64_t last_ = 0;
+    const sqlite3* writing_ = nullptr;
+};
 
 namespace {
 
@@ -46,7 +82,52 @@ std::optional<std::int64_t> pageCount(sqlite3* const db)
     return sqlite3_column_int64(statement.get(), 0);
 }
 
+std::shared_ptr<WriteLine> lineOf(sqlite3* const db)
+{
+    static std::mutex mutex;
+    static std::map<std::string, std::weak_ptr<WriteLine>> lines;
+    const std::lock_guard<std::mutex> lock(mutex);
+    std::weak_ptr<WriteLine>& known = lines[sqlite3_db_filename(db, "main")];
+    std::shared_ptr<WriteLine> line = known.lock();
+    if (line == nullptr) {
+        line = std::make_shared<WriteLine>();
+        known = line;
+    }
+    return line;
+}
+
 }  // namespace
+
+WriteTurn::WriteTurn(sqlite3* const db)
+{
+    wait(db);
+}
+
+WriteTurn::WriteTurn(sqlite3_stmt* const statement)
+{
+    if (sqlite3_stmt_readonly(statement) == 0) {
+        wait(sqlite3_db_handle(statement));
+    }
+}
+
+WriteTurn::~WriteTurn()
+{
+    if (line_ != nullptr) {
+        line_->leave();
+    }
+}
+
+void WriteTurn::wait(sqlite3* const db)
+{
+    // An open transaction holds the file itself: waiting here for whoever waits for it would lock both.
+    if (sqlite3_get_autocommit(db) == 0) {
+        return;
+    }
+    std::shared_ptr<WriteLine> line = lineOf(db);
+    if (line->enter(db)) {
+        line_ = std::move(line);
+    }
+}
 
 void SqliteClose::operator()(sqlite3* const db) const
 {
@@ -164,6 +245,7 @@ Database::Database(SqliteHandle db, std::string label)
 
 void Database::run(const std::string& sql) const
 {
+    const WriteTurn turn(db_.get());
     char* message = nullptr;
     const int status = sqlite3_exec(db_.get(), sql.c_str(), nullptr, nullptr, &message);
     const std::unique_ptr<char, decltype(&sqlite3_free)> held(message, &sqlite3_free);
@@ -179,6 +261,7 @@ std::int64_t Database::lastInsertId() const
 
 void Database::truncateLog() const
 {
+    const WriteTurn turn(db_.get());
     if (sqlite3_wal_checkpoint_v2(db_.get(), nullptr, SQLITE_CHECKPOINT_TRUNCATE, nullptr, nullptr)
         != SQLITE_OK) {
         throw StorageError(label_ + ": the write-ahead log was not emptied: "
@@ -242,6 +325,7 @@ void Statement::bind(const int index, const Bytes& blob)
 
 bool Statement::step()
 {
+    const WriteTurn turn(statement_.get());
     const int outcome = sqlite3_step(statement_.get());
     if (outcome == SQLITE_ROW) {
         return true;

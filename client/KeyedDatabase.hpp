@@ -24,6 +24,23 @@ struct SqliteFinalize {
 using SqliteHandle = std::unique_ptr<sqlite3, SqliteClose>;
 using StatementHandle = std::unique_ptr<sqlite3_stmt, SqliteFinalize>;
 
+class WriteLine;
+
+// SQLite lets waiting writers in at random, so a steady one starves the rest: here they go in turn.
+class WriteTurn {
+public:
+    explicit WriteTurn(sqlite3* db);
+    explicit WriteTurn(sqlite3_stmt* statement);
+    ~WriteTurn();
+    WriteTurn(const WriteTurn&) = delete;
+    WriteTurn& operator=(const WriteTurn&) = delete;
+
+private:
+    void wait(sqlite3* db);
+
+    std::shared_ptr<WriteLine> line_;
+};
+
 // Null when the file cannot be opened or the key does not read it.
 SqliteHandle openKeyed(const std::filesystem::path& file, const SecretBytes& key);
 
