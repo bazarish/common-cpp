@@ -120,7 +120,7 @@ try {
         CHECK(odd.headers.at("Content-Security-Policy").find("frame-ancestors 'none'") != std::string::npos);
         CHECK(odd.headers.at("Content-Security-Policy").find("default-src 'self'") != std::string::npos);
         CHECK(odd.headers.at("X-Content-Type-Options") == "nosniff");
-        CHECK(odd.headers.at("Referrer-Policy") == "no-referrer");
+        CHECK(odd.headers.at("Referrer-Policy") == "same-origin");
     }
 
     CHECK(ask(server, "PUT", "/any/path?x=1").status == kOk);
@@ -170,7 +170,7 @@ try {
     CHECK(askHost("") == kMisdirected);
 
     named.post("/ui/write", echo(captured));
-    const auto write = [&named](const std::string& origin, const std::string& cookie) {
+    const auto write = [&named](const std::string& origin, const std::string& cookie, const std::string& site = {}) {
         http::Request request;
         request.method = "POST";
         request.path = "/ui/write";
@@ -178,6 +178,9 @@ try {
         request.headers["host"] = "127.0.0.1:8440";
         request.headers["origin"] = origin;
         request.headers["cookie"] = cookie;
+        if (!site.empty()) {
+            request.headers["sec-fetch-site"] = site;
+        }
         int status = 0;
         named.dispatch(request, [&status](http::Response response) { status = response.status; });
         return status;
@@ -190,6 +193,10 @@ try {
     CHECK(write("http://evil.example", "session=a") == kForbidden);
     CHECK(write("http://bot.example.evil.example", "session=a") == kForbidden);
     CHECK(write("null", "session=a") == kForbidden);
+    CHECK(write("null", "session=a", "same-origin") == kOk);
+    for (const char* const site : {"none", "same-site", "cross-site"}) {
+        CHECK(write("null", "session=a", site) == kForbidden);
+    }
 
     http::Request tossed;
     tossed.headers["cookie"] = "session=theirs; lang=en; session=mine";

@@ -72,7 +72,7 @@ void denyFraming(const bool deny, Response& response)
         response.headers["X-Frame-Options"] = "DENY";
         response.headers["Content-Security-Policy"] = kBrowserFacePolicy;
         response.headers["X-Content-Type-Options"] = "nosniff";
-        response.headers["Referrer-Policy"] = "no-referrer";
+        response.headers["Referrer-Policy"] = "same-origin";
     }
 }
 
@@ -481,6 +481,9 @@ bool crossSiteWrite(const Request& request, const std::vector<std::string>& host
         return false;
     }
     const std::string site = request.header("Sec-Fetch-Site");
+    if (site == "same-origin") {
+        return false;
+    }
     return site == "cross-site" || site == "same-site" || foreignOrigin(request, hosts);
 }
 
