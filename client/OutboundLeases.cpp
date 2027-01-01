@@ -21,6 +21,8 @@ constexpr char kLeaseLabel[] = "Outbound delivery";
 constexpr char kLeaseLabelPrefix[] = "Outbound for ";
 constexpr char kSharedLeaseLabel[] = "Outbound for everyone";
 constexpr char kSharedLeaseKey[] = "";
+constexpr char kLookupLeaseLabel[] = "Contact address lookups";
+constexpr char kLookupLeaseKey[] = "lookups";
 const std::string kOwnLeasePrefix = "own:";
 
 class I2pDeliveryStream final : public DeliveryStream {
@@ -133,12 +135,23 @@ std::shared_ptr<bazarish::i2p::Endpoint> OutboundLeases::heldLocked(const std::s
 
 bool OutboundLeases::prepare(const std::string& toDest, const std::string& peerName)
 {
-    std::shared_ptr<bazarish::i2p::Endpoint> endpoint;
-    bool making = false;
     std::string key;
     {
-        std::unique_lock<std::mutex> lock(mutex_);
+        const std::lock_guard<std::mutex> lock(mutex_);
         key = keyForLocked(toDest);
+    }
+    return key == kSharedLeaseKey ? prepareLease(key, kSharedLeaseLabel, {})
+                                  : prepareLease(key, labelFor(peerName), toDest);
+}
+
+bool OutboundLeases::prepareLease(
+    const std::string& key, const std::string& label, const std::string& target)
+{
+    const std::string named = target.empty() ? label : log::redact(target);
+    std::shared_ptr<bazarish::i2p::Endpoint> endpoint;
+    bool making = false;
+    {
+        std::unique_lock<std::mutex> lock(mutex_);
         prepared_.wait(lock, [this, &key]() { return preparing_.count(key) == 0 || stopped_; });
         if (stopped_) {
             return false;
@@ -149,8 +162,6 @@ bool OutboundLeases::prepare(const std::string& toDest, const std::string& peerN
             making = true;
         }
     }
-    const bool shared = key == kSharedLeaseKey;
-    const std::string label = shared ? std::string(kSharedLeaseLabel) : labelFor(peerName);
     if (making) {
         const log::Slow timed("making an address ready to send from", kSlowPrepare);
         const bazarish::i2p::Privacy privacy = tunnelPrivacy();
@@ -160,17 +171,14 @@ bool OutboundLeases::prepare(const std::string& toDest, const std::string& peerN
                 router_.retagEndpoint(*endpoint, label, accountLabel_);
             } else {
                 if (!router_.capabilities().warmPool) {
-                    log::info("no warm address for {}: building one, which is tunnels",
-                        log::redact(toDest));
+                    log::info("no warm address for {}: building one, which is tunnels", named);
                 }
                 bazarish::i2p::EndpointConfig config;
                 config.privacy = privacy;
                 config.published = false;
                 config.label = label;
                 config.accountLabel = accountLabel_;
-                if (!shared) {
-                    config.target = toDest;
-                }
+                config.target = target;
                 endpoint = router_.createEndpoint(config);
             }
         } catch (...) {
@@ -205,8 +213,7 @@ bool OutboundLeases::prepare(const std::string& toDest, const std::string& peerN
     }
     const bool ready = endpoint->waitReady(std::chrono::seconds(kOutboundDestReadySeconds));
     if (!ready) {
-        log::warn("the address for {} has no tunnels after {} s", log::redact(toDest),
-            kOutboundDestReadySeconds);
+        log::warn("the address for {} has no tunnels after {} s", named, kOutboundDestReadySeconds);
     }
     return ready;
 }
@@ -237,10 +244,28 @@ std::optional<bazarish::i2p::LeaseSetRefresh> OutboundLeases::lookup(const std::
     if (!router_.capabilities().leaseSetRefresh) {
         return std::nullopt;
     }
-    if (!prepare(toDest, {})) {
+    std::string key;
+    std::shared_ptr<bazarish::i2p::Endpoint> endpoint;
+    {
+        const std::lock_guard<std::mutex> lock(mutex_);
+        key = keyForLocked(toDest);
+        endpoint = heldLocked(key);
+    }
+    if (endpoint) {
+        const bazarish::i2p::LeaseSetRefresh found = router_.refreshLeaseSet(endpoint->routingHost(), toDest);
+        if (key != kSharedLeaseKey) {
+            const std::lock_guard<std::mutex> lock(mutex_);
+            leases_.erase(key);
+        }
+        return found;
+    }
+    if (!prepareLease(kLookupLeaseKey, kLookupLeaseLabel, {})) {
         throw std::runtime_error("no address with tunnels to look the recipient up from");
     }
-    const std::shared_ptr<bazarish::i2p::Endpoint> endpoint = held(toDest);
+    {
+        const std::lock_guard<std::mutex> lock(mutex_);
+        endpoint = heldLocked(kLookupLeaseKey);
+    }
     if (!endpoint) {
         throw std::runtime_error("the address to look the recipient up from went away");
     }

@@ -40,6 +40,8 @@ public:
 inline constexpr int kDeliveryDialSeconds = 15;
 inline constexpr int kReplyGraceSeconds = 30;
 inline constexpr std::chrono::seconds kClosedRouteRecheck{30};
+inline constexpr std::chrono::seconds kSlowestRouteRecheck{3600};
+inline constexpr int kSilencePerRecheck = 10;
 
 inline constexpr char kPhasePreparing[] = "preparing";
 inline constexpr char kPhaseDialing[] = "dialing";
@@ -61,9 +63,12 @@ struct CourierTimings {
     std::chrono::seconds dial{kDeliveryDialSeconds};
     std::chrono::seconds reply{kReplyGraceSeconds};
     std::chrono::seconds recheck{kClosedRouteRecheck};
+    std::chrono::seconds slowestRecheck{kSlowestRouteRecheck};
     // The epoch a letter is sealed to is the one current by this clock at each attempt.
     UtcClock utcNow = systemUtcSeconds;
 };
+
+std::chrono::seconds recheckAfter(std::chrono::seconds silent, const CourierTimings& timings);
 
 enum class Withdrawal { eUnsent, eMayHaveArrived, eInFlight };
 
@@ -183,6 +188,8 @@ private:
         bool linkProven = false;
         bool failedSeenKnown = false;
         std::optional<i2p::LeaseSetSeen> failedSeen;
+        std::optional<device::SleepProofClock::time_point> silentSince;
+        device::SleepProofClock::time_point lookedAt;
         device::SleepProofClock::time_point recheckAt;
     };
 
@@ -216,6 +223,7 @@ private:
     void workerLoop();
     std::optional<Job> pickLocked();
     void recheckDueLocked(device::SleepProofClock::time_point now);
+    void spaceRecheckLocked(Gate& gate, device::SleepProofClock::time_point now) const;
     void expireLocked(std::int64_t nowMs, std::vector<Settled>& out);
     std::optional<device::SleepProofClock::time_point> nextDueLocked() const;
     Settled settleLocked(std::map<std::uint64_t, Held>::iterator held, const Outcome& outcome);

@@ -221,6 +221,15 @@ CourierTimings quick(const std::chrono::seconds recheck)
     return timings;
 }
 
+void rechecksSpaceOut()
+{
+    const CourierTimings timings;
+    CHECK(recheckAfter(std::chrono::seconds(0), timings) == kClosedRouteRecheck);
+    CHECK(recheckAfter(kClosedRouteRecheck * kSilencePerRecheck, timings) == kClosedRouteRecheck);
+    CHECK(recheckAfter(std::chrono::hours(1), timings) == std::chrono::minutes(6));
+    CHECK(recheckAfter(std::chrono::days(30), timings) == kSlowestRouteRecheck);
+}
+
 OutboundCourier::Links dialling(
     std::function<std::shared_ptr<DeliveryStream>(const std::string& toDest)> open)
 {
@@ -379,6 +388,7 @@ std::int64_t utcMillisIn(const std::chrono::seconds from)
 
 int main()
 try {
+    rechecksSpaceOut();
     const TestKeys keys;
     const std::string dest = "recipient.b32.i2p";
     const std::string other = "another.b32.i2p";

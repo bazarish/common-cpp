@@ -42,7 +42,7 @@ public:
     std::shared_ptr<DeliveryStream> openStream(
         const std::string& toDest, std::chrono::seconds timeout);
     void release(const std::string& toDest);
-    // None when the router cannot look past what the address holds.
+    // Closes the correspondent's own address; none when the router cannot look past what an address holds.
     std::optional<bazarish::i2p::LeaseSetRefresh> lookup(const std::string& toDest);
 
     void setAddressing(OutboundAddressing addressing);
@@ -50,6 +50,8 @@ public:
 
 private:
     static std::string labelFor(const std::string& peerName);
+
+    bool prepareLease(const std::string& key, const std::string& label, const std::string& target);
 
     void sweeperLoop(const std::stop_token& stop);
     void dropExpired(std::chrono::steady_clock::time_point now);

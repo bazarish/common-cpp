@@ -175,6 +175,11 @@ void OutboundCourier::stop()
     }
 }
 
+std::chrono::seconds recheckAfter(const std::chrono::seconds silent, const CourierTimings& timings)
+{
+    return std::max(timings.recheck, std::min(silent / kSilencePerRecheck, timings.slowestRecheck));
+}
+
 void OutboundCourier::submit(Letter letter, DeliveryWatch watch)
 {
     {
@@ -194,6 +199,7 @@ void OutboundCourier::submit(Letter letter, DeliveryWatch watch)
         held.letter = std::move(letter);
         if (gate != gates_.end() && gate->second.closed) {
             held.phase = gate->second.awaitsServer ? kPhaseOffline : kPhaseWaiting;
+            gate->second.recheckAt = std::min(gate->second.recheckAt, gate->second.lookedAt + timings_.recheck);
             if (watch.onPhase) {
                 notices_.push_back(Notice{watch, held.phase, std::nullopt});
             }
@@ -267,6 +273,9 @@ void OutboundCourier::heard(const std::string& route)
             bazarish::log::info("our server answered: what waits in the outbox goes");
         } else {
             const auto gate = gates_.find(route);
+            if (gate != gates_.end()) {
+                gate->second.silentSince.reset();
+            }
             if (gate == gates_.end() || !gate->second.closed || !links_.lookup
                 || gate->second.lookupDue) {
                 return;
@@ -427,13 +436,20 @@ void OutboundCourier::carryReturned()
     }
 }
 
+void OutboundCourier::spaceRecheckLocked(Gate& gate, const device::SleepProofClock::time_point now) const
+{
+    const auto silent = std::chrono::duration_cast<std::chrono::seconds>(now - gate.silentSince.value_or(now));
+    gate.lookedAt = now;
+    gate.recheckAt = now + recheckAfter(silent, timings_);
+}
+
 void OutboundCourier::recheckDueLocked(const device::SleepProofClock::time_point now)
 {
     for (auto& [route, gate] : gates_) {
         if (!gate.closed || gate.awaitsServer || route == kOwnMailboxRoute || gate.recheckAt > now) {
             continue;
         }
-        gate.recheckAt = now + timings_.recheck;
+        spaceRecheckLocked(gate, now);
         if (links_.lookup && !gate.lookupBlind) {
             gate.lookupDue = true;
             continue;
@@ -641,7 +657,11 @@ std::vector<std::pair<DeliveryWatch, std::string>> OutboundCourier::closeGateLoc
 {
     Gate& gate = gates_[route];
     gate.closed = true;
-    gate.recheckAt = device::SleepProofClock::now() + timings_.recheck;
+    const device::SleepProofClock::time_point now = device::SleepProofClock::now();
+    if (!ownLink && !gate.silentSince.has_value()) {
+        gate.silentSince = now;
+    }
+    spaceRecheckLocked(gate, now);
     gate.lookupDue = !ownLink && route != kOwnMailboxRoute && static_cast<bool>(links_.lookup);
     gate.awaitsServer = ownLink;
     gate.linkDoubted = linkDoubted;
@@ -678,6 +698,9 @@ void OutboundCourier::runAttempt(const Job& job)
     {
         const std::lock_guard<std::mutex> lock(mutex_);
         gates_[job.route].busy = false;
+        if (answer == Answer::eAnswered || answer == Answer::eBroken) {
+            gates_[job.route].silentSince.reset();
+        }
         const auto held = letters_.find(job.letter.seq);
         if (held != letters_.end()) {
             held->second.inFlight = false;
@@ -719,8 +742,7 @@ void OutboundCourier::runAttempt(const Job& job)
                 bazarish::log::warn("{} did not answer: what waits for it goes {}",
                     routeName(job.route, job.letter.peer),
                     job.route == kOwnMailboxRoute ? "when our server answers"
-                                                  : "on a newer lease set, looked up every "
-                            + std::to_string(timings_.recheck.count()) + " s");
+                                                  : "on a newer lease set");
             }
         }
     }
