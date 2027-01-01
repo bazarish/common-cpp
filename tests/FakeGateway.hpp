@@ -7,6 +7,7 @@
 #include <bazarish/HttpServer.hpp>
 #include <bazarish/WebSocket.hpp>
 
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
@@ -271,6 +272,8 @@ public:
         renewingBeforeAnswer_ = true;
     }
 
+    void tellReadinessAfterAnswer() { statusAfterAnswer_ = true; }
+
     void askRenewals()
     {
         const std::lock_guard<std::mutex> lock(mutex_);
@@ -519,7 +522,10 @@ private:
                 }
             }
             const bool keyed = gateway::bodyJson(frame).contains("keys");
-            socket->send(endpointStatus(frame.ref, !holding));
+            const bool statusLast = statusAfterAnswer_.load();
+            if (!statusLast) {
+                socket->send(endpointStatus(frame.ref, !holding));
+            }
             bool renewing = false;
             {
                 const std::lock_guard<std::mutex> lock(mutex_);
@@ -530,6 +536,9 @@ private:
             }
             socket->send(gateway::encodeJson(
                 FrameType::eOk, frame.ref, {{"host", kFakeGatewayHost}, {"kind", "stream"}}));
+            if (statusLast) {
+                socket->send(endpointStatus(frame.ref, !holding));
+            }
             if (keyed) {
                 const std::lock_guard<std::mutex> lock(mutex_);
                 keyedEndpoints_.push_back(frame.ref);
@@ -555,6 +564,7 @@ private:
     std::vector<std::uint32_t> keyedEndpoints_;
     std::vector<std::uint32_t> renewDue_;
     bool renewingBeforeAnswer_ = false;
+    std::atomic<bool> statusAfterAnswer_{false};
     i2p::LeaseSetRefresh lookupAnswer_;
     std::vector<nlohmann::json> lookups_;
     bool closeOnHello_ = false;

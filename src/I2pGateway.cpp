@@ -274,8 +274,18 @@ public:
     struct Early {
         std::optional<Frame> status;
         bool renewAsked = false;
+        bool lost = false;
+
+        bool take(const Frame& frame)
+        {
+            switch (frame.type) {
+                case FrameType::eEndpointStatus: status = frame; return true;
+                case FrameType::eEndpointRenew: renewAsked = true; return true;
+                case FrameType::eEndpointLost: lost = true; return true;
+                default: return false;
+            }
+        }
     };
-    // A status or a renewal ask may arrive before the create's answer.
     std::map<std::uint32_t, Early> creating;
     std::map<std::uint32_t, std::weak_ptr<StreamState>> streams;
     // Frames reach the streams one at a time, whichever socket they came on.
@@ -2029,28 +2039,29 @@ std::shared_ptr<EndpointBackend> GatewayRouter::createEndpoint(const EndpointCon
     const auto endpoint = std::make_shared<GatewayEndpoint>(link_, id, host, raw,
         config.published, config.bulk || config.realtime, raw && config.realtime, config.label,
         config.accountLabel, config.target, config.keys);
-    bool renewAsked = false;
-    bool statusEarly = false;
+    Link::Early told;
     {
         // Under the lock, so a status that comes after it lands on top of it.
         const std::lock_guard<std::mutex> lock(link_->mutex);
         link_->endpoints[id] = endpoint;
         const auto early = link_->creating.find(id);
-        renewAsked = early->second.renewAsked;
-        if (early->second.status) {
-            const nlohmann::json body = gateway::bodyJson(*early->second.status);
+        told = std::move(early->second);
+        if (told.status) {
+            const nlohmann::json body = gateway::bodyJson(*told.status);
             endpoint->noteStatus(body.value("ready", false), body.value("tunnelsIn", 0),
                 body.value("tunnelsOut", 0), body.value("leaseSets", 0),
                 body.value("localRoute", false));
-            statusEarly = true;
         }
         link_->creating.erase(early);
     }
-    if (statusEarly) {
+    if (told.status) {
         endpoint->stateSignal->changed();
     }
-    if (renewAsked) {
+    if (told.renewAsked) {
         endpoint->renewDelegation();
+    }
+    if (told.lost) {
+        endpoint->lost();
     }
     if (raw || config.bulk) {
         const Attach attached = attach(id);
@@ -2233,10 +2244,14 @@ void GatewayRouter::dispatch(const Frame& frame)
 
     std::shared_ptr<GatewayEndpoint> endpoint;
     {
+        // One look at both: between two, its maker may move an endpoint from one to the other.
         const std::lock_guard<std::mutex> lock(link_->mutex);
         const auto atEndpoint = link_->endpoints.find(frame.ref);
         if (atEndpoint != link_->endpoints.end()) {
             endpoint = atEndpoint->second.lock();
+        } else if (const auto early = link_->creating.find(frame.ref);
+                   early != link_->creating.end() && early->second.take(frame)) {
+            return;
         }
     }
 
@@ -2252,11 +2267,6 @@ void GatewayRouter::dispatch(const Frame& frame)
         }
         case FrameType::eEndpointStatus: {
             if (endpoint == nullptr) {
-                const std::lock_guard<std::mutex> lock(link_->mutex);
-                const auto early = link_->creating.find(frame.ref);
-                if (early != link_->creating.end()) {
-                    early->second.status = frame;
-                }
                 return;
             }
             const nlohmann::json body = gateway::bodyJson(frame);
@@ -2272,15 +2282,9 @@ void GatewayRouter::dispatch(const Frame& frame)
             return;
         }
         case FrameType::eEndpointRenew: {
-            if (endpoint == nullptr) {
-                const std::lock_guard<std::mutex> lock(link_->mutex);
-                const auto early = link_->creating.find(frame.ref);
-                if (early != link_->creating.end()) {
-                    early->second.renewAsked = true;
-                }
-                return;
+            if (endpoint != nullptr) {
+                endpoint->renewDelegation();
             }
-            endpoint->renewDelegation();
             return;
         }
         case FrameType::eRawRecv: {
