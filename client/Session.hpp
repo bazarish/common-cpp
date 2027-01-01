@@ -17,6 +17,7 @@
 #include "TorrentShelf.hpp"
 #include "TransferEvents.hpp"
 #include "KeptMail.hpp"
+#include "TakenMail.hpp"
 #include "LetterKey.hpp"
 #include "OutboundLeases.hpp"
 #include "Presence.hpp"
@@ -742,9 +743,10 @@ public:
     ContactFetchContext contactFetchContext() const;
     ContactFetchContext formerServerContext(const ServerEndpoint& former) const;
     static std::unique_ptr<Client> makeEventClient(const ContactFetchContext& context);
-    // The items this device keeps are left out of the answer and do not end a held wait.
-    static std::vector<PendingEntry> waitForMail(
-        Client& waiter, Client::MailWait wait, const KeptMail& kept, DevicesWatch& devices);
+    // The items this device keeps or has taken are left out of the answer and do not end a held wait.
+    static std::vector<PendingEntry> waitForMail(Client& waiter, Client::MailWait wait,
+        const KeptMail& kept, DevicesWatch& devices, const TakenMail& taken = {});
+    static std::vector<std::string> heldBack(const KeptMail& kept, const TakenMail& taken);
 
     static ContactCardResolved resolveContactCard(const ContactFetchContext& context,
         const ContactCardRequest& request, const std::function<void(CardStep)>& onStep);

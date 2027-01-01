@@ -4083,14 +4083,26 @@ std::unique_ptr<Client> Session::makeEventClient(const ContactFetchContext& cont
     return waiter;
 }
 
-std::vector<PendingEntry> Session::waitForMail(
-    Client& waiter, const Client::MailWait wait, const KeptMail& kept, DevicesWatch& devices)
+std::vector<std::string> Session::heldBack(const KeptMail& kept, const TakenMail& taken)
 {
-    std::vector<PendingEntry> waiting = waiter.waitForPending(wait, kept.ids(), devices.held());
+    std::set<std::string> ids = taken.ids();
+    for (const std::string& id : kept.ids()) {
+        ids.insert(id);
+    }
+    return {ids.begin(), ids.end()};
+}
+
+std::vector<PendingEntry> Session::waitForMail(Client& waiter, const Client::MailWait wait,
+    const KeptMail& kept, DevicesWatch& devices, const TakenMail& taken)
+{
+    std::vector<PendingEntry> waiting = waiter.waitForPending(wait, heldBack(kept, taken), devices.held());
     if (const std::optional<std::uint64_t> version = waiter.lastDevicesVersion(); version.has_value()) {
         devices.saw(*version);
     }
-    std::erase_if(waiting, [&kept](const PendingEntry& entry) { return kept.holds(entry.id); });
+    const std::set<std::string> unacknowledged = taken.ids();
+    std::erase_if(waiting, [&kept, &unacknowledged](const PendingEntry& entry) {
+        return kept.holds(entry.id) || unacknowledged.contains(entry.id);
+    });
     return waiting;
 }
 
