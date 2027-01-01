@@ -4056,7 +4056,7 @@ std::vector<std::string> Session::heldBack(const KeptMail& kept, const TakenMail
 std::vector<PendingEntry> Session::waitForMail(Client& waiter, const Client::MailWait wait,
     const KeptMail& kept, DevicesWatch& devices, const TakenMail& taken)
 {
-    std::vector<PendingEntry> waiting = waiter.waitForPending(wait, heldBack(kept, taken), devices.held());
+    std::vector<PendingEntry> waiting = waiter.waitForPending(wait, heldBack(kept, taken), devices.told());
     if (const std::optional<std::uint64_t> version = waiter.lastDevicesVersion(); version.has_value()) {
         devices.saw(*version);
     }
@@ -4073,6 +4073,19 @@ std::optional<std::uint64_t> DevicesWatch::held() const
     return held_;
 }
 
+std::optional<std::uint64_t> DevicesWatch::told() const
+{
+    const std::lock_guard<std::mutex> lock(mutex_);
+    return seen_;
+}
+
+void DevicesWatch::refuse(const std::uint64_t version)
+{
+    const std::lock_guard<std::mutex> lock(mutex_);
+    seen_ = version;
+    refused_ = version;
+}
+
 void DevicesWatch::hold(const std::uint64_t version)
 {
     const std::lock_guard<std::mutex> lock(mutex_);
@@ -4085,6 +4098,9 @@ void DevicesWatch::saw(const std::uint64_t version)
     std::function<void()> tell;
     {
         const std::lock_guard<std::mutex> lock(mutex_);
+        if (seen_ == version) {
+            return;
+        }
         seen_ = version;
         if (held_ == seen_) {
             return;
@@ -4099,7 +4115,7 @@ void DevicesWatch::saw(const std::uint64_t version)
 bool DevicesWatch::moved() const
 {
     const std::lock_guard<std::mutex> lock(mutex_);
-    return seen_ != held_;
+    return seen_ != held_ && seen_ != refused_;
 }
 
 void DevicesWatch::onMoved(std::function<void()> tell)

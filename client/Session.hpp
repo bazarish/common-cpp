@@ -333,7 +333,10 @@ struct OwnListing {
 class DevicesWatch {
 public:
     std::optional<std::uint64_t> held() const;
+    std::optional<std::uint64_t> told() const;
     void hold(std::uint64_t version);
+    // A list this device cannot accept is not asked for again until the server names another.
+    void refuse(std::uint64_t version);
     // Tells the owner when `version` is not the one held.
     void saw(std::uint64_t version);
     bool moved() const;
@@ -343,6 +346,7 @@ private:
     mutable std::mutex mutex_;
     std::optional<std::uint64_t> held_;
     std::optional<std::uint64_t> seen_;
+    std::optional<std::uint64_t> refused_;
     std::function<void()> tell_;
 };
 

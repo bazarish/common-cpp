@@ -327,7 +327,15 @@ void Session::askDeviceList()
     askServer([](Client& client) { return client.deviceList(); },
         [this](const ServerDeviceList& list) {
             onWay_.deviceList = false;
-            takeDeviceList(list);
+            try {
+                takeDeviceList(list);
+            } catch (const StorageError&) {
+                throw;
+            } catch (const std::exception& error) {
+                bazarish::log::warn(
+                    "this account's device list was not accepted, the one held stands: {}", error.what());
+                devicesWatch_->refuse(list.version);
+            }
         },
         [this](const std::exception& error) {
             onWay_.deviceList = false;

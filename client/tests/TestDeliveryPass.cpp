@@ -4805,6 +4805,33 @@ try {
                 CHECK(!pat->contactFetchContext().devices->moved());
                 std::printf("TestDeliveryPass: mail was read while the device list could not be\n");
 
+                std::uint64_t unacceptable = 0;
+                {
+                    const std::lock_guard<std::mutex> lock(m.mu);
+                    m.listed[patFp]["another"] = m.listed[joeFp].begin()->second;
+                    unacceptable = ++m.devicesVersion[patFp];
+                }
+                const auto hearOfList = [&pat]() {
+                    const Session::ContactFetchContext watched = pat->contactFetchContext();
+                    const std::unique_ptr<Client> waiter = Session::makeEventClient(watched);
+                    (void)Session::waitForMail(*waiter, Client::MailWait::eAtOnce, *watched.keptMail, *watched.devices);
+                    return watched.devices;
+                };
+                CHECK(hearOfList()->moved());
+                settle(*pat);
+                CHECK(!hearOfList()->moved());
+                CHECK(hearOfList()->told() == unacceptable);
+                CHECK(hearOfList()->held() != unacceptable);
+                {
+                    const std::lock_guard<std::mutex> lock(m.mu);
+                    m.listed[patFp].erase("another");
+                    ++m.devicesVersion[patFp];
+                }
+                CHECK(hearOfList()->moved());
+                settle(*pat);
+                CHECK(hearOfList()->held() == unacceptable + 1);
+                std::printf("TestDeliveryPass: a device list not accepted is asked for once, the next one is taken\n");
+
                 const std::unique_ptr<Session> ned = accountNamed(
                     "bz-cut-ned", "2lkbeyqjykssca6o7qlbwgq4fr2hry7kw2ursn2sh3lt3acox6gqaaaa.b32.i2p");
                 addByInvite(*ned, pat->inviteUri(), "ned");
