@@ -19,6 +19,8 @@ namespace fs = std::filesystem;
 namespace {
 
 constexpr auto kSnapshotPatience = std::chrono::seconds(2);
+constexpr auto kPauseAfter = std::chrono::seconds(2);
+constexpr auto kPausePatience = std::chrono::seconds(30);
 constexpr auto kTransportBusy = kSnapshotPatience * 2;
 
 }  // namespace
@@ -28,7 +30,9 @@ try {
     const testutil::ScratchDir scratch("embedded-router");
     const fs::path& dir = scratch.path();
     {
-        bazarish::i2p::Router router(bazarish::i2p::offlineRouter(dir));
+        bazarish::i2p::RouterConfig config = bazarish::i2p::offlineRouter(dir);
+        config.pauseAfter = kPauseAfter;
+        bazarish::i2p::Router router(config);
         CHECK(router.running());
         auto* const ssu2 = ::i2p::transport::transports.GetSSU2Server();
         CHECK(ssu2 != nullptr);
@@ -60,6 +64,19 @@ try {
             rawConfig.traffic = bazarish::i2p::Traffic::eRaw;
             const std::shared_ptr<bazarish::i2p::Endpoint> raw = router.createEndpoint(rawConfig);
             CHECK(raw->receiveRawDatagram(std::chrono::milliseconds::zero()).empty());
+        }
+
+        CHECK(!router.paused());
+        CHECK(testutil::waitFor([&router]() { return router.paused(); }, kPausePatience));
+        CHECK(!::i2p::transport::transports.IsOnline());
+        bazarish::i2p::networkChanged();
+        CHECK(!::i2p::transport::transports.IsOnline());
+        {
+            const std::shared_ptr<bazarish::i2p::Endpoint> woken = router.createEndpoint({});
+            CHECK(!router.paused());
+            CHECK(::i2p::transport::transports.IsOnline());
+            woken->stop();
+            CHECK(testutil::waitFor([&router]() { return router.paused(); }, kPausePatience));
         }
 
         router.stop();

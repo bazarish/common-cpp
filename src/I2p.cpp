@@ -647,6 +647,11 @@ bool Router::running() const
     return impl_->transport->running();
 }
 
+bool Router::paused() const
+{
+    return impl_->transport->paused();
+}
+
 bool Router::ready() const
 {
     return impl_->transport->ready();

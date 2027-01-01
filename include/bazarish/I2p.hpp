@@ -233,6 +233,8 @@ inline constexpr int kDefaultSamControlPort = 7656;
 struct RouterConfig {
     std::filesystem::path dataDir;
     Role role = Role::eClient;
+    // Outlasts the longest pause between two attempts to reach a server.
+    std::chrono::seconds pauseAfter{120};
     std::vector<std::string> reseedUrls{};
     std::filesystem::path reseedFile{};
     std::string socksProxyHost{};
@@ -471,6 +473,8 @@ public:
     void start();
     void stop();
     bool running() const;
+    // True while no address of this process needs the network.
+    bool paused() const;
 
     bool ready() const;
     // Returns as the router turns ready or stop is requested.

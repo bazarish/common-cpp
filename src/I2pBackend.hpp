@@ -173,6 +173,7 @@ public:
     virtual void start() = 0;
     virtual void stop() = 0;
     virtual bool running() const = 0;
+    virtual bool paused() const { return false; }
     virtual bool ready() const = 0;
     virtual bool waitReady(
         std::chrono::steady_clock::time_point deadline, const std::stop_token& stop);

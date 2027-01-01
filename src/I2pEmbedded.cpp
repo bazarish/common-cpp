@@ -738,6 +738,7 @@ public:
     const std::shared_ptr<SendWake> sendWake = std::make_shared<SendWake>();
 
     std::shared_ptr<IoService> io;
+    std::shared_ptr<const void> hold;
     std::shared_ptr<i2pd::client::ClientDestination> dest;
     std::shared_ptr<i2pd::datagram::DatagramDestination> datagram;
 
@@ -816,9 +817,11 @@ std::string EmbeddedEndpoint::routingHost() const { return hostAddress; }
 
 void EmbeddedEndpoint::stop()
 {
+    std::shared_ptr<const void> released;
     {
         const std::scoped_lock lock(acceptMutex, rawMutex, sendWake->mutex);
         stopped->store(true);
+        released = std::move(hold);
     }
     sendWake->taken.notify_all();
     acceptCv.notify_all();
@@ -1146,6 +1149,104 @@ void tellPool(PoolSignals& signals, backend::StateSignal& router,
 
 }  // namespace
 
+namespace {
+
+bool servesOthers()
+{
+    const auto& clients = i2pd::client::context;
+    return i2pd::context.IsFloodfill() || i2pd::context.AcceptsTunnels() || clients.GetSAMBridge()
+        || clients.GetBOBCommandChannel() || clients.GetI2CPServer() || clients.GetHttpProxy()
+        || clients.GetSocksProxy();
+}
+
+class EngineLoad : public std::enable_shared_from_this<EngineLoad> {
+public:
+    explicit EngineLoad(const std::chrono::seconds pauseAfter)
+        : pauseAfter_(pauseAfter)
+    {
+    }
+
+    std::shared_ptr<const void> hold()
+    {
+        {
+            const std::lock_guard<std::mutex> lock(mutex_);
+            ++held_;
+            restAt_.reset();
+            resting_ = false;
+            followLocked();
+        }
+        return std::shared_ptr<const void>(nullptr, [load = shared_from_this()](const void*) { load->drop(); });
+    }
+
+    void follow()
+    {
+        const std::lock_guard<std::mutex> lock(mutex_);
+        followLocked();
+    }
+
+    bool resting() const
+    {
+        const std::lock_guard<std::mutex> lock(mutex_);
+        return resting_;
+    }
+
+    void run(const std::stop_token& stop)
+    {
+        std::unique_lock<std::mutex> lock(mutex_);
+        while (!stop.stop_requested())
+        {
+            if (!restAt_.has_value())
+            {
+                moved_.wait(lock, stop, [this]() { return restAt_.has_value(); });
+                continue;
+            }
+            const auto due = restAt_.value();
+            if (moved_.wait_until(lock, stop, due, [this, due]() { return restAt_ != due; }) || stop.stop_requested())
+            {
+                continue;
+            }
+            restAt_.reset();
+            resting_ = !servesOthers();
+            followLocked();
+        }
+    }
+
+private:
+    void drop()
+    {
+        {
+            const std::lock_guard<std::mutex> lock(mutex_);
+            if (--held_ > 0)
+            {
+                return;
+            }
+            restAt_ = std::chrono::steady_clock::now() + pauseAfter_;
+        }
+        moved_.notify_all();
+    }
+
+    void followLocked()
+    {
+        const bool online = !networkDown() && !resting_;
+        if (i2pd::transport::transports.IsOnline() == online)
+        {
+            return;
+        }
+        i2pd::transport::transports.SetOnline(online);
+        bazarish::log::info("i2p: the engine is {}",
+            online ? "online again" : networkDown() ? "offline: no network" : "paused: no address needs it");
+    }
+
+    const std::chrono::seconds pauseAfter_;
+    mutable std::mutex mutex_;
+    std::condition_variable_any moved_;
+    std::size_t held_ = 0;
+    std::optional<std::chrono::steady_clock::time_point> restAt_;
+    bool resting_ = false;
+};
+
+}  // namespace
+
 class EmbeddedRouter final : public backend::RouterBackend {
 public:
     explicit EmbeddedRouter(const RouterConfig& config);
@@ -1155,6 +1256,7 @@ public:
     void stop() override;
     bool running() const override;
     bool ready() const override;
+    bool paused() const override;
     int knownRouters() const override;
     int floodfills() const override;
     int transitTunnels() const override;
@@ -1176,9 +1278,10 @@ public:
     void retagEndpoint(const backend::EndpointBackend& endpoint, std::string label,
         std::string accountLabel) override;
 
+    const std::chrono::seconds pauseAfter;
     bool owns = false;
     bool inited = false;
-    std::mutex lifecycleMutex;
+    mutable std::mutex lifecycleMutex;
     std::atomic<bool> started{false};
     std::string builtInReseedUrls;
     std::shared_ptr<IoService> io;
@@ -1186,7 +1289,9 @@ public:
     // What i2pd.conf sets for the clearnet side, back in force once the app's proxy is off.
     ProxyState confProxy;
     const std::shared_ptr<PoolSignals> poolSignals = std::make_shared<PoolSignals>();
+    std::shared_ptr<EngineLoad> load;
     std::optional<TransportWatch> networkWatch;
+    std::jthread rester;
 
     struct DestEntry {
         std::weak_ptr<i2pd::client::ClientDestination> dest;
@@ -1207,6 +1312,7 @@ public:
 
     ~EmbeddedRouter()
     {
+        rester = std::jthread();
         networkWatch.reset();
         io.reset();
         if (started)
@@ -1242,19 +1348,10 @@ std::string reseedUrlList(const std::vector<std::string>& reseedUrls)
     return list;
 }
 
-void followNetwork()
-{
-    const bool online = !networkDown();
-    if (i2pd::transport::transports.IsOnline() != online)
-    {
-        i2pd::transport::transports.SetOnline(online);
-        bazarish::log::info("i2p: the engine is {}", online ? "online again" : "offline: no network");
-    }
-}
-
 }  // namespace
 
 EmbeddedRouter::EmbeddedRouter(const RouterConfig& config)
+    : pauseAfter(config.pauseAfter)
 {
     (void)reseedUrlList(config.reseedUrls);
 
@@ -1309,8 +1406,10 @@ void EmbeddedRouter::start()
             const std::shared_ptr<i2pd::tunnel::TunnelPool>& pool) {
             tellPool(*pools, *router, pool);
         });
-    networkWatch.emplace([]() { followNetwork(); });
-    followNetwork();
+    load = std::make_shared<EngineLoad>(pauseAfter);
+    networkWatch.emplace([load = load]() { load->follow(); });
+    load->follow();
+    rester = std::jthread([load = load](const std::stop_token& stop) { load->run(stop); });
     io = std::make_shared<IoService>(ioContextCount());
     started = true;
     bazarish::log::info("i2p: engine running");
@@ -1366,6 +1465,7 @@ void EmbeddedRouter::stop()
 {
     const std::lock_guard<std::mutex> lock(lifecycleMutex);
     if (!started.exchange(false)) { return; }
+    rester = std::jthread();
     networkWatch.reset();
     io.reset();
     i2pd::tunnel::tunnels.SetPoolOutboundTunnelCreatedHandler(nullptr);
@@ -1382,6 +1482,12 @@ bool EmbeddedRouter::ready() const
     if (i2pd::data::netdb.GetNumRouters() == 0) { return false; }
     auto pool = i2pd::tunnel::tunnels.GetExploratoryPool();
     return pool && pool->HasOutboundTunnels();
+}
+
+bool EmbeddedRouter::paused() const
+{
+    const std::lock_guard<std::mutex> lock(lifecycleMutex);
+    return started && load->resting();
 }
 
 int EmbeddedRouter::knownRouters() const { return i2pd::data::netdb.GetNumRouters(); }
@@ -1865,12 +1971,14 @@ std::shared_ptr<TorrentHost> EmbeddedRouter::openTorrents(const TorrentHostConfi
     endpoint.blinded = false;
     const i2pd::util::Mapping params = destinationParams(endpoint);
     std::shared_ptr<IoService> lane;
+    std::shared_ptr<const void> hold;
     {
         const std::lock_guard<std::mutex> lock(lifecycleMutex);
         if (!started) {
             throw std::runtime_error("bazarish::i2p: the engine is not running");
         }
         lane = io;
+        hold = load->hold();
     }
     auto dest = std::make_shared<i2pd::client::ClientDestination>(
         lane->next(), parseKeys(keys.blob()), true, &params);
@@ -1881,7 +1989,9 @@ std::shared_ptr<TorrentHost> EmbeddedRouter::openTorrents(const TorrentHostConfi
         dests.push_back(DestEntry{dest, std::make_shared<DestTag>(config.label, config.accountLabel),
             bazarish::i2p::routingHost(keys.publicBase64(), false), true});
     }
-    return host;
+    TorrentHost& running = *host;
+    return std::shared_ptr<TorrentHost>(&running,
+        [hold = std::move(hold), host = std::move(host)](TorrentHost*) mutable { host.reset(); });
 }
 
 void EmbeddedRouter::retagTorrents(const TorrentHost& host, std::string label, std::string accountLabel)
@@ -1914,6 +2024,7 @@ std::shared_ptr<backend::EndpointBackend> EmbeddedRouter::createEndpoint(
             throw std::runtime_error("bazarish::i2p: the engine is not running");
         }
         impl->io = io;
+        impl->hold = load->hold();
     }
     impl->dest = std::make_shared<i2pd::client::ClientDestination>(
         config.realtime ? impl->io->reserved() : impl->io->next(),
