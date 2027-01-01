@@ -106,6 +106,7 @@ public:
     void releaseI2pLink();
     // A closed client never dials again, so a held request it carries ends for good.
     void close();
+    void neverAsk() { neverAsks_ = true; }
     // Asks the netDb for the facade's lease set past the link's cache.
     FacadeLookup lookFacadeUp();
     FacadeLink facadeLink() const;
@@ -176,6 +177,7 @@ private:
     std::mutex stageMutex_;
     std::function<void(LinkStage)> tellStage_;
     std::atomic<bool> closed_{false};
+    bool neverAsks_ = false;
 
     std::shared_ptr<WireLog> wireLog_;
     std::shared_ptr<bazarish::i2p::Endpoint> i2pOut_;

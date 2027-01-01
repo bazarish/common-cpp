@@ -295,6 +295,7 @@ if(BAZARISH_WITH_CLIENT)
         client/Invite.cpp
         client/KeyedDatabase.cpp
         client/Mentions.cpp
+        client/Errands.cpp
         client/OutboundCourier.cpp
         client/OutboundLeases.cpp
         client/OverviewWatch.cpp
@@ -302,6 +303,7 @@ if(BAZARISH_WITH_CLIENT)
         client/PresenceSeed.cpp
         client/Session.cpp
         client/SessionAliases.cpp
+        client/SessionErrands.cpp
         client/SocksProxy.cpp
         client/TranscriptDb.cpp
         client/TorrentBuild.cpp
@@ -380,6 +382,7 @@ endif()
     bazarish_client_add_test(TestInvite)
     bazarish_client_add_test(TestAliasWork)
     bazarish_client_add_test(TestLogin)
+    bazarish_client_add_test(TestErrands)
     bazarish_client_add_test(TestOutboundCourier)
     bazarish_client_add_test(TestEpochRing)
     bazarish_client_add_test(TestSocksProxy)

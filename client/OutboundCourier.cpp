@@ -333,6 +333,14 @@ void OutboundCourier::exchanged(const std::string& mailbox, const std::int64_t u
     }
 }
 
+void OutboundCourier::passesChanged()
+{
+    {
+        const std::lock_guard<std::mutex> lock(mutex_);
+    }
+    cv_.notify_all();
+}
+
 void OutboundCourier::withdraw(const std::string& mailbox)
 {
     {
@@ -482,6 +490,10 @@ std::optional<OutboundCourier::Job> OutboundCourier::pickLocked()
     std::set<std::string> seen;
     for (auto& [seq, held] : letters_) {
         const std::string& route = held.letter.route;
+        if (!held.letter.givesPass.empty() && !links_.admits(held.letter.givesPass)) {
+            seen.insert(route);
+            continue;
+        }
         if (held.keyless && !epochFor(held.letter.sealTo, timings_.utcNow()).has_value()) {
             const auto gate = gates_.find(route);
             if (gate != gates_.end() && gate->second.closed && gate->second.lookupDue

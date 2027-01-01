@@ -688,6 +688,9 @@ ApiResponse ApiClient::send(const std::string& method, const std::string& path,
     const std::string& query, const SecretBytes& body, const std::string& contentType,
     const int readTimeoutSeconds, const std::string& note)
 {
+    if (neverAsks_) {
+        throw std::logic_error("a request on the thread that owns the session: " + path);
+    }
     if (closed_.load()) {
         throw ApiError(std::nullopt, 0, LinkFailure::eNone, kClosedClient);
     }

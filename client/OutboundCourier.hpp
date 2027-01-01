@@ -93,6 +93,7 @@ struct Letter {
     std::string deliveryClass;
     std::string deliveryId;
     Bytes pass;
+    std::string givesPass;
     Bytes servingSealingDer;
     Bytes plain;
     Bytes plainWithRouting;
@@ -127,6 +128,7 @@ public:
         std::function<void(const std::string& toDest)> release;
         // None when the server did not answer.
         std::function<std::optional<Outcome>(const Letter& letter)> ownMailbox;
+        std::function<bool(const std::string& handle)> admits;
         // Told on the courier's threads when a closed gate's lookup finds a newer lease set.
         std::function<void(const std::string& toDest)> newerLeaseSet;
     };
@@ -150,6 +152,7 @@ public:
     // A letter that found no current epoch of its recipient waits for this.
     void rekey(const std::string& mailbox, const std::vector<EpochPublic>& epochs);
     void exchanged(const std::string& mailbox, std::int64_t utcSeconds);
+    void passesChanged();
     void withdraw(const std::string& mailbox);
     Withdrawal withdrawLetter(std::uint64_t seq);
     bool rewriteUnsent(Letter letter, DeliveryWatch watch);

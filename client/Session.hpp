@@ -18,6 +18,8 @@
 #include "TransferEvents.hpp"
 #include "KeptMail.hpp"
 #include "TakenMail.hpp"
+#include "Task.hpp"
+#include "Errands.hpp"
 #include "LetterKey.hpp"
 #include "OutboundLeases.hpp"
 #include "Presence.hpp"
@@ -46,6 +48,7 @@
 #include <mutex>
 #include <optional>
 #include <deque>
+#include <list>
 #include <set>
 #include <string>
 #include <string_view>
@@ -468,15 +471,15 @@ public:
     // Active devices oldest first, then the revoked ones.
     std::vector<OwnDevice> ownDevices() const;
     // A card that revokes the device and new epoch keys; only the devices left get the keys.
-    void revokeDevice(const std::string& deviceId);
+    Task<> revokeDevice(std::string device);
     // Before the profile is removed: the server unregisters this device.
-    void leaveAccount();
+    Task<> leaveAccount();
     // The server unregisters another device and drops what it held for it; the device stays listed.
-    void clearDeviceQueue(const std::string& deviceId);
+    Task<> clearDeviceQueue(std::string device);
     // After a restore from a backup: the account's other active devices, until the user answers.
     std::vector<OwnDevice> devicesToReview() const;
     // Revokes the chosen ones, none for keeping them all, and the question is settled.
-    void reviewDevices(const std::vector<std::string>& revoke);
+    Task<> reviewDevices(std::vector<std::string> revoke);
     // Active devices oldest first, then the revoked ones; empty for an account not in the book.
     std::vector<ContactDevice> contactDevices(const std::string& peerFingerprint) const;
     AccountKind kind() const { return kind_; }
@@ -575,11 +578,11 @@ public:
     // UTC seconds; the days of presence schedules are counted on it.
     void setPresenceClock(UtcClock clock);
 
-    void registerAccount();
+    Task<> registerAccount();
 
-    void registerSelfHosted(const std::string& servedDest);
+    Task<> registerSelfHosted(std::string servedDest);
 
-    void publishRouting();
+    Task<> publishRouting();
 
     void sendVoice(const std::string& peerFingerprint, const Bytes& opus, std::int64_t durationMs,
         const std::string& e2eId = {},
@@ -601,7 +604,7 @@ public:
         const std::string& replyTo = {}, bool forwarded = false, const std::string& after = {},
         const MediaExtras& extras = {});
 
-    void closeAccountOnServer();
+    Task<> closeAccountOnServer();
 
     std::string ensureI2pDestination();
     // A master from outside the account gets address keys of its own.
@@ -612,8 +615,8 @@ public:
     std::string i2pAddress() const;
     std::string servedDestination() const;
 
-    void disableI2pDest();
-    I2pDestStatus i2pDestStatus();
+    Task<> disableI2pDest();
+    Task<I2pDestStatus> i2pDestStatus();
 
     struct ApprovalState {
         bool pending = false;
@@ -630,9 +633,9 @@ public:
     void keepMailboxUsage(const MailboxUsage& usage);
     std::optional<AccountOverview> keptOverview() const;
     std::int64_t delegationDays() const;
-    void setDelegationDays(std::int64_t days, bool announce = true);
+    Task<> setDelegationDays(std::int64_t days);
 
-    bool refreshI2pTransientIfDue(std::int64_t now, std::int64_t leadSeconds);
+    Task<bool> renewDelegationIfDue(std::int64_t now, std::int64_t leadSeconds);
     std::int64_t renewI2pTransient(int days);
     std::string i2pTransientBase64() const;
 
@@ -640,8 +643,8 @@ public:
         = std::function<void(const std::string& servedHost, const std::string& ourHost)>;
     void onAddressDecision(AddressDecisionFn handler) { addressDecision_ = std::move(handler); }
 
-    void publishThisDeviceAddress();
-    void publishFreshAddress();
+    Task<> publishThisDeviceAddress();
+    Task<> publishFreshAddress();
 
     std::string signLogin(const std::string& challenge) const;
 
@@ -662,7 +665,7 @@ public:
     std::string contactInviteUri(const std::string& peerFingerprint) const;
     bool hasOwnRouting() const;
     // True when contacts hold another routing than the one just published.
-    bool refreshOwnCard();
+    Task<bool> refreshOwnCard();
     std::string accountLabel() const;
 
     void acceptContactRequest(const std::string& peerFingerprint);
@@ -882,7 +885,7 @@ public:
 
     RoutingFanout routingFanout() const { return fanout_; }
 
-    void replaceOwnAddress();
+    Task<> replaceOwnAddress();
 
     void announceNewRouting();
 
@@ -1045,7 +1048,19 @@ public:
     std::vector<CompletedCall> takeCallLog();
     void tickCalls();
 
+    Task<std::vector<IncomingMessage>> readMailbox(bool autoAckSurfaced, std::size_t maxItems);
     std::vector<IncomingMessage> sync(bool autoAckSurfaced = true, std::size_t maxItems = 0);
+    void begin(Task<> task, std::function<void(const std::exception_ptr& failure)> ended);
+    template <class T>
+    T await(Task<T> task)
+    {
+        startAwaited([&task]() { task.start(); });
+        while (!task.done()) {
+            waitForErrand();
+        }
+        return task.take();
+    }
+    void neverBlock() { neverBlocks_ = true; }
     static constexpr std::size_t kPendingItemsPerPass = 5;
     void setSwitchedOff(bool off);
     bool switchedOff() const { return switchedOff_; }
@@ -1063,11 +1078,12 @@ public:
     // Runs on the owner's thread each time this account's devices or epoch keys change.
     void onOwnDevicesChanged(std::function<void()> tell);
     std::size_t awaitingAcks() const { return awaitingAck_.size(); }
+    bool keptMailReady() const;
+    bool errandsUnderWay() const;
 
-    void ackPending(const std::string& pendingId);
+    Task<> ackPending(std::string pendingId);
     void releaseItem(const std::string& pendingId);
     void forgetPending(const std::string& pendingId);
-    void releasePending(const std::vector<std::string>& pendingIds);
 
     void onServerAnswered(std::function<void()> tell);
     // What waits since the link came back goes once this mail wait is answered.
@@ -1103,12 +1119,12 @@ private:
     bool adoptOwnCard(const Bytes& cardDer);
     void readOwnCard(const Bytes& cardDer);
     // True when contacts must be told.
-    bool delegateRouting();
-    void redelegate();
+    Task<bool> delegateRouting();
+    Task<> redelegate();
     void ensureAddressKeys();
     void adoptAddressKeys(const SecretBytes& sealingPem);
     Bytes servingSealingDer() const;
-    void registerEveryPass();
+    Task<> registerEveryPass();
     nlohmann::json cardLetter() const;
     void buildRoutingCarrier();
     void noteExchange(const std::string& peerFingerprint);
@@ -1116,7 +1132,7 @@ private:
     ContactCard cardToPublish();
     nlohmann::json bootstrapBlock(const std::string& pass) const;
     std::int64_t currentCardIssuedAt() const;
-    DestinationInfo servedOrOwnDestination();
+    Task<DestinationInfo> servedOrOwnDestination();
 
     void sendSelf(nlohmann::json inner, std::vector<std::string> ids = {},
         const DeliveryWatch& watch = {});
@@ -1124,10 +1140,14 @@ private:
     bool newerState(const std::string& slot, std::int64_t sentAt);
     void noteState(const std::string& slot, std::int64_t sentAt);
     void persistBlocked();
-    void persistPendingRevokes();
-    void retryPendingRevokes();
+    void loadPasses();
+    void persistPasses();
+    std::string passHandleFor(const std::string& peerFingerprint) const;
     Bytes passIdFor(const std::string& peerFingerprint) const;
-    std::string registerPassFor(const std::string& peerFingerprint);
+    std::string givePassTo(const std::string& peerFingerprint);
+    void notePassesAdmitted(const std::set<std::string>& handles);
+    void pushPasses();
+    bool passesOwed() const;
     void revokePassFor(const std::string& peerFingerprint);
 
     void noteChosenName(const std::string& peerFingerprint, const std::string& name);
@@ -1146,7 +1166,7 @@ private:
 
     const DeviceBook& bookFor(const std::string& peerFingerprint) const;
     void requirePrimary(const std::string& what) const;
-    void joinAsSecondary();
+    Task<> joinAsSecondary();
     void takeServerNotice(const nlohmann::json& body);
     void persistServerMoves() const;
     SecretBytes openItem(const Bytes& sealed) const;
@@ -1191,8 +1211,9 @@ private:
         const LetterTerms& terms = {}, std::vector<nlohmann::json> ownCopies = {});
 
     void syncI2pMasterToSelf();
-    bool adoptI2pMasterFromOwnMailbox(const std::string& wantedHost = {});
-    bool reconcileI2pAddress();
+    Task<bool> adoptI2pMasterFromOwnMailbox(std::string wantedHost);
+    bool adoptI2pMasterFrom(const MailboxItem& item, const std::string& wantedHost);
+    Task<bool> reconcileI2pAddress();
     void askDevicesForI2pMaster(const std::string& servedHost);
     void replaceI2pMaster(
         const Bytes& privateKeysDat, const SecretBytes& sealingPem);
@@ -1220,11 +1241,13 @@ private:
     bool republishCardIfStale();
     EpochNumber publishedEpochsThrough() const;
     bool epochsWaitForCard(const std::string& peerFingerprint, EpochNumber publishedThrough) const;
-    void enrollHere();
+    Task<> enrollHere();
     // False when the server serves no such account yet.
-    bool joinServer();
-    void takeDeviceList();
-    void takeDeviceListIfMoved();
+    Task<bool> joinServer();
+    Task<> takeDeviceList();
+    void takeDeviceList(const ServerDeviceList& list);
+    void askDeviceList();
+    void wantDeviceList();
     void keepEpochs();
     bool sendsEpochsTo(const std::string& peerFingerprint) const;
     bool epochsQueued(const std::string& peerFingerprint) const;
@@ -1234,13 +1257,9 @@ private:
     void dropUnmadeEpochs(Contact& contact) const;
     // What asks for a contact's card: maintenance waits a day after any try, the others only after one that came.
     enum class CardAsk { eMaintenance, eUser, eEvent };
-    bool refreshContactEpochs(const std::string& peerFingerprint, CardAsk ask);
-    struct CardFetched {
-        std::optional<ContactInfo> info;
-        // Set when the transport named why nothing came.
-        std::optional<FetchFailure> failure;
-    };
-    CardFetched fetchContactCard(const std::string& peerFingerprint);
+    void refreshContactEpochs(const std::string& peerFingerprint, CardAsk ask);
+    void cardDidNotCome(
+        const std::string& peerFingerprint, const std::string& dest, const std::exception& error);
     void takeNewerLeaseSets();
     bool unknownDeviceOf(const std::string& peerFingerprint, const nlohmann::json& body) const;
     bool unknownOwnDevice(const nlohmann::json& body) const;
@@ -1583,7 +1602,7 @@ private:
     AckSink ackSink_;
     // Taken in without an ack sink; acked together at the end of the pass.
     std::vector<std::string> owedAcks_;
-    void flushOwedAcks();
+    Task<> flushOwedAcks();
     std::map<std::string, std::set<LetterKey>> unrecordedLetters_;
     bool letterTaken(const LetterKey& letter) const;
     void recordLetters(const std::string& pendingId);
@@ -1623,8 +1642,96 @@ private:
     std::string servedServer_;
     std::optional<ServerEndpoint> serverToFollow_;
     BotMenuMarks botMenus_;
-    // Pass handles (base64) our server has not confirmed dropping.
-    std::set<std::string> pendingPassRevokes_;
+    struct PassBook {
+        struct Owed {
+            std::set<std::string> registers;
+            std::set<std::string> revokes;
+        };
+
+        Owed owed() const;
+        bool admits(const std::string& handle) const;
+        void give(const std::string& handle);
+        void revoke(const std::string& handle);
+        void admitted(const std::set<std::string>& handles);
+        void dropped(const std::set<std::string>& handles);
+
+        mutable std::mutex mutex;
+        Owed waiting;
+    };
+    const std::shared_ptr<PassBook> passBook_ = std::make_shared<PassBook>();
+    struct ServerPause {
+        std::atomic<std::int64_t> untilMs{0};
+        void serverSpoke();
+    };
+    const std::shared_ptr<ServerPause> serverPause_ = std::make_shared<ServerPause>();
+    struct ServerErrands {
+        ServerErrands(std::shared_ptr<Client> own, std::function<void()> news)
+            : client(std::move(own))
+            , errands(std::move(news))
+        {
+        }
+        const std::shared_ptr<Client> client;
+        Errands errands;
+    };
+    enum class Line { eDuties, eMail };
+    std::map<Line, std::unique_ptr<ServerErrands>> serverErrands_;
+    ServerErrands& errandsOn(Line line);
+    std::unique_ptr<Errands> contactErrands_;
+    struct OnWay {
+        int passes = 0;
+        bool deviceList = false;
+        bool address = false;
+        bool card = false;
+        std::map<std::string, bool> cards;
+    };
+    OnWay onWay_;
+    bool deviceListWanted_ = false;
+    std::set<std::string> listAskedFor_;
+    struct OfferedMaster {
+        Bytes master;
+        SecretBytes sealingPem;
+        std::int64_t sentAt = 0;
+    };
+    std::optional<OfferedMaster> offeredMaster_;
+    template <class Work, class Done, class Failed>
+    void askServer(Work work, Done done, Failed failed, Line line = Line::eDuties);
+    bool serverMayBeAsked() const;
+    std::optional<std::int64_t> serverDutyAtMs() const;
+    void runServerDuties();
+    void settleErrands();
+    bool errandsToSettle() const;
+    enum class Dropped { eTold, eSilently };
+    void dropErrands(Dropped told);
+    void confirmOfferedMaster();
+    template <class Work>
+    auto onServer(const Work& work, Line line = Line::eDuties);
+    template <class Work>
+    auto onServer(const Work&& work, Line line = Line::eDuties) = delete;
+    enum class UnknownAccount { eRegister, eRefuse };
+    Task<PublishResult> publishCard(DestinationInfo serving, UnknownAccount unknown);
+    Task<> republishCard(Revocation before);
+    Task<bool> sendDelegationAndCard();
+    bool takeDelegationDays(std::int64_t days);
+    Task<std::vector<MailboxItem>> readWholeMailbox();
+    Task<> settleOwedAcks();
+    struct Begun {
+        Task<> task;
+        std::function<void(const std::exception_ptr& failure)> ended;
+    };
+    std::list<Begun> tasks_;
+    int stepping_ = 0;
+    bool neverBlocks_ = false;
+    struct Bell {
+        std::mutex mutex;
+        std::condition_variable changed;
+        bool rung = false;
+    };
+    const std::shared_ptr<Bell> bell_ = std::make_shared<Bell>();
+    std::function<void()> errandNews() const;
+    void endTasks();
+    void startAwaited(const std::function<void()>& start);
+    void waitForErrand();
+    static void logFailure(const char* what, const std::exception_ptr& failure);
     std::vector<std::string> contactsAskedBy_;
     std::string myDest_;
     std::string myServingKeyB64_;
@@ -1690,6 +1797,7 @@ private:
 
     void persistI2pBlob(const std::string& filename, const Bytes& blob) const;
     bool newerI2pMaster(const nlohmann::json& letter) const;
+    std::int64_t i2pMasterAt() const;
     void noteI2pMasterAt(std::int64_t atMs);
 };
 

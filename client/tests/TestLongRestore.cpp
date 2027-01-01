@@ -51,6 +51,14 @@ using namespace bazarish::client;
 
 namespace {
 
+void settle(Session& session)
+{
+    CHECK(testutil::waitFor([&session]() {
+        session.flushPendingEchoes();
+        return !session.errandsUnderWay();
+    }));
+}
+
 namespace fs = std::filesystem;
 
 constexpr std::int64_t kLongAbsenceDays = 182;
@@ -381,7 +389,7 @@ void restoreAfter(const Options& run, Mock& m, const ServerEndpoint& endpoint, c
         const fs::path dir = scratch / (run.tag + "-" + name);
         std::unique_ptr<Session> session = Session::create(dir, kind, endpoint, std::string{});
         wire(*session);
-        session->registerAccount();
+        session->await(session->registerAccount());
         dirOf[session->fingerprint()] = dir;
         return session;
     };
@@ -402,7 +410,7 @@ void restoreAfter(const Options& run, Mock& m, const ServerEndpoint& endpoint, c
     const auto pass = [&]() {
         ++m.phase;
         for (Session* session : live) {
-            session->flushPendingEchoes();
+            settle(*session);
             for (IncomingMessage& item : session->sync()) {
                 heard[session->fingerprint()].push_back(std::move(item));
             }
@@ -441,7 +449,7 @@ void restoreAfter(const Options& run, Mock& m, const ServerEndpoint& endpoint, c
             m.purge();
         }
         for (Session* session : contacts) {
-            static_cast<void>(session->refreshI2pTransientIfDue(when, kRenewLeadSeconds));
+            (void)session->await(session->renewDelegationIfDue(when, kRenewLeadSeconds));
         }
         pass();
         m.utc.store(when + kPastRandomPause);
@@ -524,10 +532,10 @@ void restoreAfter(const Options& run, Mock& m, const ServerEndpoint& endpoint, c
     u->exportAccount(backup, "backup-password");
 
     if (run.livedOnDays > 0) {
-        u->setDelegationDays(kMaxDelegationDays);
-        static_cast<void>(u->refreshI2pTransientIfDue(m.utc.load(), kRenewLeadSeconds));
+        u->await(u->setDelegationDays(kMaxDelegationDays));
+        (void)u->await(u->renewDelegationIfDue(m.utc.load(), kRenewLeadSeconds));
         at(dayAt(run.livedOnDays));
-        static_cast<void>(u->refreshI2pTransientIfDue(m.utc.load(), kRenewLeadSeconds));
+        (void)u->await(u->renewDelegationIfDue(m.utc.load(), kRenewLeadSeconds));
         at(m.utc.load());
         std::printf("%s: the lost device ran %lld days past the backup and made epoch %lld; "
                     "the backup holds epochs %lld..%lld\n",
@@ -556,12 +564,12 @@ void restoreAfter(const Options& run, Mock& m, const ServerEndpoint& endpoint, c
     const std::int64_t firstDay = run.livedOnDays + kFirstLettersDay;
     plan.push_back({firstDay, [&]() {
                         movedAt[c3.get()] = m.utc.load();
-                        c3->replaceOwnAddress();
+                        c3->await(c3->replaceOwnAddress());
                     }});
     letters(firstDay, {c1.get(), c2.get(), c3.get(), bot.get()});
     plan.push_back({kSecondNewKeyDay, [&]() {
                         movedAt[c2.get()] = m.utc.load();
-                        c2->replaceOwnAddress();
+                        c2->await(c2->replaceOwnAddress());
                     }});
     letters(kSecondLettersDay, {c1.get(), c2.get(), c3.get()});
     letters(kThirdLettersDay, {c1.get(), c2.get(), c3.get(), bot.get()});
@@ -654,14 +662,14 @@ void restoreAfter(const Options& run, Mock& m, const ServerEndpoint& endpoint, c
         }
         return numbers;
     };
-    r->flushPendingEchoes();
+    settle(*r);
     for (const EpochNumber n : ringNumbers()) {
         CHECK(epochEnd(n) + kEpochKeptAfterEndSeconds > restoreAt);
     }
 
     std::string registerError;
     try {
-        r->registerAccount();
+        r->await(r->registerAccount());
     } catch (const std::exception& error) {
         registerError = error.what();
     }
@@ -684,7 +692,7 @@ void restoreAfter(const Options& run, Mock& m, const ServerEndpoint& endpoint, c
             const std::lock_guard<std::mutex> lock(m.mu);
             m.accounts.at(uFp).approved = true;
         }
-        r->registerAccount();
+        r->await(r->registerAccount());
         CHECK(!r->approvalState().pending);
     }
     live.push_back(r.get());
@@ -728,7 +736,7 @@ void restoreAfter(const Options& run, Mock& m, const ServerEndpoint& endpoint, c
                 .has_value();
         };
         const bool onTheLeaseSet = testutil::waitFor([&]() {
-            r->flushPendingEchoes();
+            settle(*r);
             return holdsEpochOf(*bot);
         });
         const bool failedFirst = [&]() {
@@ -898,9 +906,9 @@ void restoreAfter(const Options& run, Mock& m, const ServerEndpoint& endpoint, c
         CHECK(asked.size() == 1);
         CHECK(asked.front().id == lostDevice && asked.front().role == DeviceRole::ePrimary);
         CHECK(asked.front().issuedAt > 0);
-        CHECK_THROWS(r->reviewDevices({r->deviceId()}));
+        CHECK_THROWS(r->await(r->reviewDevices({r->deviceId()})));
     }
-    r->reviewDevices({lostDevice});
+    r->await(r->reviewDevices({lostDevice}));
     CHECK(r->devicesToReview().empty());
     CHECK(!nlohmann::json::parse(AccountDb(restoredDir, std::string{}).text("meta")).at("reviewDevices").get<bool>());
     at(m.utc.load() + kSecondsPerHour);

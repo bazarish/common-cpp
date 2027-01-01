@@ -109,9 +109,47 @@ std::string requireCaller(const http::Request& request)
 
 using StubHandler = std::function<void(const http::Request&, http::Response&)>;
 
+class Silence {
+public:
+    void keep(const std::string& path)
+    {
+        const std::lock_guard<std::mutex> lock(mutex_);
+        path_ = path;
+        met_ = 0;
+    }
+    void end()
+    {
+        {
+            const std::lock_guard<std::mutex> lock(mutex_);
+            path_.clear();
+        }
+        changed_.notify_all();
+    }
+    void meet(const std::string& path)
+    {
+        std::unique_lock<std::mutex> lock(mutex_);
+        met_ += path == path_ ? 1 : 0;
+        changed_.wait(lock, [this, &path]() { return path != path_; });
+    }
+    int met() const
+    {
+        const std::lock_guard<std::mutex> lock(mutex_);
+        return met_;
+    }
+
+private:
+    mutable std::mutex mutex_;
+    std::condition_variable changed_;
+    std::string path_;
+    int met_ = 0;
+};
+
+Silence silence;
+
 http::Handler stub(StubHandler handler)
 {
     return [handler = std::move(handler)](const http::Request& request) {
+        silence.meet(request.path);
         http::Response response;
         handler(request, response);
         return response;
@@ -391,6 +429,30 @@ private:
     std::condition_variable closed_;
     bool shut_ = false;
 };
+
+void settle(Session& session)
+{
+    CHECK(testutil::waitFor([&session]() {
+        session.flushPendingEchoes();
+        return !session.errandsUnderWay();
+    }));
+}
+
+Task<> renewing(Session& session, bool& renewed)
+{
+    renewed = co_await session.renewDelegationIfDue(
+        systemUtcSeconds(), kMaxDelegationDays * kSecondsPerDay);
+}
+
+void readMail(Session& session)
+{
+    (void)session.sync();
+    settle(session);
+    while (session.keptMailReady()) {
+        (void)session.sync();
+        settle(session);
+    }
+}
 
 void addByInvite(Session& session, const std::string& invite, const std::string& text)
 {
@@ -867,7 +929,7 @@ try {
         alice->setSwitchedOff(true);
         bool announceRefused = false;
         try {
-            alice->registerAccount();
+            alice->await(alice->registerAccount());
         } catch (const std::exception&) {
             announceRefused = true;
         }
@@ -876,13 +938,13 @@ try {
         CHECK(!alice->listedByServer());
         alice->setSwitchedOff(false);
 
-        alice->registerAccount();
+        alice->await(alice->registerAccount());
         CHECK(!alice->registrationUnfinished());
         CHECK(alice->listedByServer());
         std::vector<ConnectMilestone> milestones;
         setConnectProgressSink(bob->fingerprint(),
             [&milestones](const ConnectMilestone milestone) { milestones.push_back(milestone); });
-        bob->registerAccount();
+        bob->await(bob->registerAccount());
         setConnectProgressSink(bob->fingerprint(), {});
         {
             const auto at = [&milestones](const ConnectMilestone milestone) {
@@ -954,14 +1016,14 @@ try {
         bob->setOutboundLinks(courierFor());
 
         addByInvite(*alice, bob->inviteUri(), "hi bob");
-        bob->sync();
+        readMail(*bob);
         bob->acceptContactRequest(alice->fingerprint());
-        alice->sync();
+        readMail(*alice);
         CHECK(alice->hasContact(bob->fingerprint()));
         CHECK(bob->hasContact(alice->fingerprint()));
 
         CHECK(testutil::waitFor([&]() {
-            alice->sync();
+            readMail(*alice);
             return alice->canWriteTo(bob->fingerprint());
         }));
         CHECK(parseDescriptor(alice->contactInviteUri(bob->fingerprint())).cardKey
@@ -1061,7 +1123,7 @@ try {
                 CHECK(event.what.find("logged") == std::string::npos);
                 CHECK(event.detail.find("logged") == std::string::npos);
             }
-            bob->sync();
+            readMail(*bob);
             CHECK(logHas(bob->connectionLog(), "text from", {}));
 
             const std::size_t waiting = [&]() {
@@ -1091,7 +1153,7 @@ try {
             }
             alice->setDisplayName("Alice of the log");
             CHECK(testutil::waitFor([&]() {
-                alice->flushPendingEchoes();
+                settle(*alice);
                 return logHas(alice->connectionLog(), "POST /v1/messaging/self (device.account-name)", "200");
             }));
             {
@@ -1264,8 +1326,8 @@ try {
             CHECK(m.registered[alice->fingerprint()].size() == 1);
             CHECK(m.registered[bob->fingerprint()].size() == 1);
         }
-        alice->sync();
-        bob->sync();
+        readMail(*alice);
+        readMail(*bob);
 
         {
             const auto weighOf = [&](const std::string& text) {
@@ -1291,12 +1353,12 @@ try {
             CHECK(withinWobble(brief, again));
             CHECK(withinWobble(brief, lengthy));
         }
-        bob->sync();
+        readMail(*bob);
 
         {
-            alice->replaceOwnAddress();
+            alice->await(alice->replaceOwnAddress());
             CHECK(testutil::waitFor([&]() {
-                alice->flushPendingEchoes();
+                settle(*alice);
                 return alice->routingFanout().contacts.empty();
             }));
             bool sawRouting = false;
@@ -1322,7 +1384,7 @@ try {
                 m.sealingFor.erase(alice->fingerprint());
                 m.certFor.erase(alice->fingerprint());
             }
-            alice->registerAccount();
+            alice->await(alice->registerAccount());
             {
                 std::lock_guard<std::mutex> lock(m.mu);
                 CHECK(SecretBytes(Bytes(m.sealingFor.at(alice->fingerprint()).begin(),
@@ -1357,7 +1419,7 @@ try {
             alice->sendReaction(bob->fingerprint(), ref, "\xf0\x9f\x91\x8d");
             alice->sendReceipt(bob->fingerprint(), ref);
             alice->sendDelete(bob->fingerprint(), ref);
-            bob->sync();
+            readMail(*bob);
             CHECK(alice->canWriteTo(bob->fingerprint()));
         }
 
@@ -1381,16 +1443,16 @@ try {
             const Bytes face = {0xFF, 0xD8, 0xFF, 0xE0, 'j', 'p', 'g'};
             alice->setAvatar(face, "image/jpeg");
             CHECK(testutil::waitFor([&]() {
-                alice->flushPendingEchoes();
-                bob->sync();
+                settle(*alice);
+                readMail(*bob);
                 return bob->contactAvatar(alice->fingerprint()) == face;
             }));
 
             alice->setAvatar({}, {});
             CHECK(alice->avatar().empty());
             CHECK(testutil::waitFor([&]() {
-                alice->flushPendingEchoes();
-                bob->sync();
+                settle(*alice);
+                readMail(*bob);
                 return bob->contactAvatar(alice->fingerprint()).empty();
             }));
         }
@@ -1412,16 +1474,16 @@ try {
             alice->setStatus(status);
             CHECK(alice->status() == status);
             CHECK(testutil::waitFor([&]() {
-                alice->flushPendingEchoes();
-                bob->sync();
+                settle(*alice);
+                readMail(*bob);
                 return bob->contactStatus(alice->fingerprint()) == status;
             }));
 
             alice->setStatus({});
             CHECK(alice->status().empty());
             CHECK(testutil::waitFor([&]() {
-                alice->flushPendingEchoes();
-                bob->sync();
+                settle(*alice);
+                readMail(*bob);
                 return bob->contactStatus(alice->fingerprint()).empty();
             }));
             std::printf("TestDeliveryPass: a status reaches the contact and its removal does too\n");
@@ -1457,7 +1519,7 @@ try {
                 m.mailbox[bob->fingerprint()].push_back(
                     {kPoisonItemId, "content", Bytes(kPoisonItemBytes, 'x')});
             }
-            bob->sync();
+            readMail(*bob);
             CHECK(!holdsAny(bob->fingerprint(), {kPoisonItemId}));
 
             const auto avatarWritesFail = [&bDir](const bool failing) {
@@ -1482,7 +1544,7 @@ try {
             for (int pass = 0; pass < kFailingPasses; ++pass) {
                 bool refused = false;
                 try {
-                    bob->sync();
+                    readMail(*bob);
                 } catch (const StorageError&) {
                     refused = true;
                 }
@@ -1491,7 +1553,7 @@ try {
             }
             avatarWritesFail(false);
             CHECK(testutil::waitFor([&]() {
-                bob->sync();
+                readMail(*bob);
                 return !holdsAny(bob->fingerprint(), arrived);
             }));
             CHECK(AccountDb(bDir, std::string{}).get("avatar-" + alice->fingerprint()) == face);
@@ -1510,7 +1572,7 @@ try {
                     countStored);
             }
             CHECK(testutil::waitFor([&]() {
-                bob->flushPendingEchoes();
+                settle(*bob);
                 return backlogStored.load() == kBacklog;
             }));
             std::size_t fetchesBefore = 0;
@@ -1550,7 +1612,7 @@ try {
                     std::lock_guard<std::mutex> lock(m.mu);
                     return m.mailbox[bob->fingerprint()].size() > before;
                 }));
-                alice->flushPendingEchoes();
+                settle(*alice);
             };
 
             alice->setDeviceSync(false);
@@ -1562,9 +1624,9 @@ try {
 
             alice->setDeviceSync(true);
             sendToBob("no other device of the account to tell");
-            alice->flushPendingEchoes();
+            settle(*alice);
             CHECK(deviceItems() == quiet);
-            bob->sync();
+            readMail(*bob);
         }
 
         {
@@ -1575,12 +1637,12 @@ try {
                 std::lock_guard<std::mutex> lock(m.mu);
                 m.destFor[group->fingerprint()] = "klkbeyqjykssca6o7qlbwgq4fr2hry7kw2ursn2sh3lt3acox6gqaaaa.b32.i2p";
             }
-            group->registerAccount();
+            group->await(group->registerAccount());
             group->setFetchTransport(directDial);
             group->setOutboundLinks(courierFor());
             addByInvite(*bob, group->inviteUri(), "join");
             CHECK(testutil::waitFor([&]() {
-                group->sync();
+                readMail(*group);
                 return group->contactIsPending(bob->fingerprint());
             }));
             group->acceptContactRequest(bob->fingerprint());
@@ -1931,6 +1993,7 @@ try {
             alice->setBlocked(bob->fingerprint(), true);
             CHECK(alice->isBlocked(bob->fingerprint()));
             CHECK(alice->blockedPeers().size() == 1);
+            settle(*alice);
 
             bob->sendMessage(alice->fingerprint(), "after the block");
             bool heardBlocked = false;
@@ -1963,16 +2026,16 @@ try {
                 std::lock_guard<std::mutex> lock(m.mu);
                 m.refusePassRegistration = true;
             }
-            CHECK_THROWS(alice->setBlocked(bob->fingerprint(), false));
-            CHECK(alice->isBlocked(bob->fingerprint()));
+            alice->setBlocked(bob->fingerprint(), false);
+            CHECK(!alice->isBlocked(bob->fingerprint()));
+            settle(*alice);
             CHECK(held() == 0);
             {
                 std::lock_guard<std::mutex> lock(m.mu);
                 m.refusePassRegistration = false;
             }
-
-            alice->setBlocked(bob->fingerprint(), false);
-            CHECK(!alice->isBlocked(bob->fingerprint()));
+            readMail(*alice);
+            settle(*alice);
             CHECK(held() == 1);
             CHECK(bob->canWriteTo(alice->fingerprint()));
 
@@ -1992,7 +2055,7 @@ try {
                 for (const char* code :
                     {"STORAGE_FULL", "CONTACT_RATE_LIMITED", "DELIVERY_REJECTED"}) {
                     refuseOnce(code);
-                    alice->sync();
+                    readMail(*alice);
                     CHECK(alice->canWriteTo(bob->fingerprint()));
                 }
                 alice->sendMessage(bob->fingerprint(), "and this one goes");
@@ -2023,7 +2086,7 @@ try {
                     sealToEpoch(padToLadder(nlohmann::json::to_cbor(nlohmann::json::array({invite}))),
                         alice->ownEpochs().front())});
             }
-            (void)alice->sync();
+            readMail(*alice);
             CHECK(alice->currentCall().state == Session::CallState::eIncoming);
             {
                 std::lock_guard<std::mutex> lock(m.mu);
@@ -2171,7 +2234,7 @@ try {
                 m.destFor[carol->fingerprint()]
                     = "flkbeyqjykssca6o7qlbwgq4fr2hry7kw2ursn2sh3lt3acox6gqaaaa.b32.i2p";
             }
-            carol->registerAccount();
+            carol->await(carol->registerAccount());
             carol->setFetchTransport(directDial);
             carol->setOutboundLinks(courierFor());
 
@@ -2200,12 +2263,12 @@ try {
                 m.destFor[fiona->fingerprint()]
                     = "ilkbeyqjykssca6o7qlbwgq4fr2hry7kw2ursn2sh3lt3acox6gqaaaa.b32.i2p";
             }
-            fiona->registerAccount();
+            fiona->await(fiona->registerAccount());
             fiona->setFetchTransport(directDial);
             fiona->setOutboundLinks(courierFor());
             addByInvite(*alice, fiona->inviteUri(), "the heaviest picture");
             CHECK(testutil::waitFor([&]() {
-                fiona->sync();
+                readMail(*fiona);
                 return fiona->contactIsPending(alice->fingerprint());
             }));
             const auto heldForAlice = [&]() {
@@ -2262,7 +2325,7 @@ try {
                 m.destFor[dana->fingerprint()]
                     = "glkbeyqjykssca6o7qlbwgq4fr2hry7kw2ursn2sh3lt3acox6gqaaaa.b32.i2p";
             }
-            dana->registerAccount();
+            dana->await(dana->registerAccount());
             dana->setFetchTransport(directDial);
             dana->setOutboundLinks(courierFor());
 
@@ -2283,7 +2346,7 @@ try {
             CHECK(beforeRequests == beforeAdding);
             CHECK(alice->hasContact(dana->fingerprint()));
             CHECK(testutil::waitFor([&]() {
-                dana->sync();
+                readMail(*dana);
                 return dana->contactIsPending(alice->fingerprint());
             }));
             CHECK(dana->hasContact(alice->fingerprint()));
@@ -2303,13 +2366,13 @@ try {
                 if (courierNews->load() == 0) {
                     return false;
                 }
-                dana->flushPendingEchoes();
+                settle(*dana);
                 return !dana->contactAcceptInFlight(alice->fingerprint());
             }));
             CHECK(!dana->contactIsPending(alice->fingerprint()));
             CHECK(testutil::waitFor([&]() { return heldForAlice() > beforeRequests; }));
             CHECK(testutil::waitFor([&]() {
-                dana->sync();
+                readMail(*dana);
                 return !dana->contactIsPending(alice->fingerprint());
             }));
             CHECK(!dana->contactIsPending(alice->fingerprint()));
@@ -2320,17 +2383,17 @@ try {
             const std::size_t beforeReturn = heldForAlice();
             addByInvite(*alice, dana->inviteUri(), "me again");
             CHECK(testutil::waitFor([&]() {
-                dana->sync();
+                (void)dana->sync();
                 return dana->contactAcceptInFlight(alice->fingerprint());
             }));
             CHECK(testutil::waitFor([&]() { return heldForAlice() > beforeReturn; }));
             CHECK(testutil::waitFor([&]() {
-                dana->sync();
+                readMail(*dana);
                 return !dana->contactIsPending(alice->fingerprint());
             }));
             CHECK(!dana->contactIsPending(alice->fingerprint()));
             CHECK(testutil::waitFor([&]() {
-                alice->sync();
+                readMail(*alice);
                 return alice->canWriteTo(dana->fingerprint());
             }));
         }
@@ -2344,7 +2407,7 @@ try {
                 m.destFor[erin->fingerprint()]
                     = "hlkbeyqjykssca6o7qlbwgq4fr2hry7kw2ursn2sh3lt3acox6gqaaaa.b32.i2p";
             }
-            erin->registerAccount();
+            erin->await(erin->registerAccount());
             erin->setFetchTransport(directDial);
             erin->setOutboundLinks(courierFor());
 
@@ -2427,7 +2490,7 @@ try {
             }
             CHECK(contactRequestsFor(erin->fingerprint()) == 1);
             CHECK(testutil::waitFor([&]() {
-                erin->sync();
+                readMail(*erin);
                 return erin->hasContact(alice->fingerprint());
             }));
             CHECK(erin->contactIsPending(alice->fingerprint()));
@@ -2465,19 +2528,19 @@ try {
             CHECK(erin->contactAcceptInFlight(alice->fingerprint()));
             CHECK(testutil::waitFor([&]() { return silences.load() == 1; }));
             CHECK(!testutil::waitFor([&]() {
-                erin->sync();
+                readMail(*erin);
                 return !erin->contactIsPending(alice->fingerprint());
             }, std::chrono::milliseconds(kQuickRecheck) / 2));
             CHECK(erin->contactAcceptInFlight(alice->fingerprint()));
             aliceRestarted = true;
             CHECK(testutil::waitFor([&]() {
-                erin->sync();
+                readMail(*erin);
                 return !erin->contactIsPending(alice->fingerprint());
             }));
             CHECK(!erin->contactAcceptInFlight(alice->fingerprint()));
             CHECK(silences.load() == 1);
             CHECK(testutil::waitFor([&]() {
-                alice->sync();
+                readMail(*alice);
                 return alice->canWriteTo(erin->fingerprint());
             }));
             CHECK(!alice->contactAwaitsAnswer(erin->fingerprint()));
@@ -2554,19 +2617,19 @@ try {
                     = "slkbeyqjykssca6o7qlbwgq4fr2hry7kw2ursn2sh3lt3acox6gqaaaa.b32.i2p";
             }
             for (Session* const each : {rita.get(), sam.get()}) {
-                each->registerAccount();
+                each->await(each->registerAccount());
                 each->setFetchTransport(directDial);
                 each->setOutboundLinks(courierFor());
             }
             addByInvite(*rita, sam->inviteUri(), "a restart is coming");
             CHECK(testutil::waitFor([&]() {
-                sam->sync();
+                readMail(*sam);
                 return sam->contactIsPending(rita->fingerprint());
             }));
             sam->acceptContactRequest(rita->fingerprint());
             CHECK(testutil::waitFor([&]() {
-                rita->sync();
-                sam->sync();
+                readMail(*rita);
+                readMail(*sam);
                 return rita->canWriteTo(sam->fingerprint()) && sam->canWriteTo(rita->fingerprint());
             }));
             const std::string samDest = [&]() {
@@ -2578,7 +2641,7 @@ try {
                 return m.mailbox[sam->fingerprint()].size();
             };
             CHECK(testutil::waitFor([&]() {
-                sam->sync();
+                readMail(*sam);
                 return heldForSam() == 0;
             }));
             OutboundCourier::Links samAway = courierFor();
@@ -2613,7 +2676,7 @@ try {
                 told = outcome;
             };
             CHECK(rita->watchDelivery(sam->fingerprint(), keptId, watch));
-            rita->flushPendingEchoes();
+            settle(*rita);
             CHECK(testutil::waitFor([&]() {
                 const std::lock_guard<std::mutex> lock(outcomeMutex);
                 return told.has_value();
@@ -2633,7 +2696,7 @@ try {
                 return sawText && sawReceipt;
             }));
             CHECK(testutil::waitFor([&]() {
-                rita->flushPendingEchoes();
+                settle(*rita);
                 return !rita->watchDelivery(sam->fingerprint(), keptId, DeliveryWatch{});
             }));
             std::printf("TestDeliveryPass: a message and a receipt to an unreachable recipient"
@@ -2661,7 +2724,7 @@ try {
             CHECK(!rita->watchDelivery(sam->fingerprint(), goneId, DeliveryWatch{}));
             CHECK(!testutil::filesHold(ritaDir, accountkey::keyFor(ritaDir, std::string{}), goneText));
             rita->setOutboundLinks(courierFor());
-            rita->flushPendingEchoes();
+            settle(*rita);
             CHECK(!testutil::waitFor([&]() {
                 for (const IncomingMessage& item : sam->sync()) {
                     if (item.text == goneText || item.refId == goneId) {
@@ -2687,7 +2750,7 @@ try {
             CHECK(rita->watchDelivery(sam->fingerprint(), editedId, DeliveryWatch{}));
             CHECK(!testutil::filesHold(ritaDir, accountkey::keyFor(ritaDir, std::string{}), firstWords));
             rita->setOutboundLinks(courierFor());
-            rita->flushPendingEchoes();
+            settle(*rita);
             std::vector<IncomingMessage> arrived;
             CHECK(testutil::waitFor([&]() {
                 for (IncomingMessage& item : sam->sync()) {
@@ -2724,14 +2787,14 @@ try {
             const Bytes face = {0xFF, 0xD8, 0xFF, 0xE0, 'b', 'o', 'b'};
             bob->setAvatar(face, "image/jpeg");
             CHECK(testutil::waitFor([&]() {
-                alice->sync();
+                readMail(*alice);
                 return !alice->contactAvatar(bob->fingerprint()).empty();
             }));
             CHECK(alice->contactAvatar(bob->fingerprint()) == face);
             const std::string bobStatus = "Bob's status";
             bob->setStatus(bobStatus);
             CHECK(testutil::waitFor([&]() {
-                alice->sync();
+                readMail(*alice);
                 return alice->contactStatus(bob->fingerprint()) == bobStatus;
             }));
             alice->renameContact(bob->fingerprint(), "Bob of the book");
@@ -2745,15 +2808,15 @@ try {
 
             second->setFetchTransport(directDial);
             second->setOutboundLinks(courierFor());
-            second->registerAccount();
-            second->sync();
+            second->await(second->registerAccount());
+            readMail(*second);
             CHECK(testutil::waitFor([&]() {
-                second->flushPendingEchoes();
+                settle(*second);
                 return selfHolds("device.contacts-request");
             }));
-            alice->sync();
+            readMail(*alice);
             CHECK(testutil::waitFor([&]() {
-                second->sync();
+                readMail(*second);
                 return second->hasContact(bob->fingerprint());
             }));
             CHECK(second->hasContact(bob->fingerprint()));
@@ -2761,21 +2824,21 @@ try {
             CHECK(second->contactAvatar(bob->fingerprint()) == face);
             CHECK(second->contactStatus(bob->fingerprint()) == bobStatus);
             CHECK(second->canWriteTo(bob->fingerprint()));
-            alice->publishRouting();
+            alice->await(alice->publishRouting());
             CHECK(testutil::waitFor([&]() {
-                second->sync();
+                readMail(*second);
                 return second->hasI2pDestination();
             }));
             CHECK(second->i2pAddress() == alice->i2pAddress());
             CHECK(second->addressKeys().sealingPem == alice->addressKeys().sealingPem);
             alice->issueAddressKeys();
-            alice->publishRouting();
+            alice->await(alice->publishRouting());
             CHECK(testutil::waitFor([&]() {
-                second->sync();
+                readMail(*second);
                 return second->addressKeys().sealingPem == alice->addressKeys().sealingPem;
             }));
             CHECK(testutil::waitFor([&]() {
-                alice->flushPendingEchoes();
+                settle(*alice);
                 return alice->routingFanout().contacts.empty();
             }));
             bool bobHeardKeys = false;
@@ -2804,19 +2867,19 @@ try {
                     m.destFor[finn->fingerprint()]
                         = "hlkbeyqjykssca6o7qlbwgq4fr2hry7kw2ursn2sh3lt3acox6gqaaaa.b32.i2p";
                 }
-                finn->registerAccount();
+                finn->await(finn->registerAccount());
                 finn->setFetchTransport(directDial);
                 finn->setOutboundLinks(courierFor());
 
                 addByInvite(*alice, finn->inviteUri(), "added on one device");
                 alice->renameContact(finn->fingerprint(), "Finn of the phone");
                 CHECK(testutil::waitFor([&]() {
-                    second->sync();
+                    readMail(*second);
                     return second->hasContact(finn->fingerprint());
                 }));
                 CHECK(second->hasContact(finn->fingerprint()));
                 CHECK(testutil::waitFor([&]() {
-                    finn->sync();
+                    readMail(*finn);
                     return finn->contactIsPending(alice->fingerprint());
                 }));
                 finn->acceptContactRequest(alice->fingerprint());
@@ -2837,7 +2900,7 @@ try {
                 std::copy(kJpegOpening.begin(), kJpegOpening.end(), huge.begin());
                 bob->setAvatar(huge, "image/jpeg");
                 CHECK(testutil::waitFor([&]() {
-                    alice->sync();
+                    readMail(*alice);
                     return alice->contactAvatar(bob->fingerprint()) == huge;
                 }));
                 CHECK(alice->contactAvatar(bob->fingerprint()) == huge);
@@ -2848,15 +2911,15 @@ try {
                 const std::unique_ptr<Session> third = Session::open(thirdDir, std::string{});
                 third->setFetchTransport(directDial);
                 third->setOutboundLinks(courierFor());
-                third->registerAccount();
-                third->sync();
+                third->await(third->registerAccount());
+                readMail(*third);
                 CHECK(testutil::waitFor([&]() {
-                    third->flushPendingEchoes();
+                    settle(*third);
                     return selfHolds("device.contacts-request");
                 }));
-                alice->sync();
+                readMail(*alice);
                 CHECK(testutil::waitFor([&]() {
-                    third->sync();
+                    readMail(*third);
                     return third->hasContact(bob->fingerprint());
                 }));
                 CHECK(third->hasContact(bob->fingerprint()));
@@ -2868,14 +2931,14 @@ try {
                 std::lock_guard<std::mutex> lock(m.mu);
                 return m.mailbox[alice->fingerprint()].size();
             }();
-            second->sync();
+            readMail(*second);
             const std::size_t after = [&]() {
                 std::lock_guard<std::mutex> lock(m.mu);
                 return m.mailbox[alice->fingerprint()].size();
             }();
             CHECK(after <= before);
-            alice->sync();
-            second->sync();
+            readMail(*alice);
+            readMail(*second);
             CHECK(second->hasContact(bob->fingerprint()));
             CHECK(second->contactDisplayName(bob->fingerprint()) == "Bob of the book");
 
@@ -2891,7 +2954,7 @@ try {
             const std::unique_ptr<Session> fourth = Session::open(fourthDir, std::string{});
             CHECK(fourth->hasContact(bob->fingerprint()));
             CHECK(fourth->canWriteTo(bob->fingerprint()));
-            fourth->sync();
+            readMail(*fourth);
             CHECK(fourth->canWriteTo(bob->fingerprint()));
         }
 
@@ -2925,18 +2988,18 @@ try {
 
             CHECK(alice->displayName() != "renamed elsewhere");
             fromAnotherDevice(notice("device.account-name", {{"name", "renamed elsewhere"}}));
-            alice->sync();
+            readMail(*alice);
             CHECK(alice->displayName() == "renamed elsewhere");
 
             CHECK(alice->acceptCalls());
             CHECK(alice->sendReceipts());
             fromAnotherDevice(notice("device.account-prefs",
                 {{"acceptCalls", false}, {"sendReceipts", false}}));
-            alice->sync();
+            readMail(*alice);
             CHECK(!alice->acceptCalls());
             CHECK(!alice->sendReceipts());
             fromAnotherDevice(notice("device.account-prefs", {{"acceptCalls", true}}));
-            alice->sync();
+            readMail(*alice);
             CHECK(alice->acceptCalls());
             CHECK(!alice->sendReceipts());
 
@@ -2963,33 +3026,33 @@ try {
 
             fromAnotherDevice(notice("device.contact-prefs",
                 {{"peer", bob->fingerprint()}, {"notifications", false}, {"allowCalls", false}}));
-            alice->sync();
+            readMail(*alice);
             CHECK(!alice->contactNotifications(bob->fingerprint()));
             CHECK(!alice->contactCalls(bob->fingerprint()));
 
             const std::string stranger = std::string(52, 'y');
             fromAnotherDevice(notice("device.contact-block",
                 {{"peer", stranger}, {"blocked", true}}));
-            alice->sync();
+            readMail(*alice);
             CHECK(alice->isBlocked(stranger));
             fromAnotherDevice(notice("device.contact-block",
                 {{"peer", stranger}, {"blocked", false}}));
-            alice->sync();
+            readMail(*alice);
             CHECK(!alice->isBlocked(stranger));
 
             const std::int64_t earlier = stamp();
             const std::int64_t later = stamp();
             fromAnotherDevice(notice("device.contact-block",
                 {{"peer", stranger}, {"blocked", true}, {"sentAt", later}, {"id", "block-later"}}));
-            alice->sync();
+            readMail(*alice);
             CHECK(alice->isBlocked(stranger));
             fromAnotherDevice(notice("device.contact-block", {{"peer", stranger}, {"blocked", false},
                 {"sentAt", earlier}, {"id", "unblock-replayed"}}));
-            alice->sync();
+            readMail(*alice);
             CHECK(alice->isBlocked(stranger));
             fromAnotherDevice(notice("device.contact-block",
                 {{"peer", stranger}, {"blocked", false}, {"id", "unblock-now"}}));
-            alice->sync();
+            readMail(*alice);
             CHECK(!alice->isBlocked(stranger));
 
             fromAnotherDevice(notice("device.chat-clear", {{"peer", bob->fingerprint()}}));
@@ -3098,7 +3161,7 @@ try {
             const std::size_t queued = alice->routingFanout().contacts.size();
             CHECK(queued > 0);
             CHECK(testutil::waitFor([&]() {
-                alice->flushPendingEchoes();
+                settle(*alice);
                 return static_cast<std::size_t>(refused) == queued;
             }));
             {
@@ -3127,7 +3190,7 @@ try {
                     m.destFor[session->fingerprint()] = dest;
                 }
                 session->setPresenceClock(clock);
-                session->registerAccount();
+                session->await(session->registerAccount());
                 session->setFetchTransport(directDial);
                 session->setOutboundLinks(courierFor());
                 return session;
@@ -3171,8 +3234,8 @@ try {
             const PresenceSchedule pamDays = presenceScheduleFrom(pam->presenceSeed(), today);
             const PresenceSchedule quinDays = presenceScheduleFrom(quin->presenceSeed(), today);
             CHECK(testutil::waitFor([&]() {
-                quin->sync();
-                pam->sync();
+                readMail(*quin);
+                readMail(*pam);
                 return pam->contactPresence(quin->fingerprint()) == quinDays
                     && quin->contactPresence(pam->fingerprint()) == pamDays;
             }));
@@ -3197,16 +3260,16 @@ try {
                 CHECK(!twin->hasContact(quin->fingerprint()));
                 twin->setFetchTransport(directDial);
                 twin->setOutboundLinks(courierFor());
-                twin->registerAccount();
-                twin->sync();
+                twin->await(twin->registerAccount());
+                readMail(*twin);
                 CHECK(testutil::waitFor([&]() {
-                    twin->flushPendingEchoes();
+                    settle(*twin);
                     return postedToSelf(scratch / "bz-presence-pam", pam->fingerprint(),
                         "device.contacts-request");
                 }));
-                pam->sync();
+                readMail(*pam);
                 CHECK(testutil::waitFor([&]() {
-                    twin->sync();
+                    readMail(*twin);
                     return twin->contactPresence(quin->fingerprint()) == quinDays;
                 }));
             }
@@ -3255,12 +3318,12 @@ try {
                     "rlkbeyqjykssca6o7qlbwgq4fr2hry7kw2ursn2sh3lt3acox6gqaaaa.b32.i2p");
                 befriend(*pam, *robot);
                 CHECK(testutil::waitFor([&]() {
-                    robot->sync();
-                    pam->sync();
+                    readMail(*robot);
+                    readMail(*pam);
                     return pam->canWriteTo(robot->fingerprint());
                 }));
-                robot->sync();
-                pam->sync();
+                readMail(*robot);
+                readMail(*pam);
                 CHECK(pam->contactPresence(robot->fingerprint()).empty());
                 CHECK(robot->contactPresence(pam->fingerprint()).empty());
                 const DeviceCredential robotIdentity = deviceOf(scratch / "bz-presence-bot");
@@ -3401,8 +3464,8 @@ try {
             const std::int64_t wholeDays = kPresenceHorizonDays - kPresenceRefreshBelowDays - 1;
             utc.store(utc.load() + wholeDays * kSecondsPerDay);
             for (int pass = 0; pass < kQuietPasses; ++pass) {
-                pam->sync();
-                quin->sync();
+                readMail(*pam);
+                readMail(*quin);
             }
             const PresenceSchedule stillHeld = quin->contactPresence(pam->fingerprint());
             CHECK(!stillHeld.empty());
@@ -3410,13 +3473,13 @@ try {
             CHECK(stillHeld.back().day == pamDays.back().day);
 
             utc.store(utc.load() + 2 * kSecondsPerDay);
-            pam->flushPendingEchoes();
+            settle(*pam);
             utc.store(utc.load() + kSecondsPerHour);
             const PresenceSchedule refreshed
                 = presenceScheduleFrom(pam->presenceSeed(), presenceDayOf(utc.load()));
             CHECK(testutil::waitFor([&]() {
-                pam->sync();
-                quin->sync();
+                readMail(*pam);
+                readMail(*quin);
                 return quin->contactPresence(pam->fingerprint()) == refreshed;
             }));
         }
@@ -3434,7 +3497,7 @@ try {
                     m.destFor[session->fingerprint()] = dest;
                 }
                 session->setEpochClock(clock);
-                session->registerAccount();
+                session->await(session->registerAccount());
                 session->setFetchTransport(directDial);
                 session->setOutboundLinks(courierFor());
                 return session;
@@ -3473,12 +3536,12 @@ try {
 
             addByInvite(*gina, hal->inviteUri(), "epochs");
             CHECK(testutil::waitFor([&]() {
-                hal->sync();
+                readMail(*hal);
                 return hal->contactIsPending(gina->fingerprint());
             }));
             hal->acceptContactRequest(gina->fingerprint());
             CHECK(testutil::waitFor([&]() {
-                gina->sync();
+                readMail(*gina);
                 return gina->canWriteTo(hal->fingerprint());
             }));
 
@@ -3490,10 +3553,10 @@ try {
             gina2->setEpochClock(clock);
             gina2->setFetchTransport(directDial);
             gina2->setOutboundLinks(courierFor());
-            gina2->registerAccount();
+            gina2->await(gina2->registerAccount());
             CHECK(testutil::waitFor([&]() {
-                gina2->sync();
-                gina->sync();
+                readMail(*gina2);
+                readMail(*gina);
                 return gina2->hasContact(hal->fingerprint());
             }));
 
@@ -3503,12 +3566,12 @@ try {
             }();
             utc.store(epochStart(start + 1) + kSecondsPerDay);
             CHECK(gina->ownEpochReserveSeconds() < kEpochSeconds);
-            gina->flushPendingEchoes();
-            gina2->flushPendingEchoes();
+            settle(*gina);
+            settle(*gina2);
             CHECK(keysOf("bz-epochs-gina", start + 2) == 0);
             pastPause();
-            gina->flushPendingEchoes();
-            gina2->flushPendingEchoes();
+            settle(*gina);
+            settle(*gina2);
             CHECK(keysOf("bz-epochs-gina", start + 2) == 1);
             CHECK(keysOf("bz-epochs-gina2", start + 2) == 1);
             const std::string madeFirst = gina->ownEpochs().back().by;
@@ -3519,7 +3582,7 @@ try {
                 return keysOf("bz-epochs-gina", start + 2) == 2;
             }));
             CHECK(testutil::waitFor([&]() {
-                gina2->sync();
+                readMail(*gina2);
                 return keysOf("bz-epochs-gina2", start + 2) == 2;
             }));
             CHECK(gina->ownEpochs() == gina2->ownEpochs());
@@ -3529,11 +3592,11 @@ try {
                 static_cast<long long>(start + 2), std::min(madeFirst, madeSecond).c_str());
 
             pastPause();
-            gina->sync();
+            readMail(*gina);
             gina->sendMessage(hal->fingerprint(), "while you were away");
             CHECK(testutil::waitFor([&]() {
-                gina->sync();
-                gina2->sync();
+                readMail(*gina);
+                readMail(*gina2);
                 const std::lock_guard<std::mutex> lock(m.mu);
                 // The message and a card; a device that heard the other one sent it sends none.
                 return m.mailbox[hal->fingerprint()].size() >= heldForHal + 2;
@@ -3546,37 +3609,42 @@ try {
                     .n;
             };
             utc.store(epochStart(start + 2) + kSecondsPerDay);
-            gina->flushPendingEchoes();
+            settle(*gina);
             pastPause();
             i2p::networkLost();
-            gina->flushPendingEchoes();
+            settle(*gina);
             CHECK(keysOf("bz-epochs-gina", start + 3) == 1);
             CHECK(publishedThrough() == start + 2);
             CHECK(testutil::waitFor([&]() {
-                gina->flushPendingEchoes();
+                settle(*gina);
                 const std::optional<std::chrono::milliseconds> wait = gina->untilNextDue();
                 return wait.has_value() && *wait > std::chrono::milliseconds::zero();
             }));
             CHECK(publishedThrough() == start + 2);
             i2p::networkChanged();
-            gina->flushPendingEchoes();
+            settle(*gina);
             CHECK(publishedThrough() == start + 2);
+            const ContactCard published = [&]() {
+                const std::lock_guard<std::mutex> lock(m.mu);
+                return ContactCard::verify(fromBase64(m.certFor.at(gina->fingerprint())));
+            }();
+            CHECK(testutil::waitFor([&]() { return systemUtcSeconds() > published.issuedAt; }));
             (void)gina->sync(false);
             CHECK(gina->untilNextDue() == std::chrono::milliseconds::zero());
-            gina->flushPendingEchoes();
+            settle(*gina);
             CHECK(publishedThrough() == start + 3);
             CHECK(testutil::waitFor([&]() {
-                gina->sync();
-                gina2->sync();
+                readMail(*gina);
+                readMail(*gina2);
                 return keysOf("bz-epochs-gina2", start + 3) == 1;
             }));
             pastPause();
-            gina2->flushPendingEchoes();
+            settle(*gina2);
             CHECK(keysOf("bz-epochs-gina2", start + 3) == 1);
             CHECK(gina2->ownEpochs() == gina->ownEpochs());
             CHECK(keysOf("bz-epochs-gina", start) == 0);
             CHECK(testutil::waitFor([&]() {
-                gina->sync();
+                readMail(*gina);
                 const std::lock_guard<std::mutex> lock(m.mu);
                 return ContactCard::verify(fromBase64(m.certFor.at(gina->fingerprint())))
                            .epochs.front()
@@ -3592,7 +3660,7 @@ try {
             gina->sendMessage(hal->fingerprint(), "after the turn");
             pastPause();
             CHECK(testutil::waitFor([&]() {
-                gina->sync();
+                readMail(*gina);
                 for (const IncomingMessage& item : hal->sync()) {
                     if (item.text == "after the turn") {
                         return true;
@@ -3604,7 +3672,7 @@ try {
             hal->sendMessage(gina->fingerprint(), "ours to drop");
             std::string dropId;
             CHECK(testutil::waitFor([&]() {
-                (void)gina->sync();
+                readMail(*gina);
                 for (const IncomingMessage& item : gina2->sync()) {
                     if (item.text == "ours to drop") {
                         dropId = item.e2eId;
@@ -3615,7 +3683,7 @@ try {
             }));
             gina->deleteOnOwnDevices(hal->fingerprint(), dropId, true);
             CHECK(testutil::waitFor([&]() {
-                (void)gina->sync();
+                readMail(*gina);
                 for (const IncomingMessage& item : gina2->sync()) {
                     if (item.contentType == kTypeDelete && item.refId == dropId) {
                         return item.sentByUs && item.refIncoming
@@ -3651,7 +3719,7 @@ try {
             CHECK(!sawErased);
             CHECK(sawCurrent);
 
-            (void)gina2->sync();
+            readMail(*gina2);
             int unreadable = 0;
             gina2->onUnreadableMail([&unreadable]() { ++unreadable; });
             const auto lastIdFor = [&](const std::string& account) {
@@ -3706,7 +3774,7 @@ try {
                     ginaDevice);
                 CHECK(readNow(*gina2, "sealed before its key came"));
                 CHECK(testutil::waitFor([&]() {
-                    gina2->sync();
+                    readMail(*gina2);
                     return !stillPending(gina->fingerprint(), racedId);
                 }));
                 std::printf("TestDeliveryPass: a letter sealed before its key came was read once "
@@ -3736,7 +3804,7 @@ try {
                 CHECK(stillPending(gina->fingerprint(), tabId));
                 bool asked = false;
                 CHECK(testutil::waitFor([&]() {
-                    gina2->flushPendingEchoes();
+                    settle(*gina2);
                     for (const IncomingMessage& item : hal->sync()) {
                         asked = asked
                             || (item.contentType == kTypeContactKnows
@@ -3772,7 +3840,7 @@ try {
                 CHECK(!readNow(*gina2, "sealed to a key no device of ours made"));
                 CHECK(unreadable == 1);
                 CHECK(testutil::waitFor([&]() {
-                    gina2->sync();
+                    readMail(*gina2);
                     return !stillPending(gina->fingerprint(), strayId);
                 }));
             }
@@ -3800,7 +3868,7 @@ try {
                     m.destFor[session->fingerprint()] = dest;
                 }
                 session->setEpochClock(clock);
-                session->registerAccount();
+                session->await(session->registerAccount());
                 session->setFetchTransport(directDial);
                 session->setOutboundLinks(courierFor());
                 return session;
@@ -3822,12 +3890,12 @@ try {
             const EpochNumber start = epochAt(utc.load());
             addByInvite(*ivy, jon->inviteUri(), "late restore");
             CHECK(testutil::waitFor([&]() {
-                jon->sync();
+                readMail(*jon);
                 return jon->contactIsPending(ivy->fingerprint());
             }));
             jon->acceptContactRequest(ivy->fingerprint());
             CHECK(testutil::waitFor([&]() {
-                ivy->sync();
+                readMail(*ivy);
                 return ivy->canWriteTo(jon->fingerprint());
             }));
             const Bytes earlyBundle = ivy->accountBundle(DeviceRole::ePrimary);
@@ -3846,14 +3914,14 @@ try {
             const EpochNumber late = start + 2;
             for (EpochNumber n = start + 1; n <= late; ++n) {
                 utc.store(epochStart(n) + kSecondsPerDay);
-                ivy->flushPendingEchoes();
-                jon->flushPendingEchoes();
+                settle(*ivy);
+                settle(*jon);
                 pastPause();
                 CHECK(testutil::waitFor([&]() {
-                    ivy->flushPendingEchoes();
-                    jon->flushPendingEchoes();
-                    (void)ivy->sync();
-                    (void)jon->sync();
+                    settle(*ivy);
+                    settle(*jon);
+                    readMail(*ivy);
+                    readMail(*jon);
                     return holds("bz-late-jon", ivy->fingerprint(), n + 1)
                         && holds("bz-late-ivy", jon->fingerprint(), n + 1);
                 }));
@@ -3866,13 +3934,13 @@ try {
             CHECK(keysOf("bz-late-ivy2", late) == 0);
             const std::unique_ptr<Session> ivy2 = Session::open(lateDir, std::string{});
             wired(*ivy2);
-            ivy2->registerAccount();
+            ivy2->await(ivy2->registerAccount());
             CHECK(keysOf("bz-late-ivy2", late) == 1);
             CHECK(testutil::waitFor([&]() {
-                ivy->flushPendingEchoes();
-                ivy2->flushPendingEchoes();
+                settle(*ivy);
+                settle(*ivy2);
                 (void)ivy->sync(false);
-                (void)ivy2->sync();
+                readMail(*ivy2);
                 return keysOf("bz-late-ivy", late) == 2 && keysOf("bz-late-ivy2", late) == 2;
             }));
             CHECK(ivy2->ownEpochs() == ivy->ownEpochs());
@@ -3884,10 +3952,10 @@ try {
             wired(*ivy3);
             CHECK(!ivy3->isPrimary());
             CHECK(keysOf("bz-late-ivy3", late) == 0);
-            ivy3->registerAccount();
+            ivy3->await(ivy3->registerAccount());
             CHECK(testutil::waitFor([&]() {
-                ivy3->flushPendingEchoes();
-                (void)ivy3->sync();
+                settle(*ivy3);
+                readMail(*ivy3);
                 (void)ivy->sync(false);
                 (void)ivy2->sync(false);
                 return keysOf("bz-late-ivy3", late) == 2;
@@ -3923,7 +3991,7 @@ try {
                     const std::lock_guard<std::mutex> lock(m.mu);
                     m.destFor[session->fingerprint()] = dest;
                 }
-                session->registerAccount();
+                session->await(session->registerAccount());
                 session->setFetchTransport(directDial);
                 session->setOutboundLinks(courierFor());
                 return session;
@@ -3981,12 +4049,12 @@ try {
             CHECK(ann->ownDevices().front().current);
             addByInvite(*ann, ben->inviteUri(), "devices");
             CHECK(testutil::waitFor([&]() {
-                ben->sync();
+                readMail(*ben);
                 return ben->contactIsPending(ann->fingerprint());
             }));
             ben->acceptContactRequest(ann->fingerprint());
             CHECK(testutil::waitFor([&]() {
-                ann->sync();
+                readMail(*ann);
                 return ann->canWriteTo(ben->fingerprint());
             }));
             CHECK(ben->contactDevices(ann->fingerprint()).size() == 1);
@@ -4004,22 +4072,22 @@ try {
                 std::lock_guard<std::mutex> lock(m.mu);
                 return m.certFor[ann->fingerprint()];
             }();
-            tab->registerAccount();
+            tab->await(tab->registerAccount());
             {
                 std::lock_guard<std::mutex> lock(m.mu);
                 CHECK(m.certFor[ann->fingerprint()] == cardBeforeTablet);
             }
             CHECK(testutil::waitFor([&]() {
-                (void)tab->sync();
-                (void)ann->sync();
+                readMail(*tab);
+                readMail(*ann);
                 const std::vector<OwnDevice> devices = ann->ownDevices();
                 return std::any_of(devices.begin(), devices.end(),
                     [&](const OwnDevice& device) { return device.id == tab->deviceId(); });
             }));
-            CHECK(refusedForRole([&]() { tab->disableI2pDest(); }));
-            CHECK(refusedForRole([&]() { tab->setDelegationDays(kMaxDelegationDays, true); }));
-            CHECK(refusedForRole([&]() { (void)tab->refreshOwnCard(); }));
-            CHECK(!tab->refreshI2pTransientIfDue(0, kMaxDelegationDays * kSecondsPerDay));
+            CHECK(refusedForRole([&]() { tab->await(tab->disableI2pDest()); }));
+            CHECK(refusedForRole([&]() { tab->await(tab->setDelegationDays(kMaxDelegationDays)); }));
+            CHECK(refusedForRole([&]() { (void)tab->await(tab->refreshOwnCard()); }));
+            CHECK(!tab->await(tab->renewDelegationIfDue(0, kMaxDelegationDays * kSecondsPerDay)));
 
             fs::remove(scratch / "bz-devices-twin");
             Session::importAccountBytes(tabletBundle, scratch / "bz-devices-twin", "pw");
@@ -4028,7 +4096,7 @@ try {
             bool twinTaken = false;
             waitPastPublished(ann->fingerprint());
             try {
-                twin->registerAccount();
+                twin->await(twin->registerAccount());
             } catch (const ApiError& error) {
                 twinTaken = error.code == ErrorCode::eDeviceTaken;
             }
@@ -4038,9 +4106,9 @@ try {
             CHECK(refusedForRole([&]() { (void)tab->exportAccountBytes("pw", DeviceRole::ePrimary); }));
             CHECK(refusedForRole([&]() { (void)tab->pairingBundle(DeviceRole::eSecondary, SecretBytes(newLinkKey())); }));
             CHECK(refusedForRole([&]() { (void)tab->startPairing({}, DeviceRole::eSecondary); }));
-            CHECK(refusedForRole([&]() { tab->revokeDevice(ann->deviceId()); }));
-            CHECK(refusedForRole([&]() { tab->closeAccountOnServer(); }));
-            CHECK(refusedForRole([&]() { tab->replaceOwnAddress(); }));
+            CHECK(refusedForRole([&]() { tab->await(tab->revokeDevice(ann->deviceId())); }));
+            CHECK(refusedForRole([&]() { tab->await(tab->closeAccountOnServer()); }));
+            CHECK(refusedForRole([&]() { tab->await(tab->replaceOwnAddress()); }));
             CHECK(refusedForRole([&]() { (void)tab->signLogin("challenge"); }));
             CHECK(refusedForRole([&]() { (void)tab->loginSigner(); }));
             CHECK(refusedForRole([&]() { (void)tab->aliasErrandContext(); }));
@@ -4064,15 +4132,15 @@ try {
             }
 
             CHECK(testutil::waitFor([&]() {
-                ann->sync();
+                readMail(*ann);
                 const std::vector<OwnDevice> devices = ann->ownDevices();
                 return std::any_of(devices.begin(), devices.end(),
                     [&](const OwnDevice& device) { return device.id == tab->deviceId(); });
             }));
             ann->setDisplayName("Ann of two devices");
             CHECK(testutil::waitFor([&]() {
-                ann->flushPendingEchoes();
-                tab->sync();
+                settle(*ann);
+                readMail(*tab);
                 return tab->displayName() == "Ann of two devices";
             }));
 
@@ -4087,9 +4155,9 @@ try {
                 std::atomic<std::int64_t> tabUtc{
                     epochStart(epochAt(nowSeconds()) + 1) + kSecondsPerDay};
                 tab->setEpochClock([&tabUtc]() { return tabUtc.load(); });
-                tab->flushPendingEchoes();
+                settle(*tab);
                 tabUtc.store(tabUtc.load() + kSecondsPerHour + 1);
-                tab->flushPendingEchoes();
+                settle(*tab);
                 tab->setEpochClock(systemUtcSeconds);
                 for (const WireEvent& event : tab->connectionLog()) {
                     CHECK(!event.what.starts_with(kTypeAccountCard));
@@ -4113,7 +4181,7 @@ try {
                     {kKnowsField, nlohmann::json::array()}};
                 signAuthorship(offer, tabletKey, /*withCert=*/false, ben->fingerprint());
                 sealedTo(ben->fingerprint(), offer, ben->ownEpochs().front());
-                ben->sync();
+                readMail(*ben);
                 const nlohmann::json held = nlohmann::json::parse(
                     AccountDb(scratch / "bz-devices-ben", std::string{}).text("contacts"));
                 for (const nlohmann::json& epoch : held.at(ann->fingerprint()).at("epochs")) {
@@ -4122,7 +4190,8 @@ try {
             }
 
             waitPastPublished(ann->fingerprint());
-            ann->revokeDevice(tab->deviceId());
+            ann->await(ann->revokeDevice(tab->deviceId()));
+            settle(*ann);
             const std::vector<OwnDevice> afterRevoke = ann->ownDevices();
             CHECK(afterRevoke.back().id == tab->deviceId());
             CHECK(afterRevoke.back().revoked);
@@ -4145,7 +4214,7 @@ try {
             tab->onDeviceRevoked([&toldRevoked]() { toldRevoked.store(true); });
             bool tabletRefused = false;
             try {
-                (void)tab->sync();
+                readMail(*tab);
             } catch (const ApiError& error) {
                 tabletRefused = error.code == ErrorCode::eDeviceRevoked;
             }
@@ -4160,8 +4229,8 @@ try {
             CHECK(AccountDb(scratch / "bz-devices-tab", std::string{}).has("device-revoked"));
 
             CHECK(testutil::waitFor([&]() {
-                ann->flushPendingEchoes();
-                ben->sync();
+                settle(*ann);
+                readMail(*ben);
                 const std::vector<ContactDevice> devices = ben->contactDevices(ann->fingerprint());
                 return devices.size() == 2 && devices.back().revoked
                     && devices.back().id == tab->deviceId();
@@ -4178,8 +4247,8 @@ try {
             }
 
             CHECK(testutil::waitFor([&]() {
-                ann->flushPendingEchoes();
-                ben->sync();
+                settle(*ann);
+                readMail(*ben);
                 const nlohmann::json held = nlohmann::json::parse(
                     AccountDb(scratch / "bz-devices-ben", std::string{}).text("contacts"));
                 const nlohmann::json& epochs = held.at(ann->fingerprint()).at("epochs");
@@ -4217,29 +4286,29 @@ try {
                     scratch / "bz-pair-phone");
                 const std::unique_ptr<Session> phone = opened("bz-pair-phone");
                 waitPastPublished(desk->fingerprint());
-                (void)phone->refreshOwnCard();
+                (void)phone->await(phone->refreshOwnCard());
                 waitPastPublished(desk->fingerprint());
-                phone->registerAccount();
+                phone->await(phone->registerAccount());
                 const auto holds = [](Session& session, const std::string& device) {
                     const std::vector<OwnDevice> devices = session.ownDevices();
                     return std::any_of(devices.begin(), devices.end(),
                         [&](const OwnDevice& own) { return own.id == device && !own.revoked; });
                 };
                 CHECK(testutil::waitFor([&]() {
-                    phone->flushPendingEchoes();
-                    desk->sync();
+                    settle(*phone);
+                    readMail(*desk);
                     return holds(*desk, phone->deviceId());
                 }));
                 phone->setDisplayName("named on the phone");
                 CHECK(testutil::waitFor([&]() {
-                    phone->flushPendingEchoes();
-                    desk->sync();
+                    settle(*phone);
+                    readMail(*desk);
                     return desk->displayName() == "named on the phone";
                 }));
                 desk->setDisplayName("named on the desk");
                 CHECK(testutil::waitFor([&]() {
-                    desk->flushPendingEchoes();
-                    phone->sync();
+                    settle(*desk);
+                    readMail(*phone);
                     return phone->displayName() == "named on the desk";
                 }));
                 std::printf("TestDeliveryPass: a paired primary that published its card before registering "
@@ -4253,12 +4322,12 @@ try {
                     "bz-left-lou", "xlkbeyqjykssca6o7qlbwgq4fr2hry7kw2ursn2sh3lt3acox6gqaaaa.b32.i2p");
                 addByInvite(*kim, lou->inviteUri(), "kim");
                 CHECK(testutil::waitFor([&]() {
-                    lou->sync();
+                    readMail(*lou);
                     return lou->contactIsPending(kim->fingerprint());
                 }));
                 lou->acceptContactRequest(kim->fingerprint());
                 CHECK(testutil::waitFor([&]() {
-                    kim->sync();
+                    readMail(*kim);
                     return kim->canWriteTo(lou->fingerprint());
                 }));
 
@@ -4271,7 +4340,7 @@ try {
                     scratch / "bz-left-phone");
                 const std::unique_ptr<Session> phone = opened("bz-left-phone");
                 waitPastPublished(kim->fingerprint());
-                phone->registerAccount();
+                phone->await(phone->registerAccount());
                 phone->setDisplayName("kim on the phone");
                 const auto selfWaitsForKim = [&]() {
                     const std::lock_guard<std::mutex> lock(m.mu);
@@ -4283,11 +4352,11 @@ try {
                         });
                 };
                 CHECK(testutil::waitFor([&]() {
-                    phone->flushPendingEchoes();
+                    settle(*phone);
                     return selfWaitsForKim();
                 }));
                 CHECK(testutil::waitFor([&]() {
-                    kim->sync();
+                    readMail(*kim);
                     return kim->displayName() == "kim on the phone";
                 }));
                 const auto holdsActive = [](Session& session, const std::string& device) {
@@ -4313,7 +4382,7 @@ try {
                     }();
                     phone->sendMessage(lou->fingerprint(), text);
                     CHECK(testutil::waitFor([&]() {
-                        phone->flushPendingEchoes();
+                        settle(*phone);
                         const std::lock_guard<std::mutex> lock(m.mu);
                         return m.mailbox[lou->fingerprint()].size() > before;
                     }));
@@ -4348,35 +4417,35 @@ try {
                 };
                 kim->setDisplayName("named while the phone is away");
                 CHECK(testutil::waitFor([&]() {
-                    kim->flushPendingEchoes();
+                    settle(*kim);
                     return heldForPhoneAlone() > 0;
                 }));
-                CHECK_THROWS(kim->clearDeviceQueue(kim->deviceId()));
-                kim->clearDeviceQueue(phone->deviceId());
+                CHECK_THROWS(kim->await(kim->clearDeviceQueue(kim->deviceId())));
+                kim->await(kim->clearDeviceQueue(phone->deviceId()));
                 CHECK(heldForPhoneAlone() == 0);
                 CHECK(listedAs(*kim, phone->deviceId()) == std::optional<bool>(false));
                 CHECK(holdsActive(*kim, phone->deviceId()));
-                phone->registerAccount();
+                phone->await(phone->registerAccount());
                 {
                     const Session::ContactFetchContext watched = kim->contactFetchContext();
                     const std::unique_ptr<Client> waiter = Session::makeEventClient(watched);
                     (void)Session::waitForMail(
                         *waiter, Client::MailWait::eAtOnce, *watched.keptMail, *watched.devices);
                     CHECK(watched.devices->moved());
-                    kim->flushPendingEchoes();
+                    settle(*kim);
                 }
                 CHECK(listedAs(*kim, phone->deviceId()) == std::optional<bool>(true));
                 std::printf("TestDeliveryPass: a primary cleared another device's queue; the device "
                             "stayed listed and registered again\n");
 
-                phone->leaveAccount();
+                phone->await(phone->leaveAccount());
                 const Session::ContactFetchContext context = kim->contactFetchContext();
                 const std::unique_ptr<Client> waiter = Session::makeEventClient(context);
                 (void)Session::waitForMail(
                     *waiter, Client::MailWait::eAtOnce, *context.keptMail, *context.devices);
                 CHECK(context.devices->moved());
                 waitPastPublished(kim->fingerprint());
-                kim->flushPendingEchoes();
+                settle(*kim);
                 CHECK(!holdsActive(*kim, phone->deviceId()));
                 {
                     const std::lock_guard<std::mutex> lock(m.mu);
@@ -4385,8 +4454,8 @@ try {
                     CHECK(!m.listed[kim->fingerprint()].contains(phone->deviceId()));
                 }
                 CHECK(testutil::waitFor([&]() {
-                    kim->flushPendingEchoes();
-                    lou->sync();
+                    settle(*kim);
+                    readMail(*lou);
                     const std::vector<ContactDevice> devices = lou->contactDevices(kim->fingerprint());
                     return std::any_of(devices.begin(), devices.end(), [&](const ContactDevice& device) {
                         return device.id == phone->deviceId() && device.revoked;
@@ -4403,10 +4472,10 @@ try {
                 fs::remove(scratch / "bz-move-tab");
                 Session::importAccountBytes(bundle, scratch / "bz-move-tab", "pw");
                 const std::unique_ptr<Session> miaTab = opened("bz-move-tab");
-                miaTab->registerAccount();
+                miaTab->await(miaTab->registerAccount());
                 CHECK(testutil::waitFor([&]() {
-                    (void)miaTab->sync();
-                    (void)mia->sync();
+                    readMail(*miaTab);
+                    readMail(*mia);
                     const std::vector<OwnDevice> devices = mia->ownDevices();
                     return std::any_of(devices.begin(), devices.end(),
                         [&](const OwnDevice& device) { return device.id == miaTab->deviceId(); });
@@ -4419,8 +4488,8 @@ try {
                 mia->connectServer(refacaded);
                 mia->announceServer();
                 CHECK(testutil::waitFor([&]() {
-                    mia->flushPendingEchoes();
-                    (void)miaTab->sync();
+                    settle(*mia);
+                    readMail(*miaTab);
                     return miaTab->serverToFollow() == std::optional<ServerEndpoint>(refacaded);
                 }));
                 CHECK(!miaTab->followServer());
@@ -4441,7 +4510,7 @@ try {
                 mia->leaveServer();
                 waitPastPublished(mia->fingerprint());
                 mia->connectServer(movedEndpoint);
-                mia->registerAccount();
+                mia->await(mia->registerAccount());
                 const std::vector<Session::FormerServer> formers = mia->formerServersToRetire();
                 CHECK(formers.size() == 1);
                 CHECK(formers.front().endpoint == refacaded);
@@ -4458,7 +4527,7 @@ try {
                     CHECK(m.formerWithdrawn[mia->fingerprint()] == 1);
                 }
                 CHECK(testutil::waitFor([&]() {
-                    (void)miaTab->sync();
+                    readMail(*miaTab);
                     return miaTab->serverToFollow() == std::optional<ServerEndpoint>(movedEndpoint);
                 }));
                 CHECK(miaTab->followServer());
@@ -4505,13 +4574,13 @@ try {
                 };
                 addByInvite(*pat, joe->inviteUri(), "pat");
                 CHECK(testutil::waitFor([&]() {
-                    joe->sync();
+                    readMail(*joe);
                     return joe->contactIsPending(patFp);
                 }));
                 joe->acceptContactRequest(patFp);
                 CHECK(testutil::waitFor([&]() {
-                    pat->sync();
-                    joe->flushPendingEchoes();
+                    readMail(*pat);
+                    settle(*joe);
                     return pat->canWriteTo(joeFp) && !joe->contactIsPending(patFp);
                 }));
 
@@ -4521,7 +4590,7 @@ try {
                     CHECK(textsOf(read, "taken and never kept") == 1);
                     for (const IncomingMessage& item : read) {
                         if (kept) {
-                            joe->ackPending(item.pendingId);
+                            joe->await(joe->ackPending(item.pendingId));
                         } else {
                             joe->forgetPending(item.pendingId);
                         }
@@ -4538,7 +4607,7 @@ try {
                     return m.mailbox[joeFp].back();
                 }();
                 for (const IncomingMessage& item : again) {
-                    joe->ackPending(item.pendingId);
+                    joe->await(joe->ackPending(item.pendingId));
                 }
                 CHECK(waitingAt(joeFp) == 0);
                 reopen(joe, "bz-cut-joe");
@@ -4594,7 +4663,7 @@ try {
                     CHECK(waitingAt(joeFp) == 0);
                 }
                 asks([](nlohmann::json&) {});
-                joe->sync();
+                readMail(*joe);
                 CHECK(joe->contactIsPending(mallory.account()));
                 joe->removeContact(mallory.account());
                 std::printf("TestDeliveryPass: a contact request with anything amiss was dropped whole, and the "
@@ -4606,7 +4675,7 @@ try {
                 };
                 const auto storedWithoutAnswer = [&](const std::string& id, const std::string& text) {
                     CHECK(testutil::waitFor([&]() {
-                        pat->flushPendingEchoes();
+                        settle(*pat);
                         return AccountDb(scratch / "bz-cut-pat", std::string{}).namesFrom("outbox:").empty();
                     }));
                     pat->setOutboundLinks(losing);
@@ -4618,7 +4687,7 @@ try {
                 const auto readUntil = [&](const std::function<bool(const std::vector<IncomingMessage>&)>& enough) {
                     std::vector<IncomingMessage> read;
                     CHECK(testutil::waitFor([&]() {
-                        pat->flushPendingEchoes();
+                        settle(*pat);
                         for (IncomingMessage& item : joe->sync()) {
                             read.push_back(std::move(item));
                         }
@@ -4667,12 +4736,12 @@ try {
                 fs::remove(scratch / "bz-cut-pad");
                 Session::importAccountBytes(padBundle, scratch / "bz-cut-pad", "pw");
                 std::unique_ptr<Session> pad = opened("bz-cut-pad");
-                pad->registerAccount();
+                pad->await(pad->registerAccount());
                 const auto exchange = [&]() {
-                    pat->flushPendingEchoes();
-                    pad->flushPendingEchoes();
-                    (void)pat->sync();
-                    (void)pad->sync();
+                    settle(*pat);
+                    settle(*pad);
+                    readMail(*pat);
+                    readMail(*pad);
                 };
                 CHECK(testutil::waitFor([&]() {
                     exchange();
@@ -4731,7 +4800,8 @@ try {
                     const std::lock_guard<std::mutex> lock(m.mu);
                     m.failDevices = 0;
                 }
-                pat->flushPendingEchoes();
+                settle(*pat);
+                readMail(*pat);
                 CHECK(!pat->contactFetchContext().devices->moved());
                 std::printf("TestDeliveryPass: mail was read while the device list could not be\n");
 
@@ -4748,8 +4818,8 @@ try {
                 }
                 pat->acceptContactRequest(ned->fingerprint());
                 CHECK(testutil::waitFor([&]() {
-                    pat->flushPendingEchoes();
-                    ned->sync();
+                    settle(*pat);
+                    readMail(*ned);
                     return ned->canWriteTo(pat->fingerprint());
                 }));
                 sentTo(*ned, *pat, "written before the tablet heard of the agreement");
@@ -4760,8 +4830,8 @@ try {
                 }
                 bool heardOnPad = false;
                 CHECK(testutil::waitFor([&]() {
-                    pat->flushPendingEchoes();
-                    (void)pat->sync();
+                    settle(*pat);
+                    readMail(*pat);
                     heardOnPad = heardOnPad
                         || textsOf(pad->sync(), "written before the tablet heard of the agreement") == 1;
                     return heardOnPad;
@@ -4774,10 +4844,10 @@ try {
                         throw std::runtime_error("cut short by the test");
                     }
                 });
-                pat->replaceOwnAddress();
+                pat->await(pat->replaceOwnAddress());
                 CHECK(testutil::waitFor([&]() {
                     try {
-                        pat->flushPendingEchoes();
+                        settle(*pat);
                     } catch (const std::runtime_error&) {
                         return true;
                     }
@@ -4801,9 +4871,9 @@ try {
                 {
                     const std::int64_t away = systemUtcSeconds() + 75 * kSecondsPerDay;
                     pad->setEpochClock([away]() { return away; });
-                    (void)pad->sync();
+                    readMail(*pad);
                     CHECK(testutil::waitFor([&]() {
-                        pad->flushPendingEchoes();
+                        settle(*pad);
                         return postedToSelf(scratch / "bz-cut-pat", patFp, "device.contacts-request");
                     }));
                     const std::unique_ptr<Session> guest = accountNamed(
@@ -4818,19 +4888,150 @@ try {
                     const std::lock_guard<std::mutex> lock(m.mu);
                     m.failCards = 1;
                 }
-                pat->revokeDevice(pad->deviceId());
+                pat->await(pat->revokeDevice(pad->deviceId()));
+                settle(*pat);
                 std::atomic<std::int64_t> patUtc{systemUtcSeconds() + kSecondsPerHour};
                 pat->setEpochClock([&patUtc]() { return patUtc.load(); });
                 CHECK(testutil::waitFor([&]() {
-                    pat->flushPendingEchoes();
-                    (void)pat->sync();
-                    joe->sync();
+                    settle(*pat);
+                    readMail(*pat);
+                    readMail(*joe);
                     const std::vector<ContactDevice> devices = joe->contactDevices(patFp);
                     return std::any_of(devices.begin(), devices.end(), [&](const ContactDevice& device) {
                         return device.id == pad->deviceId() && device.revoked;
                     });
                 }));
                 std::printf("TestDeliveryPass: a revocation whose card was not taken went out later\n");
+
+                const std::unique_ptr<Session> quinn = accountNamed(
+                    "bz-silent-quinn", "4lkbeyqjykssca6o7qlbwgq4fr2hry7kw2ursn2sh3lt3acox6gqaaaa.b32.i2p");
+                const std::string quinnFp = quinn->fingerprint();
+                addByInvite(*quinn, joe->inviteUri(), "quinn");
+                CHECK(testutil::waitFor([&]() {
+                    readMail(*joe);
+                    return joe->contactIsPending(quinnFp);
+                }));
+                joe->acceptContactRequest(quinnFp);
+                CHECK(testutil::waitFor([&]() {
+                    settle(*joe);
+                    readMail(*quinn);
+                    return quinn->canWriteTo(joeFp) && !joe->contactIsPending(quinnFp);
+                }));
+                const auto passesHeld = [&]() {
+                    const std::lock_guard<std::mutex> lock(m.mu);
+                    return m.registered[quinnFp].size();
+                };
+                const std::size_t withJoe = passesHeld();
+                constexpr std::chrono::seconds kPromptly{2};
+                const auto readsMailDespite = [&](const std::string& path, const std::function<void()>& ask,
+                                                  const std::function<bool()>& madeGood) {
+                    settle(*quinn);
+                    silence.keep(path);
+                    const auto began = std::chrono::steady_clock::now();
+                    ask();
+                    CHECK(testutil::waitFor([&]() {
+                        quinn->flushPendingEchoes();
+                        return silence.met() > 0;
+                    }));
+                    const std::string text = "while " + path + " is silent";
+                    sentTo(*joe, *quinn, text);
+                    CHECK(textsOf(quinn->sync(), text) == 1);
+                    CHECK(std::chrono::steady_clock::now() - began < kPromptly);
+                    CHECK(!madeGood());
+                    silence.end();
+                    CHECK(testutil::waitFor([&]() {
+                        readMail(*quinn);
+                        return madeGood();
+                    }));
+                    std::printf("TestDeliveryPass: mail was read while %s was silent\n", path.c_str());
+                };
+                const std::string stranger = pat->fingerprint();
+                addByInvite(*quinn, pat->inviteUri(), "to be blocked");
+                CHECK(testutil::waitFor([&]() { return passesHeld() == withJoe + 1; }));
+                readsMailDespite("/v1/messaging/passes/revoke",
+                    [&]() { quinn->setBlocked(stranger, true); }, [&]() { return passesHeld() == withJoe; });
+                readsMailDespite("/v1/messaging/passes",
+                    [&]() { quinn->setBlocked(stranger, false); },
+                    [&]() { return passesHeld() == withJoe + 1; });
+                readsMailDespite("/v1/messaging/devices",
+                    [&]() {
+                        {
+                            const std::lock_guard<std::mutex> lock(m.mu);
+                            ++m.devicesVersion[quinnFp];
+                        }
+                        const Session::ContactFetchContext watched = quinn->contactFetchContext();
+                        (void)Session::waitForMail(*Session::makeEventClient(watched),
+                            Client::MailWait::eAtOnce, *watched.keptMail, *watched.devices);
+                    },
+                    [&]() { return !quinn->contactFetchContext().devices->moved(); });
+                bool renewed = false;
+                for (const char* const path : {"/v1/account/i2p-status", "/v1/account/i2p-dest"}) {
+                    renewed = false;
+                    readsMailDespite(path,
+                        [&]() {
+                            quinn->begin(renewing(*quinn, renewed), [](const std::exception_ptr& failure) {
+                                CHECK(!failure);
+                            });
+                        },
+                        [&]() { return renewed; });
+                }
+                const auto cardPublished = [&]() {
+                    const std::lock_guard<std::mutex> lock(m.mu);
+                    return ContactCard::verify(fromBase64(m.certFor.at(quinnFp))).epochs.front().n;
+                };
+                std::atomic<std::int64_t> quinnUtc{epochStart(epochAt(systemUtcSeconds()) + 1) + kSecondsPerHour};
+                const EpochNumber cardBefore = cardPublished();
+                readsMailDespite("/v1/messaging/destination",
+                    [&]() {
+                        quinn->setEpochClock([&quinnUtc]() { return quinnUtc.load(); });
+                        settle(*quinn);
+                        quinnUtc += kSecondsPerHour + 1;
+                    },
+                    [&]() { return cardPublished() > cardBefore; });
+
+                {
+                    const std::unique_ptr<Session> rolf = accountNamed(
+                        "bz-silent-rolf", "5lkbeyqjykssca6o7qlbwgq4fr2hry7kw2ursn2sh3lt3acox6gqaaaa.b32.i2p");
+                    Session::ContactCardRequest request;
+                    request.uriOrAlias = rolf->inviteUri();
+                    const Session::ContactCardResolved resolved = Session::resolveContactCard(
+                        quinn->contactFetchContext(), request, [](Session::CardStep) {});
+                    CHECK(resolved.ok);
+                    silence.keep("/v1/messaging/passes");
+                    (void)quinn->commitContactAdd(resolved, {});
+                    CHECK(testutil::waitFor([&]() { return silence.met() > 0; }));
+                    CHECK(!testutil::waitFor(
+                        [&]() { return waitingAt(rolf->fingerprint()) > 0; }, std::chrono::milliseconds(500)));
+                    silence.end();
+                    CHECK(testutil::waitFor([&]() { return waitingAt(rolf->fingerprint()) > 0; }));
+                    std::printf("TestDeliveryPass: a contact request waited for the pass it gives away\n");
+
+                    settle(*quinn);
+                    std::atomic<bool> dialled{false};
+                    std::atomic<bool> speaks{false};
+                    quinn->setFetchTransport(
+                        [&](const std::string& toDest, const std::string& op, const Bytes& body) {
+                            dialled = true;
+                            speaks.wait(false);
+                            return directDial(toDest, op, body);
+                        });
+                    quinnUtc = epochStart(epochAt(systemUtcSeconds()) + 1 + static_cast<EpochNumber>(kCardEpochs))
+                        + kSecondsPerHour;
+                    const auto began = std::chrono::steady_clock::now();
+                    quinn->sendMessage(joeFp, "sealed to a key not held yet");
+                    CHECK(testutil::waitFor([&]() { return dialled.load(); }));
+                    sentTo(*joe, *quinn, "while a contact's server is silent");
+                    (void)quinn->sync();
+                    CHECK(std::chrono::steady_clock::now() - began < kPromptly);
+                    CHECK(quinn->errandsUnderWay());
+                    speaks = true;
+                    speaks.notify_all();
+                    CHECK(testutil::waitFor([&]() {
+                        quinn->flushPendingEchoes();
+                        return !quinn->errandsUnderWay();
+                    }));
+                    std::printf("TestDeliveryPass: mail was taken in while a contact's server was silent\n");
+                }
             }
         }
     }

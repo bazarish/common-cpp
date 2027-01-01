@@ -32,7 +32,7 @@ void sayStage(FetchStage stage);
 
 FetchOutcome federationFetchOverI2p(bazarish::i2p::Router& router, const std::string& dest,
     const std::string& op, const Bytes& sealed, bazarish::i2p::Privacy privacy,
-    const std::string& accountLabel);
+    const std::string& accountLabel, const std::stop_token& stop = {});
 
 struct SiteReply {
     int status = 0;

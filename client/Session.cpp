@@ -1,5 +1,6 @@
 // Bazarish project (c) 2026
 #include "Session.hpp"
+#include "SessionErrands.hpp"
 
 #include "MediaKeys.hpp"
 #include "MediaStore.hpp"
@@ -296,7 +297,6 @@ constexpr char kAddressSealingRow[] = "address-sealing.pem";
 constexpr char kEpochRingRow[] = "epochs";
 constexpr std::int64_t kEpochsScheduleSpreadSeconds = kSecondsPerHour;
 constexpr std::int64_t kEpochCreationSpreadSeconds = kSecondsPerHour;
-constexpr std::int64_t kCardRepublishRetrySeconds = kSecondsPerMinute;
 constexpr char kRootRow[] = "root.pem";
 constexpr char kDeviceSigningRow[] = "device-signing.pem";
 constexpr char kDeviceSealingRow[] = "device-sealing.pem";
@@ -635,7 +635,6 @@ bool echoesToOwnDevices(const nlohmann::json& inner)
 
 constexpr std::size_t kMessageCeiling = kMaxSealedBodyBytes;
 // Immediate re-asks of a card whose download broke off; the next lease set seen allows as many again.
-constexpr int kCardBrokenRetries = 2;
 // Messages.md: an envelope's delivery id is derived from the ids of all its messages.
 constexpr const char* kEnvelopeIdSeparator = ",";
 
@@ -1002,6 +1001,7 @@ Session::Session(Made, fs::path accountFile, std::unique_ptr<Client> client, Key
     , deviceSealing_(std::move(deviceSealing))
     , contacts_(std::move(contacts))
 {
+    client_->neverAsk();
     devicesWatch_->onMoved([news = courierNews_]() { (*news)(); });
 }
 
@@ -1017,6 +1017,7 @@ Session::~Session()
     if (pairing_) {
         stopPairing();
     }
+    dropErrands(Dropped::eSilently);
 }
 
 std::unique_ptr<Session> Session::create(const fs::path& accountFile, const AccountKind kind,
@@ -1125,10 +1126,13 @@ void Session::connectServer(const ServerEndpoint& endpoint)
         std::shared_ptr<WireLog> log = client_->wireLogHandle();
         client_ = std::make_unique<Client>(
             client_->credential().copy(), endpoint, i2pDirFor(accountPath_));
+        client_->neverAsk();
         client_->shareWireLog(std::move(log));
         client_->setAccountLabel(accountLabel());
         client_->onDeviceRevoked([revoked = revokedWatch_]() { revoked->revoked(); });
         stopCourier();
+        dropErrands(Dropped::eTold);
+        serverPause_->serverSpoke();
     }
     client_->liftStandOff();
     persistMeta();
@@ -1281,9 +1285,6 @@ bool Session::followServer()
     serverToFollow_.reset();
     connectServer(next);
     persistServerMoves();
-    if (moved) {
-        joinAsSecondary();
-    }
     return moved;
 }
 
@@ -1406,13 +1407,6 @@ std::unique_ptr<Session> Session::open(
         }
     }
 
-    std::set<std::string> pendingRevokes;
-    if (db->has("pass-revokes")) {
-        for (const nlohmann::json& entry : parseJson(db->text("pass-revokes"))) {
-            pendingRevokes.insert(entry.get<std::string>());
-        }
-    }
-
     std::set<std::string> blocked;
     if (db->has("blocked")) {
         for (const nlohmann::json& entry : parseJson(db->text("blocked"))) {
@@ -1453,7 +1447,7 @@ std::unique_ptr<Session> Session::open(
     session->botMenus_ = std::move(botMenus);
     session->stateClock_ = std::move(stateClock);
     session->fanout_ = std::move(fanout);
-    session->pendingPassRevokes_ = std::move(pendingRevokes);
+    session->loadPasses();
     session->acceptCalls_ = meta.value("acceptCalls", true);
     session->sendReceipts_ = meta.value("sendReceipts", true);
     session->showPresence_ = meta.value("showPresence", true);
@@ -2044,48 +2038,40 @@ void Session::persistContacts() const
     db_->putText("contacts", contactsToJson().dump());
 }
 
-void Session::registerAccount()
+Task<> Session::registerAccount()
 {
     requireSwitchedOn();
     if (!isPrimary()) {
-        joinAsSecondary();
-        return;
+        co_await joinAsSecondary();
+        co_return;
     }
-    const bool joined = joinServer();
-    const DestinationInfo serving = servedOrOwnDestination();
-    PublishResult result;
-    try {
-        result = client_->publishCard(cardToPublish(), *root_, cardKey_, serving, currentCardIssuedAt());
-    } catch (const ApiError& error) {
-        if (error.code != ErrorCode::eAccountUnknown) {
-            throw;
-        }
-        reportConnectProgress(fingerprint(), ConnectMilestone::eRegistering);
-        client_->registerHere();
-        result = client_->publishCard(cardToPublish(), *root_, cardKey_, serving, currentCardIssuedAt());
-    }
+    const bool joined = co_await joinServer();
+    const DestinationInfo serving = co_await servedOrOwnDestination();
+    const PublishResult result = co_await publishCard(serving, UnknownAccount::eRegister);
     const bool movedOnCard = adoptOwnCard(result.cardDer);
     approval_ = {result.approvalPending, result.approvalPending && result.held, false,
         result.registrationMessage};
     if (approval_.pending) {
         bazarish::log::info("account awaiting operator approval: no mailbox until then");
-        return;
+        co_return;
     }
     if (!joined) {
         reportConnectProgress(fingerprint(), ConnectMilestone::eRegisteringDevice);
-        if (!joinServer()) {
+        const bool joinedNow = co_await joinServer();
+        if (!joinedNow) {
             throw std::runtime_error("the server does not serve the account it took the card of");
         }
     }
-    registerEveryPass();
+    co_await registerEveryPass();
 
     reportConnectProgress(fingerprint(), ConnectMilestone::eCheckingAddress);
-    if (!reconcileI2pAddress()) {
+    const bool addressIsOurs = co_await reconcileI2pAddress();
+    if (!addressIsOurs) {
         bazarish::log::warn("this server serves an address this device has no keys for");
-        return;
+        co_return;
     }
     reportConnectProgress(fingerprint(), ConnectMilestone::ePublishingDestination);
-    const bool movedOnRouting = delegateRouting();
+    const bool movedOnRouting = co_await delegateRouting();
     if (movedOnCard || movedOnRouting) {
         announceNewRouting();
     }
@@ -2098,67 +2084,77 @@ void Session::registerAccount()
     }
 }
 
-void Session::joinAsSecondary()
+Task<> Session::joinAsSecondary()
 {
     if (cardB64_.empty()) {
         throw DeviceRoleRefusal("only a primary device can register the account");
     }
-    takeApproval(client_->i2pStatus());
+    (void)co_await i2pDestStatus();
     if (approval_.pending) {
         bazarish::log::info("account awaiting operator approval: no mailbox until then");
-        return;
+        co_return;
     }
     reportConnectProgress(fingerprint(), ConnectMilestone::eRegisteringDevice);
-    enrollHere();
-    registerEveryPass();
+    co_await enrollHere();
+    co_await registerEveryPass();
     reportConnectProgress(fingerprint(), ConnectMilestone::eCheckingAddress);
-    if (!reconcileI2pAddress()) {
+    const bool addressIsOurs = co_await reconcileI2pAddress();
+    if (!addressIsOurs) {
         bazarish::log::warn("this server serves an address this device has no keys for");
     }
 }
 
-void Session::registerSelfHosted(const std::string& servedDest)
+Task<> Session::registerSelfHosted(const std::string servedDest)
 {
     DestinationInfo serving;
     serving.dest = servedDest;
     ensureAddressKeys();
     serving.servingSealingKeyDer = servingSealingDer();
-    PublishResult result;
-    try {
-        result = client_->publishCard(cardToPublish(), *root_, cardKey_, serving, currentCardIssuedAt());
-    } catch (const ApiError& error) {
-        if (error.code != ErrorCode::eAccountUnknown) {
-            throw;
-        }
-        client_->registerHere();
-        result = client_->publishCard(cardToPublish(), *root_, cardKey_, serving, currentCardIssuedAt());
-    }
+    const PublishResult result = co_await publishCard(serving, UnknownAccount::eRegister);
     adoptOwnCard(result.cardDer);
-    enrollHere();
+    co_await enrollHere();
 }
 
-void Session::enrollHere()
+Task<> Session::enrollHere()
 {
-    client_->registerThisDevice(install_, deviceSealing_.publicDer());
-    takeDeviceList();
+    const auto request = [install = install_, sealing = deviceSealing_.publicDer()](Client& client) {
+        client.registerThisDevice(install, sealing);
+        return client.deviceList();
+    };
+    const ServerDeviceList list = co_await onServer(request);
+    takeDeviceList(list);
 }
 
-bool Session::joinServer()
+Task<bool> Session::joinServer()
 {
-    try {
-        enrollHere();
-    } catch (const ApiError& error) {
-        if (error.code != ErrorCode::eAccountUnknown) {
-            throw;
+    const auto request = [install = install_, sealing = deviceSealing_.publicDer()](
+        Client& client) -> std::optional<ServerDeviceList> {
+        try {
+            client.registerThisDevice(install, sealing);
+            return client.deviceList();
+        } catch (const ApiError& error) {
+            if (error.code != ErrorCode::eAccountUnknown) {
+                throw;
+            }
+            return std::nullopt;
         }
-        return false;
+    };
+    const std::optional<ServerDeviceList> list = co_await onServer(request);
+    if (list.has_value()) {
+        takeDeviceList(*list);
     }
-    return true;
+    co_return list.has_value();
 }
 
-void Session::takeDeviceList()
+Task<> Session::takeDeviceList()
 {
-    const ServerDeviceList list = client_->deviceList();
+    const auto request = [](Client& client) { return client.deviceList(); };
+    const ServerDeviceList list = co_await onServer(request);
+    takeDeviceList(list);
+}
+
+void Session::takeDeviceList(const ServerDeviceList& list)
+{
     std::optional<Revocation> revocation;
     if (!list.card.empty()) {
         const ContactCard card = ContactCard::verify(list.card);
@@ -2215,28 +2211,15 @@ void Session::takeDeviceList()
     devicesArrivedFor_.insert(fingerprint());
 }
 
-void Session::takeDeviceListIfMoved()
+Task<> Session::publishRouting()
 {
-    if (!devicesWatch_->moved() || switchedOff_) {
-        return;
-    }
-    try {
-        takeDeviceList();
-    } catch (const StorageError&) {
-        throw;
-    } catch (const std::exception& error) {
-        bazarish::log::warn("this account's device list did not come, the one held stands: {}", error.what());
-    }
-}
-
-void Session::publishRouting()
-{
-    if (delegateRouting()) {
+    const bool moved = co_await delegateRouting();
+    if (moved) {
         announceNewRouting();
     }
 }
 
-bool Session::delegateRouting()
+Task<bool> Session::delegateRouting()
 {
     requirePrimary("delegate the address");
     if (!hasI2pDestination()) {
@@ -2245,13 +2228,7 @@ bool Session::delegateRouting()
     if (cardB64_.empty()) {
         throw std::runtime_error("not registered: nothing to publish routing into");
     }
-    const std::int64_t expires = renewI2pTransient(delegationDays_);
-    reportConnectProgress(fingerprint(), ConnectMilestone::eDelegating);
-    DestinationInfo serving
-        = client_->sendI2pTransient(i2pTransient_, expires, addressKeys());
-    serving.servingSealingKeyDer = servingSealingDer();
-    reportConnectProgress(fingerprint(), ConnectMilestone::ePublishingCard);
-    const bool moved = adoptOwnCard(client_->publishCard(cardToPublish(), *root_, cardKey_, serving, currentCardIssuedAt()).cardDer);
+    const bool moved = co_await sendDelegationAndCard();
     reportConnectProgress(fingerprint(), ConnectMilestone::eSyncingDevices);
     try {
         syncI2pMasterToSelf();
@@ -2259,7 +2236,21 @@ bool Session::delegateRouting()
         bazarish::log::info("master not synced to this account's other devices: {}", error.what());
     }
     approval_ = {};
-    return moved;
+    co_return moved;
+}
+
+Task<bool> Session::sendDelegationAndCard()
+{
+    const std::int64_t expires = renewI2pTransient(static_cast<int>(delegationDays_));
+    reportConnectProgress(fingerprint(), ConnectMilestone::eDelegating);
+    const auto request = [transient = i2pTransient_, expires, keys = addressKeys()](Client& client) {
+        return client.sendI2pTransient(transient, expires, keys);
+    };
+    DestinationInfo serving = co_await onServer(request);
+    serving.servingSealingKeyDer = servingSealingDer();
+    reportConnectProgress(fingerprint(), ConnectMilestone::ePublishingCard);
+    const PublishResult result = co_await publishCard(serving, UnknownAccount::eRefuse);
+    co_return adoptOwnCard(result.cardDer);
 }
 
 bool Session::adoptOwnCard(const Bytes& cardDer)
@@ -2315,7 +2306,7 @@ Bytes Session::servingSealingDer() const
     return addressSealing_->publicDer();
 }
 
-void Session::registerEveryPass()
+Task<> Session::registerEveryPass()
 {
     std::vector<Bytes> handles;
     for (const auto& [peerFingerprint, contact] : contacts_) {
@@ -2324,12 +2315,21 @@ void Session::registerEveryPass()
             handles.push_back(deliveryPassHandle(pass));
         }
     }
-    for (std::size_t from = 0; from < handles.size(); from += kMaxPassesPerRequest) {
-        const std::size_t to = std::min(handles.size(), from + kMaxPassesPerRequest);
-        client_->registerPasses(std::vector<Bytes>(
-            handles.begin() + static_cast<std::ptrdiff_t>(from),
-            handles.begin() + static_cast<std::ptrdiff_t>(to)));
+    const auto request = [handles](Client& client) {
+        for (std::size_t from = 0; from < handles.size(); from += kMaxPassesPerRequest) {
+            const std::size_t to = std::min(handles.size(), from + kMaxPassesPerRequest);
+            client.registerPasses(std::vector<Bytes>(
+                handles.begin() + static_cast<std::ptrdiff_t>(from),
+                handles.begin() + static_cast<std::ptrdiff_t>(to)));
+        }
+        return true;
+    };
+    (void)co_await onServer(request);
+    std::set<std::string> admitted;
+    for (const Bytes& handle : handles) {
+        admitted.insert(toBase64(handle));
     }
+    notePassesAdmitted(admitted);
 }
 
 std::int64_t Session::currentCardIssuedAt() const
@@ -2357,8 +2357,13 @@ void Session::persistI2pBlob(const std::string& name, const Bytes& blob) const
 
 bool Session::newerI2pMaster(const nlohmann::json& letter) const
 {
+    return letter.at("sentAt").get<std::int64_t>() > i2pMasterAt();
+}
+
+std::int64_t Session::i2pMasterAt() const
+{
     const std::string kept = db_->text(kI2pMasterAtKey);
-    return letter.at("sentAt").get<std::int64_t>() > (kept.empty() ? 0 : std::stoll(kept));
+    return kept.empty() ? 0 : std::stoll(kept);
 }
 
 void Session::noteI2pMasterAt(const std::int64_t atMs)
@@ -2435,57 +2440,75 @@ void Session::replaceI2pMaster(
     db_->erase("i2p-transient");
 }
 
-void Session::disableI2pDest()
+Task<> Session::disableI2pDest()
 {
     requirePrimary("take the address offline");
-    client_->sendI2pTransient(Bytes{}, 0, {});
+    const auto request = [](Client& client) { return client.sendI2pTransient(Bytes{}, 0, {}); };
+    (void)co_await onServer(request);
     i2pTransient_.clear();
     db_->erase("i2p-transient");
 }
 
-bool Session::adoptI2pMasterFromOwnMailbox(const std::string& wantedHost)
+Task<bool> Session::adoptI2pMasterFromOwnMailbox(const std::string wantedHost)
 {
     try {
-        const std::vector<PendingEntry> waiting = client_->listPending();
-        std::vector<MailboxItem> held;
-        for (std::size_t begin = 0; begin < waiting.size();) {
-            const std::size_t end = fetchBatchEnd(waiting, begin);
-            std::vector<MailboxItem> batch = fetchMailbox(*client_,
-                std::vector<PendingEntry>(waiting.begin() + static_cast<std::ptrdiff_t>(begin),
-                    waiting.begin() + static_cast<std::ptrdiff_t>(end)));
-            std::move(batch.begin(), batch.end(), std::back_inserter(held));
-            begin = end;
-        }
+        const std::vector<MailboxItem> held = co_await readWholeMailbox();
         for (const MailboxItem& item : held) {
-            std::vector<nlohmann::json> bodies;
-            const JsonWipe wipedBodies(bodies);
-            try {
-                bodies = decodedBody(openItem(item.blob).bytes());
-            } catch (const std::exception& error) {
-                log::info("item {} says nothing of this account's address: {}", item.entry.id, error.what());
-                continue;
-            }
-            for (const nlohmann::json& body : bodies) {
-                if (body.value("type", std::string()) != "device.i2p-master"
-                    || body.value("from", std::string()) != fingerprint()) {
-                    continue;
-                }
-                if (authorOf(body, ownBook_, fingerprint()).account != fingerprint() || !newerI2pMaster(body)) {
-                    continue;
-                }
-                const Bytes master = fromBase64(body.at("i2pMaster").get<std::string>());
-                if (!wantedHost.empty() && i2pRoutingHost(master) != wantedHost) {
-                    continue;
-                }
-                replaceI2pMaster(master, secretText(body.at("addressSealing")));
-                noteI2pMasterAt(body.at("sentAt").get<std::int64_t>());
-                log::info("adopted this account's address from another of its devices");
-                return true;
+            if (adoptI2pMasterFrom(item, wantedHost)) {
+                co_return true;
             }
         }
     } catch (const std::exception& error) {
         log::warn("could not read this account's own mailbox for its address: {}",
             error.what());
+    }
+    co_return false;
+}
+
+Task<std::vector<Session::MailboxItem>> Session::readWholeMailbox()
+{
+    const auto request = [](Client& client) {
+        const std::vector<PendingEntry> waiting = client.listPending();
+        std::vector<MailboxItem> held;
+        for (std::size_t begin = 0; begin < waiting.size();) {
+            const std::size_t end = fetchBatchEnd(waiting, begin);
+            std::vector<MailboxItem> batch = fetchMailbox(client,
+                std::vector<PendingEntry>(waiting.begin() + static_cast<std::ptrdiff_t>(begin),
+                    waiting.begin() + static_cast<std::ptrdiff_t>(end)));
+            std::move(batch.begin(), batch.end(), std::back_inserter(held));
+            begin = end;
+        }
+        return held;
+    };
+    co_return co_await onServer(request);
+}
+
+bool Session::adoptI2pMasterFrom(const MailboxItem& item, const std::string& wantedHost)
+{
+    std::vector<nlohmann::json> bodies;
+    const JsonWipe wipedBodies(bodies);
+    try {
+        bodies = decodedBody(openItem(item.blob).bytes());
+    } catch (const std::exception& error) {
+        log::info("item {} says nothing of this account's address: {}", item.entry.id, error.what());
+        return false;
+    }
+    for (const nlohmann::json& body : bodies) {
+        if (body.value("type", std::string()) != "device.i2p-master"
+            || body.value("from", std::string()) != fingerprint()) {
+            continue;
+        }
+        if (authorOf(body, ownBook_, fingerprint()).account != fingerprint() || !newerI2pMaster(body)) {
+            continue;
+        }
+        const Bytes master = fromBase64(body.at("i2pMaster").get<std::string>());
+        if (!wantedHost.empty() && i2pRoutingHost(master) != wantedHost) {
+            continue;
+        }
+        replaceI2pMaster(master, secretText(body.at("addressSealing")));
+        noteI2pMasterAt(body.at("sentAt").get<std::int64_t>());
+        log::info("adopted this account's address from another of its devices");
+        return true;
     }
     return false;
 }
@@ -2498,24 +2521,24 @@ void Session::askDevicesForI2pMaster(const std::string& servedHost)
     submitSignedToSelf(inner, "device.i2p-master-request");
 }
 
-bool Session::reconcileI2pAddress()
+Task<bool> Session::reconcileI2pAddress()
 {
-    const std::string servedHost = [this]() {
-        try {
-            return client_->myDestination().dest;
-        } catch (const std::exception& error) {
-            log::info("server did not say which address it serves: {}", error.what());
-            return std::string();
-        }
-    }();
+    std::string servedHost;
+    try {
+        const auto request = [](Client& client) { return client.myDestination(); };
+        const DestinationInfo served = co_await onServer(request);
+        servedHost = served.dest;
+    } catch (const std::exception& error) {
+        log::info("server did not say which address it serves: {}", error.what());
+    }
     const std::string ourHost = i2pMaster_.empty() ? std::string() : i2pAddress_;
 
     if (servedHost.empty()) {
         ensureI2pDestination();
-        return true;
+        co_return true;
     }
     if (!ourHost.empty() && servedHost == ourHost) {
-        return true;
+        co_return true;
     }
 
     log::info("this server serves {}, this device holds {}", log::redact(servedHost),
@@ -2525,22 +2548,23 @@ bool Session::reconcileI2pAddress()
     } catch (const std::exception& error) {
         log::info("could not ask this account's other devices for its address: {}", error.what());
     }
-    if (adoptI2pMasterFromOwnMailbox(servedHost)) {
-        return true;
+    const bool adopted = co_await adoptI2pMasterFromOwnMailbox(servedHost);
+    if (adopted) {
+        co_return true;
     }
     if (addressDecision_) {
         addressDecision_(servedHost, ourHost);
     }
-    return false;
+    co_return false;
 }
 
-void Session::publishThisDeviceAddress()
+Task<> Session::publishThisDeviceAddress()
 {
     ensureI2pDestination();
-    publishRouting();
+    co_await publishRouting();
 }
 
-void Session::publishFreshAddress()
+Task<> Session::publishFreshAddress()
 {
     requirePrimary("make a new address");
     i2pMaster_.clear();
@@ -2548,7 +2572,7 @@ void Session::publishFreshAddress()
     i2pTransient_.clear();
     db_->erase("i2p-transient");
     ensureI2pDestination();
-    publishRouting();
+    co_await publishRouting();
 }
 
 void Session::syncI2pMasterToSelf()
@@ -2819,7 +2843,7 @@ void Session::setBlocked(const std::string& peerFingerprint, const bool blocked)
         revokePassFor(peerFingerprint);
     } else {
         if (contacts_.count(peerFingerprint) > 0) {
-            registerPassFor(peerFingerprint);
+            givePassTo(peerFingerprint);
         }
         blocked_.erase(peerFingerprint);
     }
@@ -3099,11 +3123,12 @@ void Session::removeContact(const std::string& peerFingerprint)
     db_->dropOverwritten();
 }
 
-I2pDestStatus Session::i2pDestStatus()
+Task<I2pDestStatus> Session::i2pDestStatus()
 {
-    const I2pDestStatus status = client_->i2pStatus();
+    const auto request = [](Client& client) { return client.i2pStatus(); };
+    const I2pDestStatus status = co_await onServer(request);
     takeApproval(status);
-    return status;
+    co_return status;
 }
 
 void Session::takeApproval(const I2pDestStatus& status)
@@ -3142,27 +3167,31 @@ std::int64_t Session::delegationDays() const
     return delegationDays_;
 }
 
-void Session::setDelegationDays(const std::int64_t days, const bool announce)
+Task<> Session::setDelegationDays(const std::int64_t days)
 {
     if (days < kMinDelegationDays || days > kMaxDelegationDays) {
         throw std::invalid_argument("a delegation runs between "
             + std::to_string(kMinDelegationDays) + " and " + std::to_string(kMaxDelegationDays)
             + " days");
     }
-    if (announce) {
-        requirePrimary("renew the delegation of the address");
+    requirePrimary("renew the delegation of the address");
+    if (!takeDelegationDays(days)) {
+        co_return;
     }
+    syncDelegationTermToSelf();
+    if (hasI2pDestination() && !myDest_.empty()) {
+        co_await redelegate();
+    }
+}
+
+bool Session::takeDelegationDays(const std::int64_t days)
+{
     if (days == delegationDays_) {
-        return;
+        return false;
     }
     delegationDays_ = days;
     persistMeta();
-    if (isPrimary() && hasI2pDestination() && !myDest_.empty()) {
-        redelegate();
-    }
-    if (announce) {
-        syncDelegationTermToSelf();
-    }
+    return true;
 }
 
 void Session::syncDelegationTermToSelf()
@@ -3173,32 +3202,19 @@ void Session::syncDelegationTermToSelf()
     submitSignedToSelf(inner, "device.delegation-term");
 }
 
-bool Session::refreshI2pTransientIfDue(const std::int64_t now, const std::int64_t leadSeconds)
-{
-    if (!isPrimary() || !hasI2pDestination()) {
-        return false;
-    }
-    const I2pDestStatus status = i2pDestStatus();
-    if (!status.approved()) {
-        return false;
-    }
-    if (status.transientExpires != 0 && status.transientExpires - now > leadSeconds) {
-        return false;
-    }
-    redelegate();
-    return true;
-}
-
-void Session::redelegate()
+Task<> Session::redelegate()
 {
     requirePrimary("renew the delegation of the address");
     // The card names the key a delegation carries: without one yet, it is published anew.
     if (!addressSealing_.has_value()) {
-        publishRouting();
-        return;
+        co_await publishRouting();
+        co_return;
     }
     const std::int64_t expiresUnix = renewI2pTransient(static_cast<int>(delegationDays_));
-    client_->sendI2pTransient(i2pTransient_, expiresUnix, addressKeys());
+    const auto request = [transient = i2pTransient_, expiresUnix, keys = addressKeys()](Client& client) {
+        return client.sendI2pTransient(transient, expiresUnix, keys);
+    };
+    (void)co_await onServer(request);
 }
 
 void Session::noteWire(
@@ -3308,66 +3324,6 @@ void Session::unwatchConnectionLog()
 void Session::clearConnectionLog()
 {
     client_->wireLog().clear();
-}
-
-std::string Session::registerPassFor(const std::string& peerFingerprint)
-{
-    const Bytes pass = passIdFor(peerFingerprint);
-    const std::vector<Bytes> handles = {deliveryPassHandle(pass)};
-    client_->registerPasses(handles);
-    std::size_t dropped = 0;
-    for (const Bytes& handle : handles) {
-        dropped += pendingPassRevokes_.erase(toBase64(handle));
-    }
-    if (dropped > 0) {
-        persistPendingRevokes();
-    }
-    return toBase64(pass);
-}
-
-void Session::revokePassFor(const std::string& peerFingerprint)
-{
-    const Bytes pass = passIdFor(peerFingerprint);
-    const std::vector<Bytes> handles = {deliveryPassHandle(pass)};
-    try {
-        client_->revokePasses(handles);
-        std::size_t dropped = 0;
-        for (const Bytes& handle : handles) {
-            dropped += pendingPassRevokes_.erase(toBase64(handle));
-        }
-        if (dropped > 0) {
-            persistPendingRevokes();
-        }
-    } catch (const std::exception& error) {
-        for (const Bytes& handle : handles) {
-            pendingPassRevokes_.insert(toBase64(handle));
-        }
-        persistPendingRevokes();
-        bazarish::log::warn("a revoked delivery pass was not dropped yet: {}", error.what());
-    }
-}
-
-void Session::persistPendingRevokes()
-{
-    db_->putText("pass-revokes", nlohmann::json(pendingPassRevokes_).dump());
-}
-
-void Session::retryPendingRevokes()
-{
-    if (pendingPassRevokes_.empty()) {
-        return;
-    }
-    std::vector<Bytes> handles;
-    for (const std::string& handle : pendingPassRevokes_) {
-        handles.push_back(fromBase64(handle));
-    }
-    try {
-        client_->revokePasses(handles);
-        pendingPassRevokes_.clear();
-        persistPendingRevokes();
-    } catch (const std::exception& error) {
-        bazarish::log::warn("revocations still owed to our server: {}", error.what());
-    }
 }
 
 std::string Session::deliveryIdFor(
@@ -3528,6 +3484,9 @@ Letter Session::letterFor(const std::uint64_t seq, const OutboxEntry& entry) con
     letter.sealTo = address.epochs;
     letter.route = address.dest;
     letter.peer = entry.peer;
+    if (entry.deliveryClass == kContactDeliveryClass || entry.establishes) {
+        letter.givesPass = passHandleFor(entry.peer);
+    }
     letter.servingSealingDer = fromBase64(address.servingSealingB64);
     letter.peerName = address.displayName.empty()
         ? entry.peer.substr(0, std::min(entry.peer.size(), kShortFingerprintChars))
@@ -3601,6 +3560,7 @@ void Session::buildCourierLocked()
         }
         return outcome;
     };
+    links.admits = [book = passBook_](const std::string& handle) { return book->admits(handle); };
     CourierTimings timings = outbound_->timings;
     timings.utcNow = epochClock_;
     outbound_->courier = std::make_unique<OutboundCourier>(std::move(links),
@@ -4020,6 +3980,7 @@ void Session::setSwitchedOff(const bool off)
     switchedOff_ = off || deviceRevoked_;
     if (switchedOff_) {
         stopCourier();
+        dropErrands(Dropped::eTold);
     }
     if (torrents_ != nullptr) {
         torrents_->setSwitchedOff(switchedOff_);
@@ -4418,7 +4379,7 @@ void Session::sendContactRequest(const std::string& peerFingerprint,
         attachWatch(*queued, watch);
         return;
     }
-    const std::string replyPass = registerPassFor(peerFingerprint);
+    const std::string replyPass = givePassTo(peerFingerprint);
 
     const nlohmann::json payload = envelope("contact.request", requestId, {
         {"text", text},
@@ -5230,7 +5191,7 @@ void Session::noteRegistryTold()
     persistRoutingFanout();
 }
 
-void Session::replaceOwnAddress()
+Task<> Session::replaceOwnAddress()
 {
     requirePrimary("make a new address");
     requireSwitchedOn();
@@ -5243,11 +5204,7 @@ void Session::replaceOwnAddress()
     persistI2pBlob("i2p-master", i2pMaster_);
     noteI2pMasterAt(nowMillis());
     issueAddressKeys();
-    const std::int64_t expires = renewI2pTransient(static_cast<int>(delegationDays_));
-    DestinationInfo serving
-        = client_->sendI2pTransient(i2pTransient_, expires, addressKeys());
-    serving.servingSealingKeyDer = servingSealingDer();
-    const bool moved = adoptOwnCard(client_->publishCard(cardToPublish(), *root_, cardKey_, serving, currentCardIssuedAt()).cardDer);
+    const bool moved = co_await sendDelegationAndCard();
     try {
         syncI2pMasterToSelf();
     } catch (const std::exception& error) {
@@ -5697,7 +5654,7 @@ void Session::sendContents(const std::string& peerFingerprint, std::vector<nlohm
     const bool bootstrapIssued
         = establishOnFirstReply && !contact.issuedToThem && !bootstrapQueued(peerFingerprint);
     if (bootstrapIssued) {
-        items.front()["bootstrap"] = bootstrapBlock(registerPassFor(peerFingerprint));
+        items.front()["bootstrap"] = bootstrapBlock(givePassTo(peerFingerprint));
     }
 
     for (nlohmann::json& inner : items) {
@@ -5783,17 +5740,16 @@ private:
 
 }  // namespace
 
-std::vector<IncomingMessage> Session::sync(bool autoAckSurfaced, const std::size_t maxItems)
+Task<std::vector<IncomingMessage>> Session::readMailbox(const bool autoAckSurfaced, const std::size_t maxItems)
 {
     flushPendingEchoes();
-    flushOwedAcks();
+    co_await flushOwedAcks();
     const std::uint64_t network = bazarish::i2p::networkChanges();
-    std::vector<PendingEntry> waiting;
-    {
-        const log::Slow timed("asking what the mailbox holds", kSlowStretch);
-        waiting = client_->listPending();
-    }
+    const auto request = [](Client& client) { return client.listPending(); };
+    const std::vector<PendingEntry> waiting
+        = co_await onServer(request, Line::eMail);
     tellServerAnswered(*serverAnswered_);
+    serverPause_->serverSpoke();
     tellCourier([](OutboundCourier& courier) { courier.heard(kOwnMailboxRoute); });
     std::vector<PendingEntry> taking;
     bool whole = true;
@@ -5810,17 +5766,19 @@ std::vector<IncomingMessage> Session::sync(bool autoAckSurfaced, const std::size
     if (taking.empty()) {
         std::vector<IncomingMessage> taken = takeIn({}, autoAckSurfaced);
         noteMailboxRead(network);
-        return taken;
+        co_await settleOwedAcks();
+        co_return taken;
     }
     std::vector<IncomingMessage> result;
     const SurfacedUnlessReturned unreturned(awaitingAck_, unrecordedLetters_, result);
     for (std::size_t begin = 0; begin < taking.size();) {
         const std::size_t end = fetchBatchEnd(taking, begin);
+        const std::vector<PendingEntry> batch(taking.begin() + static_cast<std::ptrdiff_t>(begin),
+            taking.begin() + static_cast<std::ptrdiff_t>(end));
         std::vector<MailboxItem> fetched;
         try {
-            fetched = fetchMailbox(*client_,
-                std::vector<PendingEntry>(taking.begin() + static_cast<std::ptrdiff_t>(begin),
-                    taking.begin() + static_cast<std::ptrdiff_t>(end)));
+            const auto fetch = [batch](Client& client) { return fetchMailbox(client, batch); };
+            fetched = co_await onServer(fetch, Line::eMail);
         } catch (const std::exception& error) {
             if (begin == 0) {
                 throw;
@@ -5841,13 +5799,23 @@ std::vector<IncomingMessage> Session::sync(bool autoAckSurfaced, const std::size
         for (IncomingMessage& message : result) {
             releaseItem(std::exchange(message.pendingId, {}));
         }
-        try {
-            flushOwedAcks();
-        } catch (const std::exception& error) {
-            bazarish::log::warn("sync: acks stay owed until the next pass: {}", error.what());
-        }
     }
-    return result;
+    co_await settleOwedAcks();
+    co_return result;
+}
+
+Task<> Session::settleOwedAcks()
+{
+    try {
+        co_await flushOwedAcks();
+    } catch (const std::exception& error) {
+        bazarish::log::warn("sync: acks stay owed until the next pass: {}", error.what());
+    }
+}
+
+std::vector<IncomingMessage> Session::sync(const bool autoAckSurfaced, const std::size_t maxItems)
+{
+    return await(readMailbox(autoAckSurfaced, maxItems));
 }
 
 std::vector<IncomingMessage> Session::takeIn(
@@ -5861,10 +5829,10 @@ std::vector<IncomingMessage> Session::takeIn(
     std::set<std::string> wroteToUs;
     std::set<std::string> movedPeers;
     std::set<std::string> askedToKnow;
-    bool ownListTaken = false;
     const log::Slow timedItems(
         "taking in " + std::to_string(items.size()) + " mailbox item(s)", kSlowStretch);
-    takeDeviceListIfMoved();
+    settleErrands();
+    runServerDuties();
     for (std::size_t at = 0; at < items.size() || appendReadyKept(items); ++at) {
         MailboxItem& item = items[at];
         const PendingEntry& entry = item.entry;
@@ -5904,24 +5872,14 @@ std::vector<IncomingMessage> Session::takeIn(
                         const std::string claimed = body.value("from", std::string());
                         std::optional<Author> signer;
                         std::string refusal;
-                        const auto attempt = [&]() {
-                            try {
-                                signer = authorOf(body, bookFor(claimed), fingerprint());
-                            } catch (const std::exception& error) {
-                                refusal = error.what();
-                            }
-                        };
-                        attempt();
-                        if (!signer.has_value() && claimed == fingerprint() && !ownListTaken
-                            && unknownOwnDevice(body)) {
-                            ownListTaken = true;
-                            try {
-                                takeDeviceList();
-                            } catch (const std::exception& error) {
-                                bazarish::log::warn("sync: this account's device list did not come: {}",
-                                    error.what());
-                            }
-                            attempt();
+                        try {
+                            signer = authorOf(body, bookFor(claimed), fingerprint());
+                        } catch (const std::exception& error) {
+                            refusal = error.what();
+                        }
+                        if (!signer.has_value() && claimed == fingerprint() && unknownOwnDevice(body)
+                            && listAskedFor_.insert(entry.id).second) {
+                            wantDeviceList();
                         }
                         if (!signer.has_value() && &body == &bodies.front()
                             && (unknownDeviceOf(claimed, body)
@@ -6268,7 +6226,12 @@ std::vector<IncomingMessage> Session::takeIn(
                             const std::int64_t days = body.value("days", kDefaultDelegationDays);
                             if (days >= kMinDelegationDays && days <= kMaxDelegationDays
                                 && days != delegationDays_) {
-                                setDelegationDays(days, false);
+                                (void)takeDelegationDays(days);
+                                if (isPrimary() && hasI2pDestination() && !myDest_.empty()) {
+                                    begin(redelegate(), [](const std::exception_ptr& failure) {
+                                        logFailure("the delegation was not renewed for its new term", failure);
+                                    });
+                                }
                             }
                         }
                     } else if (type == "device.contacts-request") {
@@ -6337,16 +6300,8 @@ std::vector<IncomingMessage> Session::takeIn(
                                     adoptAddressKeys(sealingPem);
                                     noteI2pMasterAt(sentAt);
                                 } else {
-                                    const std::string offered = i2pRoutingHost(master);
-                                    if (client_->myDestination().dest == offered) {
-                                        replaceI2pMaster(master, sealingPem);
-                                        noteI2pMasterAt(sentAt);
-                                        log::info("this account's address is now {}", offered);
-                                        takeDeviceList();
-                                    } else {
-                                        log::info("ignoring an address another device sent: the "
-                                                  "server does not serve it");
-                                    }
+                                    offeredMaster_ = OfferedMaster{master, sealingPem, sentAt};
+                                    runServerDuties();
                                 }
                             } catch (const StorageError&) {
                                 throw;
@@ -6748,7 +6703,6 @@ std::vector<IncomingMessage> Session::takeIn(
         }
     }
 
-    retryPendingRevokes();
     askForMissingEpochKeys();
     if (std::find(contactsAskedBy_.begin(), contactsAskedBy_.end(), deviceId())
         == contactsAskedBy_.end()) {
@@ -6764,11 +6718,6 @@ std::vector<IncomingMessage> Session::takeIn(
         for (IncomingMessage& message : result) {
             releaseItem(std::exchange(message.pendingId, {}));
         }
-    }
-    try {
-        flushOwedAcks();
-    } catch (const std::exception& error) {
-        bazarish::log::warn("sync: acks stay owed until the next pass: {}", error.what());
     }
     return result;
 }
@@ -6790,11 +6739,15 @@ void Session::recordLetters(const std::string& pendingId)
     unrecordedLetters_.erase(taken);
 }
 
-void Session::ackPending(const std::string& pendingId)
+Task<> Session::ackPending(const std::string pendingId)
 {
     recordLetters(pendingId);
     forgetPending(pendingId);
-    releasePending({pendingId});
+    const auto request = [pendingId](Client& client) {
+        client.ack({pendingId});
+        return true;
+    };
+    (void)co_await onServer(request, Line::eMail);
 }
 
 void Session::askForMissingEpochKeys()
@@ -6823,7 +6776,11 @@ void Session::onServerAnswered(std::function<void()> tell)
 
 void Session::openOutboxWhenAnswered(MailWaitGate& gate)
 {
-    gate.onAnswered([outbound = std::weak_ptr<Outbound>(outbound_)]() {
+    gate.onAnswered([outbound = std::weak_ptr<Outbound>(outbound_), pause = serverPause_,
+                        news = courierNews_]() {
+        if (pause->untilMs.exchange(0) != 0) {
+            (*news)();
+        }
         const std::shared_ptr<Outbound> held = outbound.lock();
         if (!held) {
             return;
@@ -6912,6 +6869,13 @@ bool Session::keptIsReady(const KeptItem& kept, const bool ownKeys, const std::s
     return author == contacts_.end() || author->second.issuedToThem || bootstrapQueued(kept.waitsOn);
 }
 
+bool Session::keptMailReady() const
+{
+    return std::any_of(kept_.begin(), kept_.end(), [this](const auto& held) {
+        return keptIsReady(held.second, ownKeysArrived_, devicesArrivedFor_);
+    });
+}
+
 bool Session::appendReadyKept(std::vector<MailboxItem>& items)
 {
     const bool ownKeys = std::exchange(ownKeysArrived_, false);
@@ -6936,6 +6900,7 @@ void Session::releaseItem(const std::string& pendingId)
     if (pendingId.empty()) {
         return;
     }
+    listAskedFor_.erase(pendingId);
     recordLetters(pendingId);
     awaitingAck_.insert(pendingId);
     if (!ackSink_) {
@@ -6945,16 +6910,21 @@ void Session::releaseItem(const std::string& pendingId)
     ackSink_(pendingId);
 }
 
-void Session::flushOwedAcks()
+Task<> Session::flushOwedAcks()
 {
     if (owedAcks_.empty()) {
-        return;
+        co_return;
     }
-    client_->ack(owedAcks_);
-    for (const std::string& pendingId : owedAcks_) {
+    const std::vector<std::string> owed = owedAcks_;
+    const auto request = [owed](Client& client) {
+        client.ack(owed);
+        return true;
+    };
+    (void)co_await onServer(request, Line::eMail);
+    for (const std::string& pendingId : owed) {
         awaitingAck_.erase(pendingId);
+        std::erase(owedAcks_, pendingId);
     }
-    owedAcks_.clear();
 }
 
 std::vector<Session::MailboxItem> Session::fetchMailbox(
@@ -6985,14 +6955,6 @@ void Session::forgetPending(const std::string& pendingId)
     }
     awaitingAck_.erase(pendingId);
     unrecordedLetters_.erase(pendingId);
-}
-
-void Session::releasePending(const std::vector<std::string>& pendingIds)
-{
-    if (pendingIds.empty()) {
-        return;
-    }
-    client_->ack(pendingIds);
 }
 
 bool Session::canWriteTo(const std::string& peerFingerprint) const
@@ -7070,10 +7032,14 @@ std::optional<Bytes> Session::voice(const std::string& e2eId) const
     return db_->get(voiceKey(e2eId));
 }
 
-void Session::closeAccountOnServer()
+Task<> Session::closeAccountOnServer()
 {
     requirePrimary("delete the account");
-    client_->closeAccount();
+    const auto request = [](Client& client) {
+        client.closeAccount();
+        return true;
+    };
+    (void)co_await onServer(request);
 }
 
 void Session::onCourierNews(std::function<void()> tell)
@@ -7089,7 +7055,8 @@ void Session::onOwnDevicesChanged(std::function<void()> tell)
 
 void Session::flushPendingEchoes()
 {
-    takeDeviceListIfMoved();
+    settleErrands();
+    runServerDuties();
     sendSharedFiles();
     sendSeedAsks();
     if (!switchedOff_ && !outbox_.empty()) {
@@ -7132,6 +7099,12 @@ std::optional<std::chrono::milliseconds> Session::untilNextDue() const
         if (!newerLeaseSets_->dests.empty()) {
             dueNow();
         }
+    }
+    if (errandsToSettle()) {
+        dueNow();
+    }
+    if (const std::optional<std::int64_t> at = serverDutyAtMs(); at.has_value()) {
+        dueIn(std::chrono::milliseconds(*at - nowMillis()));
     }
     {
         const std::lock_guard<std::mutex> lock(transfers_->mutex);
@@ -7796,39 +7769,6 @@ void Session::ensureOwnEpochs()
     sendRingToDevices(made, registeredSiblings());
 }
 
-bool Session::republishCardIfStale()
-{
-    cardRetryAt_.reset();
-    if (!isPrimary()) {
-        return true;
-    }
-    if (cardB64_.empty() || !hasOwnRouting() || approval_.pending) {
-        return false;
-    }
-    const std::vector<EpochPublic> epochs = cardEpochs();
-    if (epochs.size() != kCardEpochs) {
-        return false;
-    }
-    const ContactCard held = ContactCard::verify(fromBase64(cardB64_));
-    if (held.epochs == epochs && held.revocation == ownBook_.revocation()) {
-        return true;
-    }
-    try {
-        refreshOwnCard();
-        bazarish::log::info("the card names this account's current keys and revocation now");
-        if (held.revocation != ownBook_.revocation()) {
-            announceNewRouting();
-        }
-        return true;
-    } catch (const StorageError&) {
-        throw;
-    } catch (const std::exception& error) {
-        bazarish::log::warn("the card was not republished: {}", error.what());
-        cardRetryAt_ = epochClock_() + kCardRepublishRetrySeconds;
-        return false;
-    }
-}
-
 void Session::noteMailboxRead(const std::uint64_t network)
 {
     mailboxReadOnNetwork_ = network;
@@ -8116,29 +8056,37 @@ bool Session::takeContactCard(
     return moved;
 }
 
-void Session::leaveAccount()
+Task<> Session::leaveAccount()
 {
     requireSwitchedOn();
-    client_->depart(DeviceDeparture::issue(client_->credential(), epochClock_()));
+    const auto request = [departure = DeviceDeparture::issue(client_->credential(), epochClock_())](Client& client) {
+        client.depart(departure);
+        return true;
+    };
+    (void)co_await onServer(request);
     bazarish::log::info("this device left its account on the server");
 }
 
-void Session::clearDeviceQueue(const std::string& device)
+Task<> Session::clearDeviceQueue(const std::string device)
 {
     requirePrimary("clear another device's queue");
     requireSwitchedOn();
     if (device == deviceId()) {
         throw std::invalid_argument("a device does not clear its own queue");
     }
-    client_->clearDeviceQueue(device);
-    takeDeviceList();
+    const auto request = [device](Client& client) {
+        client.clearDeviceQueue(device);
+        return true;
+    };
+    (void)co_await onServer(request);
+    co_await takeDeviceList();
 }
 
-void Session::revokeDevice(const std::string& device)
+Task<> Session::revokeDevice(const std::string device)
 {
     requirePrimary("revoke a device");
     requireSwitchedOn();
-    takeDeviceList();
+    co_await takeDeviceList();
     if (ownBook_.active(device).has_value()) {
         revokeDevices({device});
     }
@@ -8208,38 +8156,6 @@ bool Session::unknownOwnDevice(const nlohmann::json& body) const
     return !ownBook_.active(device).has_value() && !ownBook_.revoked(device);
 }
 
-Session::CardFetched Session::fetchContactCard(const std::string& peerFingerprint)
-{
-    const auto found = contacts_.find(peerFingerprint);
-    if (found == contacts_.end() || found->second.dest.empty() || found->second.cardKey.empty()) {
-        return {};
-    }
-    Descriptor descriptor;
-    descriptor.fingerprint = peerFingerprint;
-    descriptor.dest = found->second.dest;
-    descriptor.cardKey = found->second.cardKey;
-    const FetchTransport transport = fetchTransportOverride_
-        ? fetchTransportOverride_
-        : FetchTransport([privacy = tunnelPrivacy(), label = accountLabel()](
-                             const std::string& toDest, const std::string& op,
-                             const Bytes& sealed) -> FetchOutcome {
-              return federationFetchOverI2p(readySharedI2pRouter(), toDest, op, sealed, privacy, label);
-          });
-    CardFetched fetched;
-    try {
-        fetched.info = client_->fetchCard(descriptor, transport);
-        bazarish::log::info("fetched the card of {}", bazarish::log::redact(peerFingerprint));
-    } catch (const FetchFailed& error) {
-        fetched.failure = error.failure();
-        bazarish::log::warn("the card of {} did not come: {}", bazarish::log::redact(peerFingerprint),
-            error.what());
-    } catch (const std::exception& error) {
-        bazarish::log::warn("the card of {} did not come: {}", bazarish::log::redact(peerFingerprint),
-            error.what());
-    }
-    return fetched;
-}
-
 std::vector<OwnDevice> Session::devicesToReview() const
 {
     std::vector<OwnDevice> others;
@@ -8260,7 +8176,7 @@ std::vector<OwnDevice> Session::devicesToReview() const
     return others;
 }
 
-void Session::reviewDevices(const std::vector<std::string>& revoke)
+Task<> Session::reviewDevices(const std::vector<std::string> revoke)
 {
     requirePrimary("revoke a device");
     const std::vector<OwnDevice> offered = devicesToReview();
@@ -8270,7 +8186,7 @@ void Session::reviewDevices(const std::vector<std::string>& revoke)
             throw std::invalid_argument("device " + device + " is not one this restore asks about");
         }
     }
-    takeDeviceList();
+    co_await takeDeviceList();
     std::vector<std::string> still;
     for (const std::string& device : revoke) {
         if (!ownBook_.revoked(device)) {
@@ -8284,39 +8200,6 @@ void Session::reviewDevices(const std::vector<std::string>& revoke)
     reviewBook_ = DeviceBook();
     db_->putText(kReviewDevicesRow, nlohmann::json::array().dump());
     persistMeta();
-}
-
-bool Session::refreshContactEpochs(const std::string& peerFingerprint, const CardAsk ask)
-{
-    if (!contacts_.contains(peerFingerprint)) {
-        return false;
-    }
-    const PresenceDay today = presenceDayOf(epochClock_());
-    CardTries& tries = cardTries_[peerFingerprint];
-    if (tries.came == today || (ask == CardAsk::eMaintenance && tries.tried == today)) {
-        return false;
-    }
-    tries.tried = today;
-    CardFetched fetched = fetchContactCard(peerFingerprint);
-    while (fetched.failure == FetchFailure::eBrokeAfterOpen && tries.brokenRetries < kCardBrokenRetries) {
-        ++tries.brokenRetries;
-        bazarish::log::info("the card of {} broke off: asking again at once ({} of {})",
-            bazarish::log::redact(peerFingerprint), tries.brokenRetries, kCardBrokenRetries);
-        fetched = fetchContactCard(peerFingerprint);
-    }
-    if (!fetched.info.has_value()) {
-        if (fetched.failure.has_value() && *fetched.failure != FetchFailure::eProtocol) {
-            tellCourier([dest = contacts_.at(peerFingerprint).dest](OutboundCourier& courier) {
-                courier.unreachable(dest);
-            });
-        }
-        return false;
-    }
-    tries.came = today;
-    tries.brokenRetries = 0;
-    takeContactCard(peerFingerprint, contacts_.at(peerFingerprint), fetched.info->card,
-        fetched.info->cardDer);
-    return true;
 }
 
 void Session::takeNewerLeaseSets()
@@ -8712,33 +8595,36 @@ bool Session::hasOwnRouting() const
     return !myDest_.empty() && !myServingKeyB64_.empty();
 }
 
-bool Session::refreshOwnCard()
+Task<bool> Session::refreshOwnCard()
 {
     requirePrimary("publish the card");
     if (cardB64_.empty()) {
         throw std::runtime_error("not registered: nothing to refresh");
     }
-    return adoptOwnCard(
-        client_->publishCard(cardToPublish(), *root_, cardKey_, servedOrOwnDestination(), currentCardIssuedAt())
-            .cardDer);
+    const DestinationInfo serving = co_await servedOrOwnDestination();
+    const PublishResult result = co_await publishCard(serving, UnknownAccount::eRefuse);
+    co_return adoptOwnCard(result.cardDer);
 }
 
-DestinationInfo Session::servedOrOwnDestination()
+Task<DestinationInfo> Session::servedOrOwnDestination()
 {
-    DestinationInfo serving;
-    try {
-        serving = client_->myDestination();
-    } catch (const ApiError& error) {
-        if (error.code != ErrorCode::eAccountUnknown) {
-            throw;
+    const auto request = [](Client& client) {
+        try {
+            return client.myDestination();
+        } catch (const ApiError& error) {
+            if (error.code != ErrorCode::eAccountUnknown) {
+                throw;
+            }
+            return DestinationInfo{};
         }
-    }
+    };
+    DestinationInfo serving = co_await onServer(request);
     if (serving.dest.empty()) {
         serving.dest = ensureI2pDestination();
     }
     ensureAddressKeys();
     serving.servingSealingKeyDer = servingSealingDer();
-    return serving;
+    co_return serving;
 }
 
 std::string Session::contactInviteUri(const std::string& peerFingerprint) const

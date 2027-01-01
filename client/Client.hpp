@@ -166,6 +166,7 @@ public:
     void setAccountLabel(std::string accountLabel);
     void releaseI2pLink();
     void close();
+    void neverAsk() { api_.neverAsk(); }
     FacadeLookups facadeLookups();
     void liftStandOff();
 
@@ -182,7 +183,7 @@ public:
     I2pDestStatus awaitApprovalChange(const std::string& approval);
     // Answered at once without `since`; with it, held until the overview is another.
     AccountOverview overview(const std::string& since = {});
-    ContactInfo fetchCard(const Descriptor& descriptor, const FetchTransport& transport);
+    static ContactInfo fetchCard(const Descriptor& descriptor, const FetchTransport& transport);
     DestinationInfo myDestination();
 
     // `install` tells this copy of the device from any other copy of its keys.

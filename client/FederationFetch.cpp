@@ -213,10 +213,11 @@ std::optional<SiteReply> askSiteOverI2p(bazarish::i2p::Endpoint& endpoint, const
 
 FetchOutcome federationFetchOverI2p(bazarish::i2p::Router& router, const std::string& dest,
     const std::string& op, const Bytes& sealed, const bazarish::i2p::Privacy privacy,
-    const std::string& accountLabel)
+    const std::string& accountLabel, const std::stop_token& stop)
 {
     const std::shared_ptr<bazarish::i2p::Endpoint> endpoint
-        = takeThrowawayDest(router, privacy, accountLabel, dest);
+        = takeThrowawayDest(router, privacy, accountLabel, dest, kContactLookupLabel, stop);
+    const std::stop_callback cut(stop, [&endpoint]() { endpoint->stop(); });
     return fetchOver(*endpoint, dest, op, sealed);
 }
 
