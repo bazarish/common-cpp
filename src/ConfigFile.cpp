@@ -334,7 +334,8 @@ std::vector<std::string> ConfigView::list(const std::string& path) const
 
 std::optional<ConfigView::Endpoint> ConfigView::endpoint(const std::string& path) const
 {
-    if (!has(path)) {
+    const nlohmann::json* const value = find(path);
+    if (value == nullptr || value->is_null()) {
         return std::nullopt;
     }
     Endpoint endpoint;

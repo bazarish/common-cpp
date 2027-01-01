@@ -110,6 +110,7 @@ void testReadingSettings()
     CHECK(view.number("nothing.at.all", 7) == 7);
     CHECK(view.list("nothing").empty());
     CHECK(!view.endpoint("listen").has_value());
+    CHECK(!ConfigView(nlohmann::json{{"listen", nullptr}}).endpoint("listen").has_value());
 
     const ConfigView listening(nlohmann::json::parse(
         R"({"listen": {"host": "127.0.0.1", "port": 8420}, "half": {"host": "x"}})"));
