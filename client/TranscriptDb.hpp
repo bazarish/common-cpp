@@ -124,6 +124,7 @@ struct LastMessage {
     std::string attachment;
     std::string author;
     std::string mime;
+    bool sendFailed = false;
 };
 
 class TranscriptReader {

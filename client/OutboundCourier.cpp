@@ -87,6 +87,7 @@ private:
     Clock::time_point waitingAt_{};
     std::size_t read_ = 0;
 };
+constexpr char kUnreachableMessage[] = "its recipient did not answer in time";
 constexpr char kExpiredMessage[] = "it was no longer current when its recipient could be reached";
 
 std::int64_t utcMillisNow()
@@ -474,6 +475,64 @@ void OutboundCourier::expireLocked(const std::int64_t nowMs, std::vector<Settled
         }
         held = next;
     }
+    if (i2p::transportState() != i2p::TransportState::eUp) {
+        return;
+    }
+    Outcome unreachable;
+    unreachable.reason = NotStored::eUnreachable;
+    unreachable.errorMessage = kUnreachableMessage;
+    for (auto held = letters_.begin(); held != letters_.end();) {
+        const auto next = std::next(held);
+        if (held->second.keyless && !held->second.inFlight && held->second.letter.silentSinceMs != 0
+            && held->second.letter.silentSinceMs + patienceMs() <= nowMs) {
+            out.push_back(settleLocked(held, unreachable));
+        }
+        held = next;
+    }
+}
+
+std::int64_t OutboundCourier::patienceMs() const
+{
+    return std::chrono::duration_cast<std::chrono::milliseconds>(timings_.giveUp).count();
+}
+
+// Only what this device saw with its own link up counts: a letter is given up on a failure, never on the clock alone.
+OutboundCourier::Stamps OutboundCourier::noteSilenceLocked(const std::string& route, std::vector<Settled>& out)
+{
+    Stamps stamps;
+    if (route == kOwnMailboxRoute) {
+        return stamps;
+    }
+    Outcome unreachable;
+    unreachable.reason = NotStored::eUnreachable;
+    unreachable.errorMessage = kUnreachableMessage;
+    const std::int64_t nowMs = utcMillisNow();
+    for (auto held = letters_.begin(); held != letters_.end();) {
+        const auto next = std::next(held);
+        Letter& letter = held->second.letter;
+        if (letter.route == route && !held->second.inFlight) {
+            if (letter.silentSinceMs == 0) {
+                letter.silentSinceMs = nowMs;
+                stamps.emplace_back(held->first, nowMs);
+            }
+            if (nowMs - letter.silentSinceMs >= patienceMs()) {
+                bazarish::log::warn("a {} to {} is given up: no answer in {} h", letter.kind,
+                    routeName(route, letter.peer), std::chrono::duration_cast<std::chrono::hours>(timings_.giveUp).count());
+                out.push_back(settleLocked(held, unreachable));
+            }
+        }
+        held = next;
+    }
+    return stamps;
+}
+
+void OutboundCourier::tellSilence(const Stamps& stamps) const
+{
+    if (links_.silentSince) {
+        for (const auto& [seq, sinceMs] : stamps) {
+            links_.silentSince(seq, sinceMs);
+        }
+    }
 }
 
 std::optional<device::SleepProofClock::time_point> OutboundCourier::nextDueLocked() const
@@ -496,6 +555,10 @@ std::optional<device::SleepProofClock::time_point> OutboundCourier::nextDueLocke
             sooner(now
                 + std::chrono::milliseconds(
                     std::max<std::int64_t>(0, held.letter.notAfterMs - nowMs)));
+        }
+        if (held.keyless && !held.inFlight && held.letter.silentSinceMs != 0) {
+            sooner(now + std::max(std::chrono::milliseconds(kClosedRouteRecheck),
+                std::chrono::milliseconds(held.letter.silentSinceMs + patienceMs() - nowMs)));
         }
     }
     return due;
@@ -694,6 +757,7 @@ void OutboundCourier::runAttempt(const Job& job)
     const bool ownLink = answer == Answer::eUnprepared || i2p::linkLosses() != lossesBefore
         || i2p::transportState() != i2p::TransportState::eUp;
     std::vector<Settled> settled;
+    Stamps stamps;
     std::vector<std::pair<DeliveryWatch, std::string>> waiting;
     {
         const std::lock_guard<std::mutex> lock(mutex_);
@@ -714,6 +778,10 @@ void OutboundCourier::runAttempt(const Job& job)
             } else if (answer == Answer::eKeyless) {
                 held->second.keyless = true;
                 held->second.phase = kPhaseWaiting;
+                if (held->second.letter.silentSinceMs == 0) {
+                    held->second.letter.silentSinceMs = utcMillisNow();
+                    stamps.emplace_back(held->first, held->second.letter.silentSinceMs);
+                }
                 for (const DeliveryWatch& watch : held->second.watches) {
                     waiting.emplace_back(watch, held->second.phase);
                 }
@@ -739,6 +807,9 @@ void OutboundCourier::runAttempt(const Job& job)
                     routeName(job.route, job.letter.peer));
             } else if (held->second.letter.route == job.route) {
                 waiting = closeGateLocked(job.route, false, !job.linkProven);
+                if (job.linkProven || !links_.lookup) {
+                    stamps = noteSilenceLocked(job.route, settled);
+                }
                 bazarish::log::warn("{} did not answer: what waits for it goes {}",
                     routeName(job.route, job.letter.peer),
                     job.route == kOwnMailboxRoute ? "when our server answers"
@@ -752,6 +823,7 @@ void OutboundCourier::runAttempt(const Job& job)
             watch.onPhase(phase);
         }
     }
+    tellSilence(stamps);
     finish(std::move(settled));
 }
 
@@ -765,6 +837,8 @@ void OutboundCourier::runLookup(const Job& job)
             "the lease set of {} was not looked up: {}", routeName(job.route, job.letter.peer), error.what());
     }
     bool newer = false;
+    Stamps stamps;
+    std::vector<Settled> settled;
     {
         const std::lock_guard<std::mutex> lock(mutex_);
         Gate& gate = gates_[job.route];
@@ -785,6 +859,9 @@ void OutboundCourier::runLookup(const Job& job)
             } else {
                 bazarish::log::info("{} holds the lease set of the failed attempt: waiting",
                     routeName(job.route, job.letter.peer));
+                if (i2p::transportState() == i2p::TransportState::eUp) {
+                    stamps = noteSilenceLocked(job.route, settled);
+                }
             }
         }
     }
@@ -792,6 +869,8 @@ void OutboundCourier::runLookup(const Job& job)
     if (newer && links_.newerLeaseSet) {
         links_.newerLeaseSet(job.route);
     }
+    tellSilence(stamps);
+    finish(std::move(settled));
 }
 
 OutboundCourier::Answer OutboundCourier::attempt(const Letter& plainLetter, Outcome& outcome)

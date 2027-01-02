@@ -658,6 +658,40 @@ try {
         Record record;
         FakeNet net(keys);
         net.live = 2;
+        std::mutex toldMutex;
+        std::map<std::uint64_t, std::int64_t> since;
+        OutboundCourier::Links links = net.links(true);
+        links.silentSince = [&](const std::uint64_t seq, const std::int64_t sinceMs) {
+            const std::lock_guard<std::mutex> lock(toldMutex);
+            since[seq] = sinceMs;
+        };
+        const auto sinceOf = [&](const std::uint64_t seq) {
+            const std::lock_guard<std::mutex> lock(toldMutex);
+            return since.contains(seq) ? since.at(seq) : 0;
+        };
+        OutboundCourier courier(links, record.settledFn(), quick(std::chrono::seconds(1)));
+        courier.submit(letterTo(keys, dest, 1), record.watchFor(1));
+        CHECK(testutil::waitFor([&]() { return sinceOf(1) != 0; }));
+        CHECK(staysUnsettled(record, 1));
+        Letter old = letterTo(keys, dest, 2);
+        old.silentSinceMs = utcMillisIn(-kSilenceBeforeGivingUp);
+        courier.submit(old, record.watchFor(2));
+        CHECK(settles(record, 2));
+        CHECK(!record.outcome(2)->stored && record.outcome(2)->reason == NotStored::eUnreachable);
+        CHECK(staysUnsettled(record, 1));
+        CHECK(sinceOf(2) == 0);
+        const int lookups = net.lookupsMade();
+        net.live = 1;
+        courier.forget(2);
+        CHECK(courier.withdrawLetter(1) != Withdrawal::eInFlight);
+        CHECK(!testutil::waitFor([&]() { return net.lookupsMade() > lookups; }, kStaysClosed));
+        std::printf("TestOutboundCourier: a letter is given up 48 hours after its recipient fell silent\n");
+    }
+
+    {
+        Record record;
+        FakeNet net(keys);
+        net.live = 2;
         net.floodfill = 2;
         net.cached = 1;
         OutboundCourier courier(net.links(true), {}, quick(kFarRecheck));

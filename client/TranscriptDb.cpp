@@ -1523,11 +1523,18 @@ LastMessage TranscriptReader::lastMessage(const std::string& peer) const
     if (!query.exec() || !query.next()) {
         return {};
     }
+    Query sent(db_);
+    sent.prepare("SELECT outgoing = 0 OR status = ? FROM messages WHERE peer = ?"
+                 " AND (outgoing = 1 OR type = ?) ORDER BY orderKey DESC, id DESC LIMIT 1");
+    sent.bind(static_cast<int>(DeliveryState::eFailed));
+    sent.bind(peer);
+    sent.bind(kTypeRoutingFailed);
+    const bool sendFailed = sent.exec() && sent.next() && sent.flag(0);
     const std::string text = query.text(0);
     if (!text.empty() && query.text(1) != kTypeSeed) {
-        return {text, query.text(1), {}, query.text(3), {}};
+        return {text, query.text(1), {}, query.text(3), {}, sendFailed};
     }
-    return {{}, query.text(1), query.text(2), query.text(3), query.text(4)};
+    return {{}, query.text(1), query.text(2), query.text(3), query.text(4), sendFailed};
 }
 
 std::int64_t TranscriptReader::newestOrderKey(const std::string& peer) const

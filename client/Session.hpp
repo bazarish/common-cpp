@@ -895,6 +895,10 @@ public:
 
     void retryRoutingTo(const std::string& peerFingerprint);
 
+    using UnsentFn = std::function<void(const std::string& peerFingerprint, const std::vector<std::string>& types)>;
+    void setUnsentSink(UnsentFn sink) { unsentSink_ = std::move(sink); }
+    void retryUnsent(const std::string& peerFingerprint);
+
     // What waits for the peer is reported withdrawn and is not delivered.
     void withdrawDeliveries(const std::string& peerFingerprint);
 
@@ -1310,6 +1314,8 @@ private:
         std::vector<std::string> ids;
         bool establishes = false;
         LetterTerms terms;
+        std::int64_t silentSinceMs = 0;
+        bool givenUp = false;
         std::vector<nlohmann::json> echoes;
         // A removed seeder's address, kept until what was sent to it is out.
         std::optional<LetterAddress> departed;
@@ -1326,6 +1332,7 @@ private:
     void resumeDeliveries();
     void buildCourierLocked();
     void stopCourier();
+    bool letterWaits() const;
     void loadOutbox();
     void eraseOutboxEntry(std::uint64_t seq);
     void applySettled(std::uint64_t seq, const DeliveryOutcome& outcome);
@@ -1425,6 +1432,9 @@ private:
     std::optional<CellReread> cellReread_;
     RoutingFanout fanout_;
     RoutingFanoutFn routingFanoutSink_;
+    UnsentFn unsentSink_;
+    void tellUnsent(const std::string& peerFingerprint) const;
+    void submitAgain(std::uint64_t seq);
 
     nlohmann::json aliasNamesToJson() const;
     std::shared_ptr<registry::HeadFloor> registryFloor() const;
@@ -1786,6 +1796,7 @@ private:
     struct SettledQueue {
         std::mutex mutex;
         std::vector<std::pair<std::uint64_t, DeliveryOutcome>> settled;
+        std::vector<std::pair<std::uint64_t, std::int64_t>> silent;
     };
     std::shared_ptr<SettledQueue> settledQueue_ = std::make_shared<SettledQueue>();
     // Filled on the courier's threads, emptied on the owner's.

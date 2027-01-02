@@ -42,6 +42,7 @@ inline constexpr int kReplyGraceSeconds = 30;
 inline constexpr std::chrono::seconds kClosedRouteRecheck{30};
 inline constexpr std::chrono::seconds kSlowestRouteRecheck{3600};
 inline constexpr int kSilencePerRecheck = 10;
+inline constexpr std::chrono::hours kSilenceBeforeGivingUp{48};
 
 inline constexpr char kPhasePreparing[] = "preparing";
 inline constexpr char kPhaseDialing[] = "dialing";
@@ -64,6 +65,7 @@ struct CourierTimings {
     std::chrono::seconds reply{kReplyGraceSeconds};
     std::chrono::seconds recheck{kClosedRouteRecheck};
     std::chrono::seconds slowestRecheck{kSlowestRouteRecheck};
+    std::chrono::seconds giveUp{kSilenceBeforeGivingUp};
     // The epoch a letter is sealed to is the one current by this clock at each attempt.
     UtcClock utcNow = systemUtcSeconds;
 };
@@ -72,7 +74,7 @@ std::chrono::seconds recheckAfter(std::chrono::seconds silent, const CourierTimi
 
 enum class Withdrawal { eUnsent, eMayHaveArrived, eInFlight };
 
-enum class NotStored { eRefused, eWithdrawn, eExpired, eNotSealed };
+enum class NotStored { eRefused, eWithdrawn, eExpired, eNotSealed, eUnreachable };
 
 struct DeliveryOutcome {
     bool stored = false;
@@ -112,6 +114,8 @@ struct Letter {
     std::string kind;
     // UTC milliseconds; zero for a letter that stays current.
     std::int64_t notAfterMs = 0;
+    // UTC milliseconds since the recipient first failed to take it; zero while it has not.
+    std::int64_t silentSinceMs = 0;
     bool mayHaveLeft = false;
 };
 
@@ -136,6 +140,7 @@ public:
         std::function<bool(const std::string& handle)> admits;
         // Told on the courier's threads when a closed gate's lookup finds a newer lease set.
         std::function<void(const std::string& toDest)> newerLeaseSet;
+        std::function<void(std::uint64_t seq, std::int64_t sinceMs)> silentSince;
     };
 
     explicit OutboundCourier(Links links, SettledFn settled = {}, CourierTimings timings = {},
@@ -225,6 +230,10 @@ private:
     void recheckDueLocked(device::SleepProofClock::time_point now);
     void spaceRecheckLocked(Gate& gate, device::SleepProofClock::time_point now) const;
     void expireLocked(std::int64_t nowMs, std::vector<Settled>& out);
+    using Stamps = std::vector<std::pair<std::uint64_t, std::int64_t>>;
+    Stamps noteSilenceLocked(const std::string& route, std::vector<Settled>& out);
+    void tellSilence(const Stamps& stamps) const;
+    std::int64_t patienceMs() const;
     std::optional<device::SleepProofClock::time_point> nextDueLocked() const;
     Settled settleLocked(std::map<std::uint64_t, Held>::iterator held, const Outcome& outcome);
     void finish(std::vector<Settled> settled);

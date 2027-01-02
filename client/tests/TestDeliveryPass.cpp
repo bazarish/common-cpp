@@ -2548,6 +2548,52 @@ try {
             CHECK(contactRequestsFor(alice->fingerprint()) == aliceRequestsBefore);
             std::printf("TestDeliveryPass: an acceptance that met a dead lease set landed by itself"
                         " once a recheck found the newer one; both sides are contacts\n");
+
+            aliceRestarted = false;
+            quick.giveUp = std::chrono::seconds(0);
+            erin->setOutboundLinks(towardsAlice, quick);
+            std::vector<std::string> unsent;
+            erin->setUnsentSink([&](const std::string& peer, const std::vector<std::string>& types) {
+                CHECK(peer == alice->fingerprint());
+                unsent = types;
+            });
+            const auto listed = [&](const char* const type) {
+                return std::find(unsent.begin(), unsent.end(), type) != unsent.end();
+            };
+            std::optional<OutboundCourier::Outcome> text;
+            std::mutex textMutex;
+            DeliveryWatch watch;
+            watch.onOutcome = [&](const OutboundCourier::Outcome& outcome) {
+                const std::lock_guard<std::mutex> lock(textMutex);
+                text = outcome;
+            };
+            erin->setStatus("away");
+            erin->sendMessage(alice->fingerprint(), "anyone there?", "given-up", watch);
+            CHECK(testutil::waitFor([&]() {
+                settle(*erin);
+                const std::lock_guard<std::mutex> lock(textMutex);
+                return listed("status") && text.has_value();
+            }));
+            CHECK(!text->stored && text->reason == NotStored::eUnreachable);
+            CHECK(!listed("text"));
+            erin->setStatus("still away");
+            erin->setStatus("away");
+            CHECK(testutil::waitFor([&]() {
+                settle(*erin);
+                return std::count(unsent.begin(), unsent.end(), "status") == 2;
+            }));
+            quick.giveUp = kSilenceBeforeGivingUp;
+            erin->setOutboundLinks(towardsAlice, quick);
+            aliceRestarted = true;
+            erin->retryUnsent(alice->fingerprint());
+            CHECK(unsent.empty());
+            CHECK(testutil::waitFor([&]() {
+                settle(*erin);
+                readMail(*alice);
+                return alice->contactStatus(erin->fingerprint()) == "away";
+            }));
+            erin->setUnsentSink({});
+            std::printf("TestDeliveryPass: what a silent contact did not take is listed, and goes when sent again\n");
             alice->setOutboundLinks(courierFor());
             erin->setOutboundLinks(courierFor());
         }

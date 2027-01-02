@@ -3371,6 +3371,8 @@ Bytes Session::outboxEntryBytes(const OutboxEntry& entry)
         {"avatar", entry.terms.avatarDigest},
         {"status", entry.terms.statusDigest},
         {"echoes", entry.echoes},
+        {"silentSince", entry.silentSinceMs},
+        {"givenUp", entry.givenUp},
     };
     if (entry.departed.has_value()) {
         stored["departed"] = {
@@ -3405,6 +3407,8 @@ Session::OutboxEntry Session::outboxEntryFrom(const Bytes& stored)
     entry.terms.avatarDigest = held.at("avatar").get<std::string>();
     entry.terms.statusDigest = held.at("status").get<std::string>();
     entry.echoes = held.at("echoes").get<std::vector<nlohmann::json>>();
+    entry.silentSinceMs = held.value("silentSince", std::int64_t{0});
+    entry.givenUp = held.value("givenUp", false);
     if (held.contains("departed")) {
         const nlohmann::json& departed = held.at("departed");
         entry.departed = LetterAddress{epochsFromJson(departed.at("epochs")), departed.at("dest").get<std::string>(),
@@ -3435,6 +3439,19 @@ std::uint64_t Session::deliver(OutboxEntry entry, const DeliveryWatch& watch)
     }
     return seq;
 }
+
+namespace {
+
+constexpr std::array<const char*, 15> kServiceTypes{"avatar", "status", kTypePresenceSchedule, kTypeAccountCard,
+    kTypeContactAccept, kTypeContactKnows, kTypeReceipt, kTypeReaction, kTypePin, kTypeEdit, kTypeDelete, kTypeChatClear,
+    kTypeChatTimer, kTypeStorySeen, kTypeSeederAck};
+
+bool serviceLetter(const std::string& kind)
+{
+    return std::find(kServiceTypes.begin(), kServiceTypes.end(), kind) != kServiceTypes.end();
+}
+
+}  // namespace
 
 DeliveryWatch Session::loggedWatch(const OutboxEntry& entry, const DeliveryWatch& watch) const
 {
@@ -3468,6 +3485,7 @@ Letter Session::letterFor(const std::uint64_t seq, const OutboxEntry& entry) con
     letter.plain = entry.plain;
     letter.kind = entry.kind;
     letter.notAfterMs = entry.terms.notAfterMs;
+    letter.silentSinceMs = entry.silentSinceMs;
     letter.mayHaveLeft = entry.mayHaveLeft;
     if (entry.own) {
         letter.route = kOwnMailboxRoute;
@@ -3561,6 +3579,13 @@ void Session::buildCourierLocked()
         return outcome;
     };
     links.admits = [book = passBook_](const std::string& handle) { return book->admits(handle); };
+    links.silentSince = [queue = settledQueue_, news = courierNews_](const std::uint64_t seq, const std::int64_t sinceMs) {
+        {
+            const std::lock_guard<std::mutex> held(queue->mutex);
+            queue->silent.emplace_back(seq, sinceMs);
+        }
+        (*news)();
+    };
     CourierTimings timings = outbound_->timings;
     timings.utcNow = epochClock_;
     outbound_->courier = std::make_unique<OutboundCourier>(std::move(links),
@@ -3574,7 +3599,9 @@ void Session::buildCourierLocked()
         },
         timings, outbound_->workers);
     for (const auto& [seq, entry] : outbox_) {
-        outbound_->courier->submit(letterFor(seq, entry), loggedWatch(entry, {}));
+        if (!entry.givenUp) {
+            outbound_->courier->submit(letterFor(seq, entry), loggedWatch(entry, {}));
+        }
     }
     for (const auto& [seq, watches] : heldWatches_) {
         for (const DeliveryWatch& watch : watches) {
@@ -3646,9 +3673,14 @@ std::optional<std::uint64_t> Session::queuedLetter(const std::string& peerFinger
     return std::nullopt;
 }
 
+bool Session::letterWaits() const
+{
+    return std::any_of(outbox_.begin(), outbox_.end(), [](const auto& held) { return !held.second.givenUp; });
+}
+
 bool Session::bootstrapQueued(const std::string& peerFingerprint) const
 {
-    return queuedLetter(peerFingerprint, [](const OutboxEntry& entry) { return entry.establishes; })
+    return queuedLetter(peerFingerprint, [](const OutboxEntry& entry) { return entry.establishes && !entry.givenUp; })
         .has_value();
 }
 
@@ -3694,7 +3726,7 @@ bool Session::watchDelivery(
 {
     std::vector<std::uint64_t> carrying;
     for (const auto& [seq, entry] : outbox_) {
-        if (entry.peer == peerFingerprint
+        if (entry.peer == peerFingerprint && !entry.givenUp
             && std::find(entry.ids.begin(), entry.ids.end(), messageId) != entry.ids.end()) {
             carrying.push_back(seq);
         }
@@ -3714,7 +3746,7 @@ bool Session::withdrawUndelivered(const std::string& peerFingerprint, const std:
     settleDeliveries();
     std::vector<std::uint64_t> carrying;
     for (const auto& [seq, entry] : outbox_) {
-        if (!entry.own && entry.peer == peerFingerprint
+        if (!entry.own && entry.peer == peerFingerprint && !entry.givenUp
             && std::find(entry.ids.begin(), entry.ids.end(), messageId) != entry.ids.end()) {
             carrying.push_back(seq);
         }
@@ -3748,7 +3780,7 @@ bool Session::rewriteUndelivered(const std::string& peerFingerprint, const std::
     settleDeliveries();
     std::optional<std::uint64_t> carrying;
     for (const auto& [seq, entry] : outbox_) {
-        if (!entry.own && entry.peer == peerFingerprint
+        if (!entry.own && entry.peer == peerFingerprint && !entry.givenUp
             && std::find(entry.ids.begin(), entry.ids.end(), messageId) != entry.ids.end()) {
             if (carrying.has_value()) {
                 return false;
@@ -3863,6 +3895,14 @@ void Session::applySettled(const std::uint64_t seq, const DeliveryOutcome& outco
     tellCourier([seq](OutboundCourier& courier) { courier.forget(seq); });
     const auto found = outbox_.find(seq);
     if (found == outbox_.end()) {
+        return;
+    }
+    if (outcome.reason == NotStored::eUnreachable && !outcome.stored && !found->second.own
+        && serviceLetter(found->second.kind) && contacts_.contains(found->second.peer)) {
+        found->second.givenUp = true;
+        heldWatches_.erase(seq);
+        db_->put(kOutboxEntryPrefix + std::to_string(seq), outboxEntryBytes(found->second));
+        tellUnsent(found->second.peer);
         return;
     }
     const OutboxEntry entry = std::move(found->second);
@@ -4418,6 +4458,10 @@ void Session::sendContactRequest(const std::string& peerFingerprint,
 
 void Session::acceptContactRequest(const std::string& peerFingerprint)
 {
+    if (queuedLetter(peerFingerprint, [](const OutboxEntry& entry) { return entry.establishes && entry.givenUp; })) {
+        retryUnsent(peerFingerprint);
+        return;
+    }
     const auto existing = contacts_.find(peerFingerprint);
     if (existing != contacts_.end()
         && (existing->second.issuedToThem || bootstrapQueued(peerFingerprint))) {
@@ -5189,6 +5233,84 @@ void Session::dropFromRoutingFanout(const std::string& peerFingerprint)
 void Session::retryRoutingTo(const std::string& peerFingerprint)
 {
     tellRoutingTo(peerFingerprint);
+}
+
+void Session::tellUnsent(const std::string& peerFingerprint) const
+{
+    std::vector<std::string> types;
+    for (const auto& [seq, entry] : outbox_) {
+        if (entry.givenUp && entry.peer == peerFingerprint) {
+            types.push_back(entry.kind);
+        }
+    }
+    if (unsentSink_) {
+        unsentSink_(peerFingerprint, types);
+    }
+}
+
+void Session::submitAgain(const std::uint64_t seq)
+{
+    OutboxEntry& entry = outbox_.at(seq);
+    entry.givenUp = false;
+    entry.silentSinceMs = 0;
+    db_->put(kOutboxEntryPrefix + std::to_string(seq), outboxEntryBytes(entry));
+    const std::lock_guard<std::mutex> lock(outbound_->mutex);
+    if (outbound_->courier) {
+        outbound_->courier->submit(letterFor(seq, entry), loggedWatch(entry, {}));
+    }
+}
+
+void Session::retryUnsent(const std::string& peerFingerprint)
+{
+    settleDeliveries();
+    bool avatar = false;
+    bool status = false;
+    bool schedule = false;
+    bool routing = false;
+    bool epochs = false;
+    std::vector<std::uint64_t> again;
+    std::vector<std::uint64_t> renewed;
+    for (const auto& [seq, entry] : outbox_) {
+        if (!entry.givenUp || entry.peer != peerFingerprint) {
+            continue;
+        }
+        const LetterTerms& terms = entry.terms;
+        const bool current = !entry.establishes
+            && (!terms.avatarDigest.empty() || !terms.statusDigest.empty() || terms.scheduleThrough != 0
+                || terms.tellsRouting || terms.epochsThrough != 0);
+        if (!current) {
+            again.push_back(seq);
+            continue;
+        }
+        avatar = avatar || !terms.avatarDigest.empty();
+        status = status || !terms.statusDigest.empty();
+        schedule = schedule || terms.scheduleThrough != 0;
+        routing = routing || terms.tellsRouting;
+        epochs = epochs || terms.epochsThrough != 0;
+        renewed.push_back(seq);
+    }
+    for (const std::uint64_t seq : renewed) {
+        eraseOutboxEntry(seq);
+    }
+    for (const std::uint64_t seq : again) {
+        submitAgain(seq);
+    }
+    if (avatar) {
+        maybeSendAvatarToContact(peerFingerprint, avatar_.empty());
+    }
+    if (status) {
+        maybeSendStatusToContact(peerFingerprint, status_.empty());
+    }
+    if (schedule) {
+        offerPresenceSchedule(peerFingerprint);
+    }
+    if (routing) {
+        tellRoutingTo(peerFingerprint);
+    }
+    if (epochs) {
+        sendEpochsTo(peerFingerprint);
+    }
+    tellUnsent(peerFingerprint);
 }
 
 void Session::runRoutingFanout()
@@ -6711,6 +6833,9 @@ std::vector<IncomingMessage> Session::takeIn(
     }
 
     for (const std::string& peer : heardFrom) {
+        if (queuedLetter(peer, [](const OutboxEntry& entry) { return entry.givenUp; })) {
+            retryUnsent(peer);
+        }
         noteExchange(peer);
         const auto contact = contacts_.find(peer);
         if (contact != contacts_.end() && !contact->second.dest.empty()) {
@@ -7075,7 +7200,7 @@ void Session::flushPendingEchoes()
     runServerDuties();
     sendSharedFiles();
     sendSeedAsks();
-    if (!switchedOff_ && !outbox_.empty()) {
+    if (!switchedOff_ && letterWaits()) {
         resumeDeliveries();
     }
     settleDeliveries();
@@ -7100,13 +7225,13 @@ std::optional<std::chrono::milliseconds> Session::untilNextDue() const
 
     {
         const std::lock_guard<std::mutex> lock(outbound_->mutex);
-        if (!switchedOff_ && !outbox_.empty() && !outbound_->courier) {
+        if (!switchedOff_ && letterWaits() && !outbound_->courier) {
             dueNow();
         }
     }
     {
         const std::lock_guard<std::mutex> lock(settledQueue_->mutex);
-        if (!settledQueue_->settled.empty()) {
+        if (!settledQueue_->settled.empty() || !settledQueue_->silent.empty()) {
             dueNow();
         }
     }
@@ -7189,9 +7314,18 @@ std::optional<std::chrono::milliseconds> Session::untilNextDue() const
 void Session::settleDeliveries()
 {
     std::vector<std::pair<std::uint64_t, DeliveryOutcome>> settled;
+    std::vector<std::pair<std::uint64_t, std::int64_t>> silent;
     {
         const std::lock_guard<std::mutex> lock(settledQueue_->mutex);
         settled.swap(settledQueue_->settled);
+        silent.swap(settledQueue_->silent);
+    }
+    for (const auto& [seq, sinceMs] : silent) {
+        const auto found = outbox_.find(seq);
+        if (found != outbox_.end()) {
+            found->second.silentSinceMs = sinceMs;
+            db_->put(kOutboxEntryPrefix + std::to_string(seq), outboxEntryBytes(found->second));
+        }
     }
     for (const auto& [seq, outcome] : settled) {
         applySettled(seq, outcome);
@@ -7864,7 +7998,7 @@ void Session::keepEpochs()
                     utc + static_cast<std::int64_t>(randomBelow(kEpochsScheduleSpreadSeconds)));
             }
             if (!epochFor(contact.epochs, utc).has_value()
-                && queuedLetter(peerFingerprint, [](const OutboxEntry&) { return true; })) {
+                && queuedLetter(peerFingerprint, [](const OutboxEntry& entry) { return !entry.givenUp; })) {
                 keyless.push_back(peerFingerprint);
             }
         }

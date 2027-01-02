@@ -31,6 +31,9 @@ inline constexpr char kTypeContactKnows[] = "contact.knows";
 inline constexpr char kKnowsField[] = "knows";
 inline constexpr char kCardField[] = "card";
 inline constexpr char kTypeUnsupported[] = "unsupported";
+// Rows of this device alone: service letters a contact did not take, and its new routing among them.
+inline constexpr char kTypeUnsentService[] = "service.unsent";
+inline constexpr char kTypeRoutingFailed[] = "routing.failed";
 inline constexpr char kTypeUnreadable[] = "unreadable";
 inline constexpr char kTypeGroupState[] = "group.state";
 inline constexpr char kTypeGroupReactions[] = "group.reactions";
