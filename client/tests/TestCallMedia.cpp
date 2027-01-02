@@ -266,6 +266,23 @@ try {
     testVoiceNormalization();
     testMediaBreaksWithItsDestination();
     {
+        AudioEncoder encoder(kVoiceBitrateBps);
+        std::vector<Bytes> frames;
+        std::uint32_t noise = 1;
+        constexpr int kFrames = 200;
+        for (int frame = 0; frame < kFrames; ++frame) {
+            std::vector<std::int16_t> pcm(kCallSamplesPerFrame);
+            if (frame % 2 == 0) {
+                for (std::int16_t& sample : pcm) {
+                    noise = noise * 1664525 + 1013904223;
+                    sample = static_cast<std::int16_t>(noise >> 18);
+                }
+            }
+            frames.push_back(encoder.encode(pcm));
+        }
+        CHECK(packOpusFrames(frames).size() == kFrames * kVoiceFrameBytes);
+    }
+    {
         SineAudioSource source(440.0);
         source.start();
         const std::vector<std::int16_t> frame = source.readFrame();

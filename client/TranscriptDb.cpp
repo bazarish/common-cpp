@@ -193,7 +193,8 @@ const std::string kMessageColumns = "id, peer, outgoing, type, e2eId, text, attN
                                     " EXISTS (SELECT 1 FROM group_mentions n WHERE n.id = messages.id),"
                                     " (SELECT partOf FROM album_members a"
                                     " WHERE a.peer = messages.peer AND a.e2eId = messages.e2eId),"
-                                    " EXISTS (SELECT 1 FROM pinned_messages p WHERE p.id = messages.id)";
+                                    " EXISTS (SELECT 1 FROM pinned_messages p WHERE p.id = messages.id),"
+                                    " (SELECT v.text FROM voice_texts v WHERE v.id = messages.id)";
 
 void sortByOrder(std::vector<StoredMessage>& rows)
 {
@@ -237,6 +238,7 @@ StoredMessage readMessageRow(const Query& query)
     m.mentionsMe = query.flag(25);
     m.partOf = query.text(26);
     m.pinnedMessage = query.flag(27);
+    m.voiceText = query.text(28);
     return m;
 }
 
@@ -435,6 +437,9 @@ bool TranscriptStore::open(const fs::path& file, const std::string& passphrase)
              "CREATE TABLE IF NOT EXISTS expiries ("
              "id INTEGER PRIMARY KEY, peer TEXT NOT NULL, at INTEGER NOT NULL)",
              "CREATE INDEX IF NOT EXISTS expiries_by_at ON expiries (at)",
+             "CREATE TABLE IF NOT EXISTS voice_texts (id INTEGER PRIMARY KEY, text TEXT NOT NULL)",
+             "CREATE TRIGGER IF NOT EXISTS voice_text_goes_with_message AFTER DELETE ON messages"
+             " BEGIN DELETE FROM voice_texts WHERE id = OLD.id; END",
              "CREATE UNIQUE INDEX IF NOT EXISTS messages_by_e2e"
              " ON messages (peer, e2eId, outgoing) WHERE e2eId != ''",
              "CREATE INDEX IF NOT EXISTS messages_by_id_alone ON messages (e2eId) WHERE e2eId != ''",
@@ -751,7 +756,8 @@ bool TranscriptReader::hasMessagesAfter(const std::string& peer, const std::int6
 
 namespace {
 
-const std::string kSearchableColumns = "SELECT id, ts, text, outgoing, attName, type, e2eId,"
+const std::string kSearchableColumns = "SELECT id, ts, COALESCE((SELECT v.text FROM voice_texts v WHERE v.id = messages.id), text),"
+                                       " outgoing, attName, type, e2eId,"
                                        " (SELECT partOf FROM album_members a"
                                        " WHERE a.peer = messages.peer AND a.e2eId = messages.e2eId),"
                                        " EXISTS (SELECT 1 FROM album_members h"
@@ -1744,6 +1750,18 @@ bool TranscriptStore::setDraft(const std::string& peer, const std::string& text)
         query.bind(peer);
         query.bind(text);
     }
+    return query.exec() || failed();
+}
+
+bool TranscriptStore::setVoiceText(const std::string& peer, const std::string& e2eId, const std::string& text)
+{
+    Query query(db_);
+    query.prepare("INSERT OR REPLACE INTO voice_texts (id, text)"
+                  " SELECT id, ? FROM messages WHERE peer = ? AND e2eId = ? AND type = ?");
+    query.bind(text);
+    query.bind(peer);
+    query.bind(e2eId);
+    query.bind(kTypeAudio);
     return query.exec() || failed();
 }
 

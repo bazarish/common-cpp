@@ -41,6 +41,7 @@ struct StoredMessage {
     std::int64_t attSize = 0;
     std::int64_t attDurationMs = 0;
     std::string attWave;
+    std::string voiceText;
     std::string attRef;
     std::string attSrcPath;
     std::string savedPath;
@@ -266,6 +267,8 @@ public:
     [[nodiscard]] bool setMessagePinned(const std::string& peer, std::int64_t id, bool pinned);
     [[nodiscard]] bool setChatTimer(const std::string& peer, std::int64_t seconds);
     [[nodiscard]] bool setDraft(const std::string& peer, const std::string& text);
+    // What is said in a voice note, kept on this device alone.
+    [[nodiscard]] bool setVoiceText(const std::string& peer, const std::string& e2eId, const std::string& text);
     [[nodiscard]] bool setBotMenu(const std::string& peer, const std::string& itemsJson);
     [[nodiscard]] bool trimReactionsAhead(const std::string& peer, std::int64_t keep);
     [[nodiscard]] bool setReaction(const std::string& peer, const std::string& target,

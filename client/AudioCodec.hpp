@@ -25,6 +25,7 @@ double pcmRms(std::span<const std::int16_t> pcm);
 
 class AudioEncoder {
 public:
+    // With a bitrate every packet has the same size.
     explicit AudioEncoder(int bitrateBps = 0);
 
     Bytes encode(std::span<const std::int16_t> pcm);
@@ -38,7 +39,8 @@ private:
 
 class AudioDecoder {
 public:
-    AudioDecoder();
+    // Any rate Opus knows: 8, 12, 16, 24 or 48 kHz.
+    explicit AudioDecoder(int sampleRate = kCallSampleRate);
 
     std::vector<std::int16_t> decode(const Bytes& packet);
 
@@ -48,6 +50,10 @@ private:
     };
     std::unique_ptr<OpusDecoder, Destroy> decoder_;
 };
+
+inline constexpr std::size_t kFrameLengthBytes = 2;
+inline constexpr int kVoiceBitrateBps = 16000;
+inline constexpr std::size_t kVoiceFrameBytes = kFrameLengthBytes + kVoiceBitrateBps / 8 * kCallFrameMs / 1000;
 
 Bytes packOpusFrames(const std::vector<Bytes>& frames);
 std::vector<Bytes> unpackOpusFrames(const Bytes& packed);

@@ -42,7 +42,8 @@ AudioEncoder::AudioEncoder(const int bitrateBps)
         throw std::runtime_error("opus encoder creation failed");
     }
     if (bitrateBps > 0
-        && opus_encoder_ctl(encoder_.get(), OPUS_SET_BITRATE(bitrateBps)) != OPUS_OK) {
+        && (opus_encoder_ctl(encoder_.get(), OPUS_SET_BITRATE(bitrateBps)) != OPUS_OK
+            || opus_encoder_ctl(encoder_.get(), OPUS_SET_VBR(0)) != OPUS_OK)) {
         throw std::runtime_error("opus encoder rejected the bitrate");
     }
 }
@@ -64,10 +65,10 @@ void AudioDecoder::Destroy::operator()(OpusDecoder* const decoder) const
     opus_decoder_destroy(decoder);
 }
 
-AudioDecoder::AudioDecoder()
+AudioDecoder::AudioDecoder(const int sampleRate)
 {
     int error = 0;
-    decoder_.reset(opus_decoder_create(kCallSampleRate, kCallChannels, &error));
+    decoder_.reset(opus_decoder_create(sampleRate, kCallChannels, &error));
     if (decoder_ == nullptr || error != OPUS_OK) {
         throw std::runtime_error("opus decoder creation failed");
     }
@@ -89,7 +90,6 @@ std::vector<std::int16_t> AudioDecoder::decode(const Bytes& packet)
 
 namespace {
 
-constexpr std::size_t kFrameLengthBytes = 2;
 constexpr unsigned kByteBits = 8;
 constexpr std::size_t kMaxFrameBytes = 0xFFFF;
 constexpr std::size_t kLowByteMask = 0xFF;
