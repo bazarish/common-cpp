@@ -295,18 +295,31 @@ bool knownMediaHead(const std::string_view head)
         && (static_cast<unsigned char>(head[1]) & kSyncSecondMask) == kSyncSecondMask;
 }
 
+namespace {
+
+std::string extensionOf(const std::string_view name)
+{
+    const std::size_t dot = name.rfind('.');
+    std::string extension(dot == std::string_view::npos ? std::string_view() : name.substr(dot));
+    std::transform(extension.begin(), extension.end(), extension.begin(),
+        [](const unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return extension;
+}
+
+}  // namespace
+
+bool drawnAsPicture(const std::string_view name, const std::uint64_t size)
+{
+    return size > 0 && size <= kMaxDrawnFileBytes
+        && std::find(kPictureExtensions.begin(), kPictureExtensions.end(), extensionOf(name)) != kPictureExtensions.end();
+}
+
 Playable playableKind(const std::string_view name)
 {
     static constexpr std::array<std::string_view, 9> kAudio{
         ".mp3", ".m4a", ".aac", ".flac", ".ogg", ".oga", ".opus", ".wav", ".weba"};
     static constexpr std::array<std::string_view, 6> kVideo{".mp4", ".m4v", ".mov", ".webm", ".mkv", ".ogv"};
-    const std::size_t dot = name.rfind('.');
-    if (dot == std::string_view::npos) {
-        return Playable::eNone;
-    }
-    std::string extension(name.substr(dot));
-    std::transform(extension.begin(), extension.end(), extension.begin(),
-        [](const unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    const std::string extension = extensionOf(name);
     if (std::find(kAudio.begin(), kAudio.end(), extension) != kAudio.end()) {
         return Playable::eAudio;
     }

@@ -668,16 +668,25 @@ StoredMessage TranscriptReader::pictureBeside(
     if (!place) {
         return {};
     }
+    std::string pictureNames;
+    for (std::size_t at = 0; at < kPictureExtensions.size(); ++at) {
+        pictureNames += at == 0 ? "attName LIKE ?" : " OR attName LIKE ?";
+    }
     Query query(db_);
     query.prepare("SELECT " + kMessageColumns
-        + (later ? " FROM messages WHERE peer = ? AND (orderKey, id) > (?, ?) AND type = ?"
-                   " ORDER BY orderKey, id LIMIT 1"
-                 : " FROM messages WHERE peer = ? AND (orderKey, id) < (?, ?) AND type = ?"
-                   " ORDER BY orderKey DESC, id DESC LIMIT 1"));
+        + (later ? " FROM messages WHERE peer = ? AND (orderKey, id) > (?, ?) AND "
+                 : " FROM messages WHERE peer = ? AND (orderKey, id) < (?, ?) AND ")
+        + "(type = ? OR (type = ? AND attSize BETWEEN 1 AND ? AND (" + pictureNames + ")))"
+        + (later ? " ORDER BY orderKey, id LIMIT 1" : " ORDER BY orderKey DESC, id DESC LIMIT 1"));
     query.bind(peer);
     query.bind(place->orderKey);
     query.bind(place->id);
     query.bind(kTypeImage);
+    query.bind(kTypeFile);
+    query.bind(static_cast<std::int64_t>(kMaxDrawnFileBytes));
+    for (const std::string_view extension : kPictureExtensions) {
+        query.bind("%" + std::string(extension));
+    }
     return readOneMessage(query);
 }
 

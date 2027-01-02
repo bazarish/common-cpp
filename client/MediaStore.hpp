@@ -6,6 +6,7 @@
 
 #include <bazarish/SecretBytes.hpp>
 
+#include <array>
 #include <cstdint>
 #include <filesystem>
 #include <functional>
@@ -28,6 +29,10 @@ enum class Playable { eNone, eAudio, eVideo };
 
 // A sound or video the player takes, by its name.
 Playable playableKind(std::string_view name);
+
+inline constexpr std::uint64_t kMaxDrawnFileBytes = 10 * 1024 * 1024;
+inline constexpr std::array<std::string_view, 3> kPictureExtensions{".jpg", ".jpeg", ".png"};
+bool drawnAsPicture(std::string_view name, std::uint64_t size);
 
 inline constexpr std::size_t kMediaHeadBytes = 12;
 // The opening bytes of a container the player is given; anything else, a playlist above all, is not played.
